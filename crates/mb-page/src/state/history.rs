@@ -40,6 +40,7 @@ impl BrowserState {
     pub(super) fn restore_entry(&mut self, entry: HistoryEntry) {
         self.blank = entry.is_blank();
         self.address_input = entry.address_input;
+        self.end_address_composition();
         // Not typed, for a load still on its way.
         if let Some(pending) = &mut self.pending_navigation {
             pending.bar = self.address_input.clone();
@@ -137,7 +138,7 @@ impl BrowserState {
     /// being typed or composed there: with the keys still in it, the next
     /// ones replace it.
     fn take_address_bar(&mut self) {
-        self.address_composing = 0;
+        self.end_address_composition();
         self.address_bar_selected = self.address_bar_focused;
         // Not typed, for a load still on its way.
         if let Some(pending) = &mut self.pending_navigation {
