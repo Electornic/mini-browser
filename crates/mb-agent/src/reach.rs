@@ -67,7 +67,9 @@ pub fn visible_rect_in(
     index::find_visible_rect(layout_root, id, clips, Some((scrolls, state)))
 }
 
-/// How the agent's click scrolls `id` into view (compat round 5 1c): the
+/// How the agent's click scrolls `id` into view (compat round 5 1c;
+/// `align`: `CentreIfNeeded`, or `Center` to bring it out from under
+/// something): the
 /// scroll containers' new `scrollTop`s (the shared plan, from the current
 /// offsets), the page's offset after it, and where the element can then be
 /// clicked. The click sends exactly this as one frame of scroll moves; the
@@ -92,16 +94,10 @@ pub fn click_scroll(
     page_scroll: f32,
     viewport: Viewport,
     document_height: f32,
+    align: ScrollAlign,
 ) -> Option<ClickScroll> {
     let (owner, rect) = index::find_page_rect(layout_root, id)?;
-    let plan = view::scroll_plan_from(
-        scrolls,
-        clips,
-        state,
-        owner,
-        rect,
-        ScrollAlign::CentreIfNeeded,
-    );
+    let plan = view::scroll_plan_from(scrolls, clips, state, owner, rect, align);
     plan.visible?;
     let mut after = state.clone();
     for &(container, y) in &plan.steps {
@@ -118,7 +114,13 @@ pub fn click_scroll(
     } else {
         visible_rect_in(layout_root, id, clips, scrolls, &after)?.ok()?
     };
-    let page = scroll_for_click(visible, page_scroll, viewport, document_height);
+    let page = match align {
+        ScrollAlign::Center => {
+            let centre = visible.y + visible.height / 2.0 - viewport.height / 2.0;
+            clamped_scroll(centre, window_height(viewport), document_height)
+        }
+        _ => scroll_for_click(visible, page_scroll, viewport, document_height),
+    };
     if scrolls.has_pins() && page != page_scroll {
         visible = visible_rect_in(layout_root, id, clips, scrolls, &at_page(page))?.ok()?;
     }
@@ -670,6 +672,7 @@ impl<'a> ReachContext<'a> {
             self.scroll,
             self.viewport,
             self.document_height,
+            ScrollAlign::CentreIfNeeded,
         ) else {
             return false;
         };

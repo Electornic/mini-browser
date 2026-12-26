@@ -20,6 +20,7 @@ mod changes;
 mod hit;
 mod links;
 mod partial;
+mod place;
 mod scroll;
 mod transforms;
 pub use boundary::{Boundaries, MISSES_KEPT, Miss, is_layout_boundary_style};
@@ -36,6 +37,7 @@ pub use hit::{
 pub use links::collect_link_targets;
 use links::collect_link_targets_into;
 pub use partial::{PartialOutcome, Updated, rounding_gap, same_but_rounding, update_document_view};
+pub use place::fragment_place;
 pub use scroll::{
     ScrollAlign, ScrollPlan, ScrollState, apply_scroll, node_page_rect, scroll_plan,
     scroll_plan_from, scrolled_links,

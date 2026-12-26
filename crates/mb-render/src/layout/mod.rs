@@ -47,7 +47,7 @@ pub use clip::{
 pub use inline::inline_line_height_px as line_height_px;
 pub(crate) use inline::{inline_line_height_px, text_line_count, text_never_wraps};
 
-pub(crate) use properties::font_families;
+pub(crate) use properties::{font_families, relative_offset};
 
 // Layout uses a single rectangular box model for both block and simple inline flow.
 // Every node becomes a box with a content rect plus margin/padding/border around it.

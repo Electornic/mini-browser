@@ -169,6 +169,17 @@ impl BrowserState {
             3 => ScrollAlign::Nearest,
             _ => ScrollAlign::Start,
         };
+        self.scroll_rect_into_view(view, id, rect, align);
+    }
+
+    /// `rect`: a box that moves as `id`'s do.
+    pub(super) fn scroll_rect_into_view(
+        &mut self,
+        view: &DocumentView,
+        id: NodeId,
+        rect: layout::Rect,
+        align: ScrollAlign,
+    ) {
         let plan = view::scroll_plan_from(
             &view.scrolls,
             &view.clips,
@@ -188,7 +199,8 @@ impl BrowserState {
         let top = self.scroll_offset;
         let fits = shown.y >= top && shown.y + shown.height <= top + height;
         self.scroll_offset = match align {
-            ScrollAlign::Start => shown.y,
+            _ if view.scrolls.is_fixed(id) && align == ScrollAlign::Place => top,
+            ScrollAlign::Start | ScrollAlign::Place => shown.y,
             ScrollAlign::Center => shown.y + shown.height / 2.0 - height / 2.0,
             ScrollAlign::End => shown.y + shown.height - height,
             ScrollAlign::Nearest | ScrollAlign::CentreIfNeeded if fits => top,

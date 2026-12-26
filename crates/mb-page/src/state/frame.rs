@@ -600,6 +600,7 @@ impl BrowserState {
             || self.js.has_microtasks_left()
             || self.js.has_pending_resize_observations()
             || self.frames.repaint
+            || self.place_is_due()
             || self.needs_fonts()
         {
             sooner(Duration::ZERO);
