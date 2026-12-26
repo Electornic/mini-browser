@@ -323,6 +323,34 @@ fn a_new_tab_is_a_start_page_with_the_keys_in_its_address_bar() {
     assert_eq!(shell.titles(), ["one", "New tab"]);
 }
 
+/// What is typed goes without `http://`, the way people type it.
+#[test]
+fn an_address_typed_without_its_scheme_opens() {
+    let (port, _release) = serve("<!doctype html><title>Served</title>");
+    let mut shell = Shell::new(&listening("one"));
+    shell.input(WindowInput {
+        tab_key: Some(TabKey::New),
+        typed: format!("127.0.0.1:{port}/a"),
+        ..WindowInput::default()
+    });
+    shell.input(WindowInput {
+        enter_pressed: true,
+        ..WindowInput::default()
+    });
+    let whole = format!("http://127.0.0.1:{port}/a");
+    // The bar shows where it goes while it loads.
+    assert_eq!(shell.tabs.front().address_input, whole);
+    let started = std::time::Instant::now();
+    while shell.tabs.front().has_pending_navigation() {
+        assert!(started.elapsed().as_secs() < 10, "it never came");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        shell.input(WindowInput::default());
+    }
+    let url = shell.tabs.front().current_url.as_ref().unwrap().to_string();
+    assert_eq!(url, whole);
+    assert_eq!(shell.titles(), ["one", "Served"]);
+}
+
 #[test]
 fn the_shortcuts_walk_the_tabs() {
     let mut shell = Shell::new("<p>1</p>");

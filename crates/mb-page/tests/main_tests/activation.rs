@@ -293,6 +293,37 @@ fn script_click_navigation_outside_allowlist_is_blocked_in_person_frame() {
     assert_eq!(b.address_input, address, "no load started");
 }
 
+/// The gate is asked about the address that would open, not the letters.
+#[test]
+fn an_address_typed_without_its_scheme_goes_through_the_gate() {
+    let mut b = act_page("<p>here</p>");
+    b.agent_policy.allow_origins = vec!["http://127.0.0.1:9".into()];
+    act_key(
+        &mut b,
+        input::WindowInput {
+            focus_address_bar: true,
+            ..input::WindowInput::default()
+        },
+    );
+    act_key(
+        &mut b,
+        input::WindowInput {
+            typed: "elsewhere.example/a".into(),
+            enter_pressed: true,
+            from_agent: true,
+            ..input::WindowInput::default()
+        },
+    );
+    let events = b.take_policy_events();
+    assert_eq!(events.len(), 1, "{events:?}");
+    let target = events[0].action.target.to_string();
+    assert_eq!(target, "https://elsewhere.example/a");
+    let blocked = mb_page::state::policy::PolicyDecision::Blocked;
+    assert_eq!(events[0].decision, blocked);
+    assert!(!b.has_pending_navigation());
+    assert_eq!(b.address_input, "elsewhere.example/a", "no load started");
+}
+
 #[test]
 fn radio_click_cancel_restores_previous() {
     let mut b = act_page(concat!(

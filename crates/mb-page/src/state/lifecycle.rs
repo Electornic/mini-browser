@@ -16,6 +16,7 @@ use crate::{
 
 use super::frames::{Destination, FrameNavigation};
 use super::policy::{ApproveMode, GatedKind, HopGuard, PolicyDecision};
+use super::typed_address::with_scheme;
 use super::{
     BrowserState, HistoryEntry, PendingKind, PendingNavigation, build_form_submit_url,
     collect_form_data, encode_form_body,
@@ -57,6 +58,7 @@ impl BrowserState {
             self.show_error_page("enter url", "enter url then press enter");
             return;
         }
+        let target = with_scheme(&target);
 
         // Unparseable input falls through to the loader, which turns it
         // into the usual error page; there's nothing to gate.
@@ -79,6 +81,8 @@ impl BrowserState {
             return;
         }
 
+        // The bar shows where it goes, as after a click on a link.
+        self.address_input = target;
         self.spawn_navigation(request, "load failed");
     }
 
