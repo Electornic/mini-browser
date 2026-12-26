@@ -243,7 +243,7 @@ impl CounterState {
         // host as it was, and its counter changes must still run.
         if ["counter-reset", "counter-increment", "counter-set"]
             .iter()
-            .any(|name| values.contains_key(*name))
+            .any(|name| values.contains_key(name))
         {
             self.pseudo_hosts.insert(host);
             self.pseudo_counted = true;

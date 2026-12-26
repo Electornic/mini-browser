@@ -14,11 +14,11 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use cosmic_text::{Buffer, FontSystem, Metrics, PhysicalGlyph, SwashContent};
+use cosmic_text::{Buffer, FontSystem, LayoutGlyph, Metrics, PhysicalGlyph, SwashContent};
 use tiny_skia::Pixmap;
 
 use crate::css::Color;
-use crate::font_names::{self, Wants};
+use crate::font_names::{self, Row, Runs, Wants};
 use crate::font_system::{fonts_key, hold, one_paragraph};
 use crate::layout::Rect;
 
@@ -182,6 +182,14 @@ pub fn measure_text_wrap_with_family(
     (width, 1)
 }
 
+/// The width the shaper breaks rows at for a box `width` wide. A box shrunk
+/// to its text is as wide as it to the last bit of a float, and sums on the
+/// way to it (a flex line's) can lose that bit: the text still fits. The
+/// same everywhere, so layout counts the rows that paint draws.
+fn wrap_limit(width: f32) -> f32 {
+    width + 0.01
+}
+
 fn measure_with_cosmic(
     text: &str,
     font_size: f32,
@@ -223,12 +231,10 @@ fn measure_with_cosmic(
     // `wrap_width = None` shapes the whole string as one unwrapped line; a
     // `Some(w)` constraint asks cosmic-text to find break opportunities so
     // the longest visual line fits inside `w`.
-    buffer.set_size(wrap_width, None);
-
     let mut width = 0.0_f32;
     let mut lines: u32 = 0;
-    runs.rows(&mut fs, &mut buffer, text, |_, row_width, _| {
-        width = width.max(row_width);
+    shape_rows(&mut fs, &mut buffer, &runs, text, wrap_width, |row| {
+        width = width.max(row.width);
         lines += 1;
     });
     let result = (width, lines.max(1));
@@ -258,6 +264,11 @@ fn measure_with_cosmic(
 /// otherwise the default `WordOrGlyph`, the wrap paint used for a whole
 /// box. `None` without the shared font system, or for a single-paragraph
 /// assumption breach (a preserved newline — callers pass collapsed text).
+///
+/// A line ends after a hyphen before a digit too, where it is no minus sign
+/// (`2026-12-23`, `010-1234-5678`): browsers break there, UAX #14, which
+/// cosmic-text goes by, doesn't. So does one at a syllable of a text without
+/// spaces between words (`starts_a_syllable`).
 pub fn wrap_line_starts(
     text: &str,
     font_size: f32,
@@ -306,17 +317,17 @@ pub fn wrap_line_starts(
         starts.push(from);
         let part = |end: usize, starts: &mut Vec<usize>, fs: &mut FontSystem| {
             let mut buffer = Buffer::new(fs, Metrics::new(size, size * GLYPH_ROW));
-            buffer.set_size(Some(width.max(0.0)), None);
             if words_only {
                 buffer.set_wrap(cosmic_text::Wrap::Word);
             }
             let shaped = one_paragraph(&text[from..end]);
-            runs.rows(fs, &mut buffer, &shaped, |glyphs, _, _| {
+            let width = Some(width.max(0.0));
+            shape_rows(fs, &mut buffer, &runs, &shaped, width, |row| {
                 // A line starts at its first glyph in text order (an RTL run's
                 // glyphs are stored visually); the spaces at a break belong to
                 // the line before (they hang). (`one_paragraph` may put a glyph
                 // inside a character.)
-                let glyphs = glyphs.iter().map(|g| from + g.start);
+                let glyphs = row.glyphs.iter().map(|g| from + row.line + g.start);
                 let Some(start) = glyphs.filter(|s| text.is_char_boundary(*s)).min() else {
                     return;
                 };
@@ -357,6 +368,276 @@ pub fn wrap_line_starts(
         map.insert(key, (starts.clone(), wants));
     }
     Some(starts)
+}
+
+/// Lays out `text`, whose fonts are `runs`, in rows `wrap_width` wide (one for
+/// each of its paragraphs without it), and looks at them as [`Runs::rows`]
+/// does. They may end where the shaper ends none too ([`breaks_of_ours`]): it
+/// sees a zero-width space there, `row` doesn't.
+fn shape_rows(
+    fonts: &mut FontSystem,
+    buffer: &mut Buffer,
+    runs: &Runs,
+    text: &str,
+    wrap_width: Option<f32>,
+    mut row: impl FnMut(Row<'_>),
+) {
+    let limit = wrap_width.map(wrap_limit);
+    let mut breaks = match limit {
+        Some(_) => breaks_of_ours(text),
+        None => Vec::new(),
+    };
+    let mut glyphs = 0;
+    let mut runs_left = false;
+    if !breaks.is_empty() {
+        // Shaped in parts a line can be a little wider than in one: where it
+        // fits as it is, it stays so.
+        buffer.set_size(None, None);
+        let mut lines = Vec::new();
+        runs.rows_of_shared(fonts, buffer, text, |row| {
+            lines.push((row.line, Some(row.width) > limit));
+            glyphs += row.glyphs.len();
+            runs_left |= row.glyphs.iter().any(|glyph| glyph.level.is_rtl());
+        });
+        breaks.retain(|at| {
+            let after = lines.partition_point(|(start, _)| start <= at);
+            lines[..after].last().is_some_and(|(_, is_wide)| *is_wide)
+        });
+    }
+    buffer.set_size(limit, None);
+    let apart = (!breaks.is_empty()).then(|| Apart::new(text, runs, breaks));
+    // In a text that runs right to left the shaper may lose glyphs of a part
+    // that is wider than a row, or not break it.
+    let apart = apart.filter(|apart| {
+        if !runs_left || buffer.wrap() == cosmic_text::Wrap::Word {
+            return true;
+        }
+        let mut fits = true;
+        apart.rows(fonts, buffer, |row| {
+            fits &= Some(row.width) <= limit || row.glyphs.len() == 1;
+            glyphs = glyphs.saturating_sub(row.glyphs.len());
+        });
+        fits && glyphs == 0
+    });
+    match apart {
+        Some(apart) => apart.rows(fonts, buffer, row),
+        None => runs.rows_of_shared(fonts, buffer, text, &mut row),
+    }
+}
+
+/// A text with a zero-width space at some places.
+struct Apart {
+    text: String,
+    runs: Runs,
+    /// Where they are in the text without them, in order.
+    places: Vec<usize>,
+}
+
+impl Apart {
+    fn new(text: &str, runs: &Runs, places: Vec<usize>) -> Self {
+        let mut apart = String::with_capacity(text.len() + places.len() * ADDED);
+        let mut from = 0;
+        for &at in &places {
+            apart.push_str(&text[from..at]);
+            apart.push(ZERO_WIDTH_SPACE);
+            from = at;
+        }
+        apart.push_str(&text[from..]);
+        Self {
+            text: apart,
+            runs: runs.with_more_at(&places, ADDED),
+            places,
+        }
+    }
+
+    /// Where `at` is in the text without them.
+    fn without(&self, at: usize) -> usize {
+        // (Each is at its place and those before it.)
+        let (mut from, mut to) = (0, self.places.len());
+        while from < to {
+            let middle = (from + to) / 2;
+            match self.places[middle] + middle * ADDED < at {
+                true => from = middle + 1,
+                false => to = middle,
+            }
+        }
+        at - from * ADDED
+    }
+
+    /// [`Runs::rows`], but as rows of the text without them.
+    fn rows(&self, fonts: &mut FontSystem, buffer: &mut Buffer, mut row: impl FnMut(Row<'_>)) {
+        let mut glyphs = Vec::new();
+        self.runs.rows_of_shared(fonts, buffer, &self.text, |of| {
+            let line = self.without(of.line);
+            glyphs.clear();
+            glyphs.extend(of.glyphs.iter().filter_map(|glyph| {
+                let [start, end] =
+                    [glyph.start, glyph.end].map(|at| self.without(of.line + at) - line);
+                (start < end).then(|| LayoutGlyph {
+                    start,
+                    end,
+                    ..glyph.clone()
+                })
+            }));
+            row(Row {
+                glyphs: &glyphs,
+                line,
+                ..of
+            });
+        });
+    }
+}
+
+const ZERO_WIDTH_SPACE: char = '\u{200b}';
+/// How much longer a text is with one more of those.
+const ADDED: usize = ZERO_WIDTH_SPACE.len_utf8();
+
+/// Where a row of `text` may end beside where the shaper ends one, in order.
+fn breaks_of_ours(text: &str) -> Vec<usize> {
+    let of = text.as_bytes().windows(3).enumerate();
+    let mut places: Vec<usize> = of
+        .filter(|(_, w)| w[0].is_ascii_alphanumeric() && w[1] == b'-' && w[2].is_ascii_digit())
+        // (After a hyphen that a letter or digit is before.)
+        .map(|(at, _)| at + 2)
+        .collect();
+    // (A zero-width space is a break after the spaces that follow it.)
+    let known = places.len();
+    let mut spaces = None;
+    let mut before = None;
+    for (at, c) in text.char_indices() {
+        if c == ' ' {
+            spaces = spaces.or(before.map(|before| (at, before)));
+            continue;
+        }
+        if let Some((at, before)) = spaces.take()
+            && is_held_over_spaces(before, c)
+        {
+            places.push(at);
+        }
+        before = Some(c);
+    }
+    if places.len() > known {
+        places.sort_unstable();
+    }
+    if !text.is_ascii() {
+        let mut before = None;
+        for (at, c) in text.char_indices() {
+            let after = &text[at + c.len_utf8()..];
+            if before.is_some_and(|before| {
+                starts_a_syllable(before, c, after) || is_beside_a_wide_bracket(before, c)
+            }) {
+                places.push(at);
+            }
+            before = Some(c);
+        }
+        places.sort_unstable();
+    }
+    places
+}
+
+/// Whether the shaper keeps `c` on the row of `before` though spaces are
+/// between them (`"Title" (note)`, `Name : yes`), as UAX #14 LB13 to LB15 did
+/// once. Chrome breaks after any spaces.
+fn is_held_over_spaces(before: char, c: char) -> bool {
+    let opens = |c| {
+        matches!(
+            c,
+            '(' | '[' | '{' | '‘' | '“' | '«' | '‹' | '¡' | '¿' | '‚' | '„' | '〝'
+        ) || is_wide_opening_bracket(c)
+    };
+    let is_quote = matches!(before, '"' | '\'' | '’' | '”' | '»' | '›');
+    opens(before)
+        || is_quote && opens(c)
+        || matches!(
+            c,
+            ')' | ']' | '}' | '!' | '?' | ',' | '.' | ':' | ';' | '/' | '…'
+        )
+        || matches!(
+            c,
+            '、' | '。'
+                | '〉'
+                | '》'
+                | '」'
+                | '』'
+                | '】'
+                | '〕'
+                | '〗'
+                | '〙'
+                | '〛'
+                | '〞'
+                | '〟'
+        )
+        || matches!(
+            c,
+            '！' | '）' | '，' | '．' | '：' | '；' | '？' | '］' | '｝' | '｠'..='｡' | '｣' | '､'
+        )
+}
+
+/// Whether `c` is an opening bracket of Chinese or Japanese text after a
+/// letter or digit (`iPhone（256GB）`): UAX #14 LB30 keeps only the narrow ones
+/// to what is before them, the shaper all.
+fn is_beside_a_wide_bracket(before: char, c: char) -> bool {
+    before.is_alphanumeric() && is_wide_opening_bracket(c)
+}
+
+fn is_wide_opening_bracket(c: char) -> bool {
+    matches!(
+        c,
+        '〈' | '《'
+            | '「'
+            | '『'
+            | '【'
+            | '〔'
+            | '〖'
+            | '〘'
+            | '〚'
+            | '〝'
+            | '（'
+            | '［'
+            | '｛'
+            | '｟'
+            | '｢'
+    )
+}
+
+/// Whether a syllable starts at `c` in the middle of a Thai, Lao, Khmer or
+/// Burmese text. They have no spaces between words, and the shaper no
+/// dictionary to find them (UAX #14, class SA): it takes a whole clause for
+/// a word. A row may end at any syllable, about: never inside a cluster, nor
+/// before a letter that a mark in its cluster (`after`) makes the end of one.
+fn starts_a_syllable(before: char, c: char, after: &str) -> bool {
+    let (before, c) = (u32::from(before), u32::from(c));
+    let mut after = after.chars().map(u32::from);
+    match c {
+        // Lao is laid out as Thai is. A vowel written first holds on to its
+        // consonant, one that isn't said to what is before it.
+        0x0E01..=0x0EFF => {
+            let place = |c: u32| c & 0x7F;
+            let is_same = |other: u32| other & !0x7F == c & !0x7F;
+            let mut marks = after.take_while(|c| {
+                matches!(c & 0x7F, 0x31 | 0x34..=0x3C | 0x47..=0x4E) && is_same(*c)
+            });
+            matches!(place(c), 0x01..=0x2E | 0x40..=0x44 | 0x5C..=0x5F)
+                && is_same(before)
+                && !matches!(place(before), 0x40..=0x44)
+                && !marks.any(|mark| place(mark) == 0x4C)
+        }
+        // A consonant under another (coeng), at the end of a syllable
+        // (bantoc) or not said (toandakhiat).
+        0x1780..=0x17B3 => {
+            matches!(before, 0x1780..=0x17FF)
+                && before != 0x17D2
+                && !matches!(after.next(), Some(0x17CB | 0x17CD))
+        }
+        // One under another (virama) or at the end of a syllable (asat, the
+        // dot below before it or not).
+        0x1000..=0x102A | 0x103F | 0x1050..=0x1055 => {
+            matches!(before, 0x1000..=0x109F)
+                && before != 0x1039
+                && !matches!(after.find(|mark| *mark != 0x1037), Some(0x1039 | 0x103A))
+        }
+        _ => false,
+    }
 }
 
 /// Bytes. More of a text is not looked at again for one that has to be broken
@@ -536,7 +817,7 @@ fn shape_and_images(text: &TextCommand) -> Option<Vec<(PhysicalGlyph, cosmic_tex
 
 /// A shaped run: each kept glyph with its row and the row's baseline in
 /// buffer coordinates.
-type ShapedRun = std::sync::Arc<Vec<(usize, f32, cosmic_text::LayoutGlyph)>>;
+type ShapedRun = std::sync::Arc<Vec<(usize, f32, LayoutGlyph)>>;
 
 const SHAPE_CACHE_MAX: usize = 8_192;
 
@@ -593,10 +874,7 @@ fn shape_to_physicals(fs: &mut FontSystem, text: &TextCommand) -> Vec<PhysicalGl
 
 /// Shape `text`'s run (position-free): the glyphs to paint, each with its
 /// row and the row's baseline.
-fn shape_run(
-    fs: &mut FontSystem,
-    text: &TextCommand,
-) -> (Vec<(usize, f32, cosmic_text::LayoutGlyph)>, Wants) {
+fn shape_run(fs: &mut FontSystem, text: &TextCommand) -> (Vec<(usize, f32, LayoutGlyph)>, Wants) {
     let size = painted_font_size(text.font_size);
     let metrics = Metrics::new(size, size * GLYPH_ROW);
     let mut buffer = Buffer::new(fs, metrics);
@@ -606,17 +884,17 @@ fn shape_run(
     // glyphs land on the same lines layout reserved space for. `None` means
     // the caller wants the whole string as one unwrapped line (chrome,
     // single-line input values).
-    buffer.set_size(text.wrap_width, None);
-
     let mut out = Vec::new();
     let mut row = 0;
-    runs.rows(fs, &mut buffer, &shaped, |glyphs, _, baseline| {
-        for glyph in glyphs {
-            let first = text.text.get(glyph.start..).and_then(|t| t.chars().next());
+    let width = text.wrap_width;
+    shape_rows(fs, &mut buffer, &runs, &shaped, width, |of| {
+        for glyph in of.glyphs {
+            let first = text.text.get(of.line + glyph.start..);
+            let first = first.and_then(|text| text.chars().next());
             if first.is_some_and(|ch| skips_missing_glyph(glyph.glyph_id, ch)) {
                 continue;
             }
-            out.push((row, baseline, glyph.clone()));
+            out.push((row, of.baseline, glyph.clone()));
         }
         row += 1;
     });

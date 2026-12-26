@@ -391,3 +391,64 @@ fn text_still_shapes_after_a_panic_while_the_fonts_were_held() {
     let shades: std::collections::HashSet<u32> = pixels.into_iter().collect();
     assert!(shades.len() > 2, "{} shades", shades.len());
 }
+
+/// Lines that end where only we end one (after a hyphen, before a wide
+/// bracket, at a syllable), in a text with line breaks of its own.
+#[test]
+fn every_line_of_a_preserved_text_has_all_its_letters() {
+    let css = "body { margin: 0; } div { white-space: pre-wrap; font-size: 16px; }";
+    let after = "abcdefg hijklm nopq the quick brown fox jumps over it";
+    for first in [
+        "a 2026-12-23 b",
+        "Backup finished on 2026-12-23 at 10:30 (010-1234-5678) by the night job",
+        "iPhone\u{ff08}256GB\u{ff09}iPhone\u{ff08}256GB\u{ff09}",
+        "ลิขสิทธิ์บริสุทธิ์และศักดิ์ศรีมนุษย์",
+    ] {
+        for width in [80, 130, 200, 300] {
+            let picture = |lines: &[String]| {
+                let divs: String = lines
+                    .iter()
+                    .map(|line| format!("<div style='width:{width}px'>{line}</div>"))
+                    .collect();
+                let page = display_list(&format!("<body>{divs}</body>"), css, 400.0);
+                render::rasterize(&page, 400, 700)
+            };
+            let [a, b] = [first, after].map(str::to_string);
+            let one = picture(&[format!("{a}\n{b}\n\n{a}")]);
+            let own = picture(&[a.clone(), b, "&nbsp;".into(), a]);
+            assert!(one == own, "{first} at {width}");
+        }
+    }
+}
+
+/// The shaper loses glyphs of a part that is wider than the row, in a text
+/// that runs right to left.
+#[test]
+fn a_number_in_a_narrow_hebrew_text_is_all_there() {
+    let css = "body { margin: 0; } div { overflow-wrap: break-word; font-size: 16px; }";
+    let picture = |number: &str, width: usize| {
+        let text =
+            format!("<div style='width:{width}px'>\u{5e9}\u{5dc}\u{5d5}\u{5dd} {number}</div>");
+        let page = display_list(&format!("<body>{text}</body>"), css, 400.0);
+        (
+            render::rasterize(&page, 400, 400),
+            ink_rows(&page, 400, 400).len(),
+        )
+    };
+    for width in (30..200).step_by(4) {
+        let number = picture("010-1234-5678", width);
+        for other in [
+            "090-1234-5678",
+            "010-1934-5678",
+            "010-1234-5698",
+            "010-1239-5678",
+        ] {
+            assert!(number.0 != picture(other, width).0, "{other} at {width}");
+        }
+        let paper = number.0[0];
+        let inked = |x: usize| (0..400).any(|y| number.0[y * 400 + x] != paper);
+        assert!(!(width + 1..400).any(inked), "at {width}");
+    }
+    // Where the parts fit, the rows end at them.
+    assert_eq!(picture("010-1234-5678", 56).1, 4);
+}

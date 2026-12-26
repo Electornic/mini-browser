@@ -45,8 +45,8 @@ use super::inline::{
 };
 use super::{
     BoxType, Dimensions, EdgeSizes, LayoutBox, Rect, apply_relative_offset, collapsed_text,
-    content_width_value, definite_height, edge_sizes, has_float, intrinsic_height, is_display_none,
-    is_document_white_space, is_out_of_flow, outer_rect,
+    content_width_value, definite_height, edge_sizes, has_float, has_percent, intrinsic_height,
+    is_display_none, is_document_white_space, is_out_of_flow, outer_rect,
 };
 
 /// One line's content in document order.
@@ -68,6 +68,8 @@ enum Item<'a> {
         /// Laid out already, at this corner: its height was needed to
         /// find a line beside the floats.
         laid: Option<(LayoutBox, f32, f32)>,
+        /// In an inline that changed (`reuse::under`).
+        under: bool,
     },
     /// Part of a text node: `text` is the line's part of its collapsed
     /// text (`None` = all of it, unchanged — laid out exactly as before).
@@ -95,12 +97,14 @@ enum Item<'a> {
 /// one box: a plain inline element with no size of its own, no
 /// super/subscript shift (applied to a whole box), no transform, and only
 /// inline-level or floating children (an out-of-flow child keeps the old
-/// one-box path, where its static position is defined).
-fn flows_through(node: &StyledNode, base: f32) -> bool {
+/// one-box path, where its static position is defined). A percentage is no
+/// size here (CSS 2.1 §10.2: none applies): it is one or not depending on
+/// when it is asked, and the measure has to answer as the line boxes do.
+pub(super) fn flows_through(node: &StyledNode, base: f32) -> bool {
     is_splittable_inline(node)
         && !node.children.is_empty()
-        && content_width_value(node, "width", base).is_none()
-        && definite_height(node).is_none()
+        && (has_percent(node, "width") || content_width_value(node, "width", base).is_none())
+        && (has_percent(node, "height") || definite_height(node).is_none())
         && vertical_align_shift_dy(node).is_none()
         && !matches!(node.value("transform"), Some(crate::css::Value::TransformList(ops)) if !ops.is_empty())
         && node.children.iter().all(|child| {
@@ -500,9 +504,11 @@ impl<'a> Packer<'a> {
         if flows_through(node, self.base) {
             let edges = edges(node, self.base);
             self.push(Item::Open(node, edges), left_edges(&edges));
-            for child in &node.children {
-                self.piece(child);
-            }
+            super::reuse::below(node, || {
+                for child in &node.children {
+                    self.piece(child);
+                }
+            });
             self.push(Item::Close(node), right_edges(&edges));
             return;
         }
@@ -542,7 +548,7 @@ impl<'a> Packer<'a> {
         for item in self.current.items.iter().rev() {
             let (node, text, width) = match item {
                 Item::Text { node, text, width } => (node, text, width),
-                Item::Close(_) | Item::Float(_) | Item::LowerFloat(..) => continue,
+                Item::Open(..) | Item::Close(_) | Item::Float(_) | Item::LowerFloat(..) => continue,
                 _ => break,
             };
             let text = match (text, &node.node_type) {
@@ -577,6 +583,7 @@ impl<'a> Packer<'a> {
                     wrap_at: self.width,
                     own_line: true,
                     laid,
+                    under: super::reuse::under(),
                 },
                 self.width,
             );
@@ -594,7 +601,13 @@ impl<'a> Packer<'a> {
         let height = laid
             .as_ref()
             .map_or(size.height, |(laid, ..)| outer_rect(laid).height);
-        if self.may_break() && !self.has_room(w, height) {
+        // What takes no width stays on a line that only a space overflows.
+        let hanging = if w <= 0.0 {
+            self.trailing_space_width()
+        } else {
+            0.0
+        };
+        if self.may_break() && !self.has_room(w - hanging, height) {
             self.break_line();
         }
         self.fit(height);
@@ -607,6 +620,7 @@ impl<'a> Packer<'a> {
                 wrap_at: self.base,
                 own_line: false,
                 laid,
+                under: super::reuse::under(),
             },
             w,
         );
@@ -671,9 +685,14 @@ impl<'a> Packer<'a> {
             if let Some(w) = width_within(node, text, room + FIT_EPSILON) {
                 return self.push_text(node, (!whole).then(|| text.to_string()), w);
             }
-            if self.has_content && collapsible_text(node) && text.trim_matches(' ').is_empty() {
-                // Only a space, past the line's end: it hangs there (CSS
-                // Text 3 §4.1.2) and makes no line of its own.
+            let kept = text.trim_end_matches(' ');
+            if kept.len() < text.len()
+                && (kept.is_empty() || width_within(node, kept, room + FIT_EPSILON).is_some())
+            {
+                // Only the space it ends with is past the line's end: it
+                // hangs there (CSS Text 3 §4.1.2). Asked here, not of the
+                // shaper: in a box shrunk to its content the rest fits to
+                // the last bit of a float.
                 let w = measure_inline_text(node, text);
                 return self.push_text(node, (!whole).then(|| text.to_string()), w);
             }
@@ -715,10 +734,11 @@ impl<'a> Packer<'a> {
     }
 
     /// `text` from an empty line: cosmic-text's own rows at the line width
-    /// (`WordOrGlyph` — a word wider than the line breaks inside, as paint
-    /// broke it before), the last row left open for what follows.
+    /// (a word wider than the line sticks out of it, or breaks inside where
+    /// its author lets it — `stay_whole`), the last row left open for what
+    /// follows.
     fn wrap_from_line_start(&mut self, node: &'a StyledNode, text: String, whole: bool) {
-        let starts = wrap_starts(node, &text, self.room(), false);
+        let starts = wrap_starts(node, &text, self.room(), stay_whole(node));
         if starts.len() <= 1 {
             let w = measure_inline_text(node, &text);
             return self.push_text(node, (!whole).then_some(text), w);
@@ -829,7 +849,7 @@ impl<'a> Packer<'a> {
     /// much of `word` is on lines.
     fn break_word(&mut self, node: &'a StyledNode, word: &str, ends: bool) -> usize {
         let line_height = super::inline::inline_line_height_px(node);
-        let starts = wrap_starts(node, word, self.room(), false);
+        let starts = wrap_starts(node, word, self.room(), stay_whole(node));
         for (row, range) in rows(&starts, word.len()).enumerate() {
             if row > 0 {
                 self.break_line();
@@ -845,6 +865,17 @@ impl<'a> Packer<'a> {
         word.len()
     }
 
+    /// Whether `text`, too wide for the current line, fits it all the same:
+    /// a space it starts with may collapse away, and one it ends with hangs.
+    fn fits_without_its_spaces(&self, node: &StyledNode, text: &str) -> bool {
+        if !collapsible_text(node) || !(text.starts_with(' ') || text.ends_with(' ')) {
+            return false;
+        }
+        let kept = self.drop_collapsed_start(node, text).unwrap_or(text);
+        let kept = kept.trim_end_matches(' ');
+        kept.is_empty() || measure_inline_text(node, kept) <= self.room() + FIT_EPSILON
+    }
+
     /// `nowrap` / `pre*` text, or text without the font system: one box
     /// that wraps inside itself, as before 3g — except that a wrapped line
     /// still drops its leading white space.
@@ -853,8 +884,17 @@ impl<'a> Packer<'a> {
         let mut whole = true;
         let before = self.line_so_far();
         self.fit(super::inline::inline_line_height_px(node));
-        let mut w = super::inline::inline_total_size(node, self.base).width;
-        if self.may_break() && self.current.width + w > self.width + FIT_EPSILON {
+        // What never wraps is as wide as it is, past the line's end too.
+        let never_wraps = text_never_wraps(node);
+        let mut w = if never_wraps {
+            measure_inline_text(node, &text)
+        } else {
+            super::inline::inline_total_size(node, self.base).width
+        };
+        if self.may_break()
+            && self.current.width + w > self.width + FIT_EPSILON
+            && !self.fits_without_its_spaces(node, &text)
+        {
             self.break_line_before(before);
             self.fit(super::inline::inline_line_height_px(node));
         }
@@ -871,7 +911,9 @@ impl<'a> Packer<'a> {
                 > self.width + FIT_EPSILON
             && self.move_down()
         {}
-        w = w.min(self.width);
+        if !never_wraps {
+            w = w.min(self.width);
+        }
         // A trimmed run becomes one row of text (`Item::Text`), so only
         // text that stays on one row anyway is trimmed everywhere: `nowrap`.
         // Text here only for want of the font system (unit tests) wraps
@@ -887,7 +929,10 @@ impl<'a> Packer<'a> {
         {
             text = trimmed;
             whole = false;
-            w = measure_inline_text(node, &text).min(self.width);
+            w = measure_inline_text(node, &text);
+            if !never_wraps {
+                w = w.min(self.width);
+            }
         }
         // A text run starting the first line wraps at the room the indent
         // leaves it (its later rows too — one box, an approximation).
@@ -897,14 +942,15 @@ impl<'a> Packer<'a> {
         } else {
             self.width
         };
-        // A space alone has to be text of the line to hang at its end.
-        if whole && !(one_row && text.trim_matches(' ').is_empty()) {
+        // A space it ends with has to be text of the line to hang there.
+        if whole && !(one_row && text.ends_with(' ')) {
             self.push(
                 Item::Atom {
                     node,
                     wrap_at,
                     own_line: false,
                     laid: None,
+                    under: super::reuse::under(),
                 },
                 w,
             );
@@ -1029,6 +1075,7 @@ impl<'a> Packer<'a> {
                 wrap_at: self.width,
                 own_line: false,
                 laid: Some((laid, x, y)),
+                under: super::reuse::under(),
             },
             outer.width,
         );
@@ -1056,7 +1103,11 @@ fn trim_line_end(line: &mut Line<'_>) {
         let Item::Text { node, text, width } = item else {
             if matches!(
                 item,
-                Item::Close(_) | Item::Break(_) | Item::Float(_) | Item::LowerFloat(..)
+                Item::Open(..)
+                    | Item::Close(_)
+                    | Item::Break(_)
+                    | Item::Float(_)
+                    | Item::LowerFloat(..)
             ) {
                 continue;
             }
@@ -1070,6 +1121,10 @@ fn trim_line_end(line: &mut Line<'_>) {
             (None, NodeType::Text(raw)) => collapsed_text(node, raw),
             (None, _) => return,
         };
+        if current.is_empty() {
+            // It collapsed to nothing: the line ends with what is before it.
+            continue;
+        }
         let trimmed = current.trim_end_matches(' ');
         if trimmed.len() == current.len() {
             return;
@@ -1099,14 +1154,27 @@ fn char_end(text: &str, at: usize) -> usize {
 }
 
 /// Byte ranges of the rows `starts` begins (see `render::wrap_line_starts`).
-fn rows(starts: &[usize], len: usize) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+pub(super) fn rows(
+    starts: &[usize],
+    len: usize,
+) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
     starts
         .iter()
         .enumerate()
         .map(move |(i, &start)| start..starts.get(i + 1).copied().unwrap_or(len))
 }
 
-fn wrap_starts(node: &StyledNode, text: &str, width: f32, words_only: bool) -> Vec<usize> {
+/// Whether a word of `node`'s wider than its line sticks out of it.
+pub(super) fn stay_whole(node: &StyledNode) -> bool {
+    !super::words_may_break(node)
+}
+
+pub(super) fn wrap_starts(
+    node: &StyledNode,
+    text: &str,
+    width: f32,
+    words_only: bool,
+) -> Vec<usize> {
     let family = super::properties::font_families(node);
     crate::render::wrap_line_starts(
         text,
@@ -1307,6 +1375,7 @@ impl<'a> PlacedLines<'a> {
                     wrap_at,
                     own_line,
                     laid,
+                    under,
                 } => {
                     let y = placer.y();
                     let child = match laid {
@@ -1317,8 +1386,13 @@ impl<'a> PlacedLines<'a> {
                             }
                             laid
                         }
-                        None if own_line => layout_grid_item(node, placer.x, y, wrap_at),
-                        None => layout_inline_or_inline_block(node, placer.x, y, wrap_at),
+                        None => super::reuse::with_under(under || super::reuse::under(), || {
+                            if own_line {
+                                layout_grid_item(node, placer.x, y, wrap_at)
+                            } else {
+                                layout_inline_or_inline_block(node, placer.x, y, wrap_at)
+                            }
+                        }),
                     };
                     placer.x += outer_rect(&child).width;
                     placer.add(child, vertical_align_shift_dy(node));
@@ -1330,7 +1404,12 @@ impl<'a> PlacedLines<'a> {
                 Item::Text { node, text, width } => {
                     let y = placer.y();
                     let child = match text {
-                        None => layout_inline_or_inline_block(node, placer.x, y, self.base),
+                        // It fits its line, which a negative `text-indent`
+                        // makes longer than the container.
+                        None => {
+                            let wrap_at = self.base.max(width + FIT_EPSILON);
+                            layout_inline_or_inline_block(node, placer.x, y, wrap_at)
+                        }
                         Some(text) => text_fragment(node, &text, placer.x, y, width),
                     };
                     placer.x += outer_rect(&child).width;

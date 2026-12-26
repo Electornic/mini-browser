@@ -17,18 +17,22 @@ pub(super) fn parse_declaration_block<'i>(
     for item in iter {
         match item {
             Ok(decls) => declarations.extend(decls),
-            // Classify outside `record`: it may re-parse the declaration.
-            Err((_, source, _)) if report::is_active() => {
-                let dropped = report::dropped_declaration(source);
-                report::record(|r| r.dropped_declarations.push(dropped));
-            }
-            Err(_) => {}
+            Err((_, source, _)) => note_dropped(source),
         }
     }
     Ok(declarations)
 }
 
-struct DeclHandler;
+/// With a report active, notes what was dropped from a rule's body.
+pub(super) fn note_dropped(source: &str) {
+    if report::is_active() {
+        // Classify outside `record`: it may re-parse the declaration.
+        let dropped = report::dropped_declaration(source);
+        report::record(|r| r.dropped_declarations.push(dropped));
+    }
+}
+
+pub(super) struct DeclHandler;
 
 impl<'i> cssparser::DeclarationParser<'i> for DeclHandler {
     type Declaration = Vec<Declaration>;

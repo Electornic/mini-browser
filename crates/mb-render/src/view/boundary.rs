@@ -199,11 +199,14 @@ fn width_from_outside(
     {
         return false;
     }
+    if is_as_wide_as_its_text(node) {
+        return false;
+    }
     if matches!(
         node.value("width"),
         Some(css::Value::Length(_, css::Unit::Px))
     ) {
-        return true;
+        return px_width_miss(layout_box, node, ancestors).is_none();
     }
     let Some((parent, above)) = ancestors.split_last() else {
         // The root fills the viewport — unless its width is a content
@@ -363,6 +366,48 @@ pub(super) fn is_boundary(
         && keeps_its_positioned_descendants(layout_box)
 }
 
+/// Whether `node` is an inline, which no `width` is for (CSS 2.1 §10.2): an
+/// `<a>` or `<span>` that doesn't say so has no `display` value.
+fn is_as_wide_as_its_text(node: &style::StyledNode) -> bool {
+    layout::is_splittable_inline(node) && !layout::is_out_of_flow(node)
+}
+
+/// Why what is in `layout_box` can change its width all the same, though
+/// `node` says how many px it is wide.
+fn px_width_miss(
+    layout_box: &layout::LayoutBox,
+    node: &style::StyledNode,
+    ancestors: &[&layout::LayoutBox],
+) -> Option<&'static str> {
+    // Columns hold their longest words, and a flex item shrinks to its own at
+    // most.
+    if matches!(
+        keyword(node, "display").as_deref(),
+        Some("table" | "inline-table" | "table-cell")
+    ) {
+        return Some("a table's or cell's px width gives way to its words");
+    }
+    match ancestors.last().map(|parent| &parent.box_type) {
+        Some(layout::BoxType::FlexNode(flex))
+            if may_shrink(node, flex) && !layout::has_all_its_px_width(layout_box, node) =>
+        {
+            Some("a flex item's px width shrinks to its words")
+        }
+        _ => None,
+    }
+}
+
+/// Whether an item with a px width in the `flex` container may shrink, until
+/// its longest word stops it.
+fn may_shrink(node: &style::StyledNode, flex: &style::StyledNode) -> bool {
+    let is_row = !keyword(flex, "flex-direction").is_some_and(|d| d.starts_with("column"));
+    let rigid = matches!(
+        node.value("flex-shrink"),
+        Some(css::Value::Number(n) | css::Value::Length(n, _)) if *n == 0.0
+    );
+    is_row && !rigid
+}
+
 /// Why `width_from_outside` says no, or `None` when it says yes — the
 /// same checks in the same order (compat round 9 0b diagnostics).
 fn width_miss(
@@ -378,11 +423,14 @@ fn width_miss(
     {
         return Some("min/max-width reads content");
     }
+    if is_as_wide_as_its_text(node) {
+        return Some("an inline is as wide as its text");
+    }
     if matches!(
         node.value("width"),
         Some(css::Value::Length(_, css::Unit::Px))
     ) {
-        return None;
+        return px_width_miss(layout_box, node, ancestors);
     }
     let Some((parent, above)) = ancestors.split_last() else {
         return matches!(

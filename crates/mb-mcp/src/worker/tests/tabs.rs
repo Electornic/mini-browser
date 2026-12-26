@@ -1598,7 +1598,8 @@ fn how_many_tabs_the_person_has_is_not_told() {
     window.frame();
     let mut look = window.call(observe());
     let said = window.reply(&mut look);
-    assert!(said.starts_with("ok") && !said.contains("20"), "{said}");
+    let told = said.contains("dialog") || said.contains("tabs are open");
+    assert!(said.starts_with("ok") && !told, "{said}");
 }
 
 #[test]

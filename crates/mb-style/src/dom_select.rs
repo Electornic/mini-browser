@@ -457,7 +457,7 @@ fn takes_placeholder(elem: &ElementData) -> bool {
 
 /// `contenteditable` as a state: `Some(true)` for ""/`true`/
 /// `plaintext-only`, `Some(false)` for `false`, `None` = inherit.
-fn content_editable(elem: &ElementData) -> Option<bool> {
+pub(crate) fn content_editable(elem: &ElementData) -> Option<bool> {
     let value = elem
         .attributes
         .get("contenteditable")?

@@ -415,8 +415,8 @@ fn shape(text: &str, style: &TextStyle, rtl: bool, colors: &mut ColorGlyphs) -> 
         let mut buffer = Buffer::new(fonts, Metrics::new(size, size * 1.2));
         buffer.set_size(None, None);
         let mut glyphs = Vec::new();
-        runs.rows(fonts, &mut buffer, text, |row, _, _| {
-            glyphs.extend_from_slice(row)
+        runs.rows(fonts, &mut buffer, text, |row| {
+            glyphs.extend_from_slice(row.glyphs)
         });
         glyphs
     };
