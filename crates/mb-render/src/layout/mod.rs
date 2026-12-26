@@ -496,7 +496,22 @@ pub(super) fn fills_its_room(node: &StyledNode) -> bool {
             "stretch" | "-webkit-fill-available" | "-moz-available" | "fill-available"
         ))
     };
-    fills("width") || fills("min-width") && length_like(node, "width").is_none()
+    fills("width")
+        || fills("min-width")
+            && matches!(node.value("width"), None | Some(Value::Keyword(_)))
+            && !has_content_keyword_width(node)
+}
+
+/// Whether `node` [fills](fills_its_room) a room `width` wide and is no wider
+/// than that: a `min-width: stretch` is no limit to what doesn't fit.
+fn fills_its_room_in(node: &StyledNode, width: f32) -> bool {
+    fills_its_room(node) && (!fills_at_least(node) || min_content::outer_min(node) <= width + 0.01)
+}
+
+/// Whether it is only its `min-width` that [fills](fills_its_room) the room.
+fn fills_at_least(node: &StyledNode) -> bool {
+    matches!(node.value("width"), None | Some(Value::Keyword(_)))
+        && !matches!(node.value("width"), Some(Value::Keyword(k)) if k != "auto")
 }
 
 /// A flex or grid container: its in-flow children are items.

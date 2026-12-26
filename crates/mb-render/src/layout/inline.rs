@@ -1696,34 +1696,73 @@ fn player_height(node: &StyledNode, content_width: f32) -> f32 {
 
 /// How wide an item of a column is, with no width of its own, once it is as tall
 /// as its column makes it (css-flexbox §9.4): through its ratio, or that of what
-/// has a percentage of its height. `None` where the height doesn't matter.
+/// has a percentage of its height. `None` where the height doesn't matter, as in
+/// a column that has none to go by (not `is_tall`), unless it says how tall it
+/// starts.
 pub(super) fn width_at_its_height(
     node: &StyledNode,
     available_width: f32,
     height: f32,
+    is_tall: bool,
 ) -> Option<f32> {
-    // (How tall its column is counts, unless it says how tall it starts.)
-    let is_definite = super::containing_block_height().is_some()
-        || matches!(node.value("flex-basis"), Some(Value::Length(_, unit)) if *unit != Unit::Percent);
-    if !is_definite || is_replaced(node) || super::definite_height(node).is_some() {
+    if is_replaced(node) || super::definite_height(node).is_some() {
         return None;
     }
+    let grows = super::flex::flex_grow(node) > 0.0;
+    let is_tall = is_tall
+        || matches!(node.value("flex-basis"), Some(Value::Length(_, unit)) if *unit != Unit::Percent);
     if let Some(width) = super::properties::width_by_its_ratio(node, height, available_width) {
-        return Some(super::clamp_width(node, width, available_width));
+        // (Where its column has none, one that grows is no wider than that: it
+        // may be all that is in it.)
+        let fits = || {
+            let edges = ["margin", "border", "padding"];
+            let edges = edges.map(|name| edge_sizes(node, name, available_width));
+            let edges = edges.iter().map(|it| it.left + it.right).sum::<f32>();
+            width + edges <= available_width + 0.01
+        };
+        let counts = is_tall || grows && fits();
+        return counts.then(|| super::clamp_width(node, width, available_width));
     }
+    // (One that is as tall as what is in it has no share for that.)
+    let starts_low = !matches!(node.value("flex-basis"), None | Some(Value::Keyword(_)));
+    if !is_tall || !grows && !starts_low {
+        return None;
+    }
+    with_containing_block_height(Some(height), || width_by_shares(node, available_width))
+}
+
+/// [`width_at_its_height`] of a `node` that is no picture and has no ratio, with
+/// its height as the one that its children go by.
+fn width_by_shares(node: &StyledNode, available_width: f32) -> Option<f32> {
+    // (All that is in it leaves out what is beside its content.)
+    let edges_of = |node: &StyledNode, base: f32| -> f32 {
+        let edges = ["margin", "border", "padding"].map(|name| edge_sizes(node, name, base));
+        edges.iter().map(|it| it.left + it.right).sum()
+    };
+    let room = (available_width - edges_of(node, available_width)).max(0.0);
     let of_a_share = |child: &StyledNode| {
-        if !is_wide_by_a_share(child) {
+        if !is_wide_by_a_share(child) || !takes_inline_space(child) {
             return None;
         }
-        let width = super::ratio_content_width(child, available_width)?;
-        let edges = ["margin", "border", "padding"].map(|name| edge_sizes(child, name, 0.0));
-        let edges = edges.iter().map(|it| it.left + it.right).sum::<f32>();
-        Some(super::clamp_width(child, width, available_width) + edges)
+        let width = super::ratio_content_width(child, room)?;
+        let width = super::clamp_width(child, width, room) + edges_of(child, 0.0);
+        // (And how much wider that is than it is by itself.)
+        let own = with_intrinsic_probe(true, || {
+            inline_block_outer_size(child, super::MAX_CONTENT_WIDTH).width
+        });
+        Some((width, width - own))
     };
-    let widest = with_containing_block_height(Some(height), || {
-        node.children.iter().filter_map(of_a_share).reduce(f32::max)
-    })?;
-    let width = shrink_to_fit_width(node, available_width).max(widest);
+    let shares: Vec<(f32, f32)> = node.children.iter().filter_map(of_a_share).collect();
+    let widest = shares.iter().map(|(width, _)| *width).reduce(f32::max)?;
+    let is_line =
+        uses_inline_flow(node) || is_flex_container(node) && !super::flex::is_column_flex(node);
+    let natural = inline_block_shrink_to_fit_width(node, super::MAX_CONTENT_WIDTH);
+    let width = match is_line {
+        true => natural + shares.iter().map(|(_, more)| more).sum::<f32>(),
+        false => natural,
+    };
+    let least = widest.max(super::min_content::content_min(node));
+    let width = width.max(widest).min(room).max(least);
     Some(super::clamp_width(node, width, available_width))
 }
 
@@ -1742,11 +1781,12 @@ pub(super) fn layout_at_flexed_height(
     available_width: f32,
     (width, height): (f32, f32),
 ) -> Option<LayoutBox> {
-    let wide = width_at_its_height(node, available_width, height)?;
+    let is_tall = super::containing_block_height().is_some();
+    let wide = width_at_its_height(node, available_width, height, is_tall)?;
     if (wide - width).abs() < 0.01 {
         return None;
     }
-    super::reuse::unless_measuring(|| {
+    super::reuse::unless_again(|| {
         let mode = ItemWidth::ExactBox(wide, height);
         layout_inline_block_node_as(node, x, y, available_width, mode)
     })

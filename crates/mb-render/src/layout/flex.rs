@@ -117,7 +117,7 @@ pub(super) fn layout_flex_children(
         // its items are laid out at their own width and stretched later.
         let stretch_now = matches!(direction, FlexDirection::Column)
             && column_wrap_size.is_none()
-            && (super::fills_its_room(child)
+            && (super::fills_its_room_in(child, content_width)
                 || matches!(align_self(child, align), AlignItems::Stretch)
                     && !has_explicit_cross_size(child, direction)
                     && !has_auto_cross_margin(child, direction))
@@ -272,8 +272,17 @@ pub(super) fn layout_flex_children(
         FlexDirection::Row => content_width,
         // Inside our child layout the installed containing-block height
         // is this container's own definite height (step 1p).
-        FlexDirection::Column => containing_block_height()
-            .unwrap_or_else(|| clamp_height(container, outer_heights(&in_flow))),
+        // (One with a ratio grows with its content, css-sizing-4 §5.1.)
+        FlexDirection::Column => match containing_block_height() {
+            Some(height)
+                if length_like(container, "height").is_none()
+                    && matches!(container.value("aspect-ratio"), Some(Value::Number(_))) =>
+            {
+                super::ratio_used_height(container, height, outer_heights(&in_flow))
+            }
+            Some(height) => height,
+            None => clamp_height(container, outer_heights(&in_flow)),
+        },
     };
 
     // Flex lines (5a′): a wrapping row breaks before an item whose
@@ -499,7 +508,8 @@ pub(super) fn layout_flex_children(
             // explicit sizes and `auto` margins win over stretch per spec.
             let (cross_before, cross_after) = auto_cross_margins(child, direction);
             let has_auto = cross_before || cross_after;
-            let fills = direction == FlexDirection::Column && super::fills_its_room(child);
+            let fills = direction == FlexDirection::Column
+                && super::fills_its_room_in(child, content_width);
             if fills
                 || matches!(align, AlignItems::Stretch)
                     && !has_explicit_cross_size(child, direction)

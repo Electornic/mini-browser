@@ -5624,6 +5624,28 @@ fn an_item_of_a_column_is_as_wide_as_its_content() {
             );
         }
     }
+    // Not as wide as what is out of flow in it, and where the column has no
+    // height, not wider than that.
+    let long = "a ".repeat(400);
+    for (column, item, width) in [
+        ("height: 200px", "<div id=t style=\"position: relative; flex: 1; min-height: 0\"><i style=\"position: absolute; height: 100%; aspect-ratio: 1\"></i></div>".to_string(), 0.0),
+        ("", format!("<div id=t style=\"aspect-ratio: 2\"><p>{long}</p></div>"), 300.0),
+        ("min-height: 200px", "<div id=t style=\"flex: 1; min-height: 0; aspect-ratio: 1\"></div>".to_string(), 200.0),
+        ("min-height: 200px", "<div id=t style=\"flex: 1; min-height: 0; aspect-ratio: 2\"><p>a</p></div>".to_string(), 0.0),
+    ] {
+        let html = format!(
+            "<div style=\"display: flex; flex-direction: column; width: 300px; align-items: center; {column}\">{item}</div>"
+        );
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t")[0];
+            // (`0.0`: a text or nothing.)
+            let fits = match width {
+                0.0 => t.width < 20.0,
+                _ => (t.width - width).abs() < 0.5,
+            };
+            assert!(fits, "{html}: {t:?}");
+        }
+    }
     // One that fills its room does so whatever its limit, and whatever is in it.
     let fill = "width: -webkit-fill-available";
     for (item, x, width) in [
@@ -5635,6 +5657,11 @@ fn an_item_of_a_column_is_as_wide_as_its_content() {
             66.0,
             168.0,
         ),
+        (format!("<iframe id=t style=\"{fill}; align-self: stretch; border: 0\"></iframe>"), 0.0, 300.0),
+        // (As a minimum it is no limit.)
+        ("<div id=t style=\"min-width: -webkit-fill-available\"><p>a</p></div>".to_string(), 0.0, 300.0),
+        ("<div id=t style=\"min-width: -webkit-fill-available\"><p style=\"width: 400px\">a</p></div>".to_string(), -50.0, 400.0),
+        ("<div id=t style=\"width: max-content; min-width: stretch\"><p style=\"width: 400px\">a</p></div>".to_string(), -50.0, 400.0),
         // A row that fits its content is no wider than its column.
         (
             "<div id=t style=\"display: flex; width: fit-content\"><i class=b></i><p>a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a</p></div>".to_string(),
@@ -5886,6 +5913,23 @@ fn a_cut_off_column_squeezes_only_what_scrolls() {
             assert!(close(b.y, needs), "{height} {item}: {b:?}");
         }
     }
+    // A column with a ratio grows with what is in it, wherever it aligns that.
+    for align in ["center", "flex-end", "space-between"] {
+        let html = format!(
+            "<div style=\"display: flex; flex-direction: column; width: 80px; aspect-ratio: 1; justify-content: {align}\"><p id=a style=\"height: 50px\"></p><p style=\"height: 60px\"></p></div><div id=b></div>"
+        );
+        for layout in both_ways(&html, "* { margin: 0 }") {
+            let (a, b) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
+            assert!(close(a.y, 0.0) && close(b.y, 110.0), "{align}: {a:?} {b:?}");
+        }
+    }
+    // One laid out again at the width that its height makes shrinks what is in
+    // it as before.
+    let html = "<div style=\"display: flex; flex-direction: column; align-items: center; width: 300px; height: 200px\"><div style=\"flex: 1; min-height: 0; aspect-ratio: 1/2; display: flex; flex-direction: column\"><div style=\"height: 100%\"></div><p id=a style=\"height: 20px; flex: none\"></p></div></div>";
+    assert!(close(
+        rects(&legacy(html, "* { margin: 0 }"), "a")[0].y,
+        180.0
+    ));
     // Where only a `max-height` makes them lower, those that align what is in
     // them by their height stay: that isn't laid out again.
     let layout = column(

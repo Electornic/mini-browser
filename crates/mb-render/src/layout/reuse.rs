@@ -58,6 +58,7 @@ std::thread_local! {
     static TAKEN: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
     static CLAMPED: Cell<bool> = const { Cell::new(false) };
     static MEASURING: Cell<bool> = const { Cell::new(false) };
+    static AGAIN: Cell<bool> = const { Cell::new(false) };
     static FORCED: Cell<Option<bool>> = const { Cell::new(None) };
     static CHANGED: RefCell<Option<Changed>> = const { RefCell::new(None) };
     static UNDER_BLOCKING: Cell<bool> = const { Cell::new(false) };
@@ -121,6 +122,18 @@ pub(super) fn unless_measuring<R>(measure: impl FnOnce() -> R) -> Option<R> {
     // (`CLAMPED`: neither takes nor records.)
     Some(with_flag(&MEASURING, true, || {
         with_flag(&CLAMPED, true, measure)
+    }))
+}
+
+/// Run `layout`, that of a box again at the size it got in its container: it
+/// takes no box from the last frame, and the next one none that it made. `None`
+/// inside another one, or in a measure.
+pub(super) fn unless_again<R>(layout: impl FnOnce() -> R) -> Option<R> {
+    if MEASURING.with(Cell::get) || AGAIN.with(Cell::get) {
+        return None;
+    }
+    Some(with_flag(&AGAIN, true, || {
+        with_flag(&CLAMPED, true, layout)
     }))
 }
 
