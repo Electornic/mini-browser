@@ -698,6 +698,10 @@ impl Tabs {
                 load,
                 front,
             } => {
+                // (Closed before it was there.)
+                if !self.session.windows().is_open(window.id()) {
+                    return None;
+                }
                 let page = guarded(|| {
                     let mut page = (self.new_page)(&self.session);
                     page.set_hidden(true);

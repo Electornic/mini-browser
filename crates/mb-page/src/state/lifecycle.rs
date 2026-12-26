@@ -113,6 +113,7 @@ impl BrowserState {
                 target
             }
         };
+        self.opening.form = Some((self.document_generation(), form_id));
 
         // Read form attributes + data under a short borrow so the
         // navigation path below (which may rebuild the JS runtime)
@@ -286,10 +287,12 @@ impl BrowserState {
                 url,
                 request,
                 error_title,
+                form: self.opening.form,
             };
             self.send_to_tab(name, load);
             return;
         }
+        self.take_back_submission();
         // (With nothing to ask, the first one goes: no need to tell apart
         // what isn't for the page.)
         let asks = self.may_ask(self.input_from_agent);

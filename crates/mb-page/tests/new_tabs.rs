@@ -1156,3 +1156,101 @@ fn a_page_that_empties_its_window_can_still_go_on() {
     shell.settle();
     assert_eq!(shell.shown(), "[b]");
 }
+
+#[test]
+fn a_form_is_sent_once() {
+    // The button of a form sends it as well as its handler does.
+    let twice = "this.form.submit()";
+    let popup = "window.open('', 'pop', 'width=400'); this.form.target = 'pop'; this.form.submit()";
+    let own = "this.form.target = 'pop'; this.form.submit(); this.form.target = '_self'";
+    for (target, click, submit, shown) in [
+        ("pop", twice, "", "a [pay]"),
+        ("_blank", twice, "", "a [pay]"),
+        ("_blank", "this.form.requestSubmit()", "", "a [pay]"),
+        ("", popup, "", "a [pay]"),
+        (
+            "",
+            "",
+            "window.open('', 'pop'); this.target = 'pop'; this.submit()",
+            "a [pay]",
+        ),
+        // (To the page in the end: the window it opened is left empty.)
+        ("", own, "", "pay [New tab]"),
+    ] {
+        let page = format!(
+            "<form action=/pay method=post target='{target}' onsubmit=\"{submit}\">\
+             <input name=n value=1><button onclick=\"{click}\">send</button></form>"
+        );
+        let site = site(&[("a", "", &page)]);
+        let mut shell = Shell::at(&site, "a");
+        shell.click("send");
+        shell.wait_for(shown);
+        shell.settle();
+        assert_eq!(shell.shown(), shown, "{target} {click} {submit}");
+        assert_eq!(
+            *site.asked.lock().unwrap(),
+            ["/a", "POST /pay n=1"],
+            "{target} {click} {submit}"
+        );
+    }
+    // Of the addresses a script gives a window at once, only the last is
+    // asked for.
+    let site = site(&[(
+        "a",
+        "",
+        "<p><button id=o>open</button></p><script>\
+         document.getElementById('o').onclick = () => {\
+           const w = window.open('/b'); w.location = '/c'; w.location = '/d' }</script>",
+    )]);
+    let mut shell = Shell::at(&site, "a");
+    shell.click("open");
+    shell.wait_for("a [d]");
+    assert_eq!(*site.asked.lock().unwrap(), ["/a", "/d"]);
+}
+
+#[test]
+fn what_is_sent_to_a_window_before_it_is_opened_gets_there() {
+    let later = "Promise.resolve().then(() => { window.w = window.open('', 'pop') })";
+    for (page, asked) in [
+        (
+            format!("<a href=/c target=pop onclick=\"{later}\">go</a>"),
+            "/c",
+        ),
+        (
+            format!(
+                "<form action=/c method=post target=pop><button onclick=\"{later}\">go</button>\
+                 </form>"
+            ),
+            "POST /c ",
+        ),
+        (
+            "<form action=/c method=post target=pop><button id=b></button></form>\
+             <p><button onclick=\"document.getElementById('b').click();\
+               window.w = window.open('', 'pop')\">go</button></p>"
+                .into(),
+            "POST /c ",
+        ),
+    ] {
+        let site = site(&[("a", "", &page)]);
+        let mut shell = Shell::at(&site, "a");
+        shell.click("go");
+        shell.wait_for("a [c]");
+        assert_eq!(*site.asked.lock().unwrap(), ["/a", asked]);
+    }
+}
+
+#[test]
+fn a_window_closed_as_it_is_opened_never_shows() {
+    let site = site(&[(
+        "a",
+        "",
+        "<p><button id=o>open</button></p><script>window.log = [];\
+         document.addEventListener('visibilitychange', () => log.push('gone'));\
+         document.getElementById('o').onclick = () => { window.open('/b').close() }</script>",
+    )]);
+    let mut shell = Shell::at(&site, "a");
+    shell.click("open");
+    assert_eq!(shell.shown(), "[a]");
+    assert_eq!(shell.js("log.length"), "0");
+    assert_eq!(*site.asked.lock().unwrap(), ["/a"]);
+}

@@ -146,6 +146,12 @@ impl Windows {
         closing.map(|(id, _)| *id).collect()
     }
 
+    /// Scripts can find it by a name.
+    pub(crate) fn is_named(&self, id: u32) -> bool {
+        let table = self.0.borrow();
+        table.open.get(&id).is_some_and(|w| !w.name.is_empty())
+    }
+
     fn is_blank(&self, id: u32) -> bool {
         self.0.borrow().open.get(&id).is_some_and(|w| w.blank)
     }
@@ -251,6 +257,10 @@ impl Promised {
             windows: windows.clone(),
             kept: Cell::new(false),
         }))
+    }
+
+    pub(crate) fn id(&self) -> u32 {
+        self.0.id
     }
 
     /// A tab has it.
@@ -392,6 +402,7 @@ impl OwnWindow {
             behind,
             opener,
             window,
+            form: None,
         }
     }
 }
@@ -522,7 +533,7 @@ pub(super) fn register_windows(
             let answer = if apart {
                 NOTHING
             } else {
-                i64::from(window.0.id)
+                i64::from(window.id())
             };
             push(WindowAction::Open { window, url });
             answer

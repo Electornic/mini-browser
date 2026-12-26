@@ -230,6 +230,7 @@ impl BrowserState {
                 url,
                 request,
                 error_title,
+                form: opening.form,
             };
             self.opening = opening;
             self.send_to_tab(name, load);

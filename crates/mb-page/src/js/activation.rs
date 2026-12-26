@@ -96,6 +96,8 @@ pub struct Opening {
     /// The window a script's `submit()` or `click()` made for its name:
     /// `window.open` finds it from then on.
     pub window: Option<Promised>,
+    /// The form that is sent, and the document it is in.
+    pub form: Option<(u64, NodeId)>,
 }
 
 /// A queued [`ActivationAction`] and whether a person's input caused it.
