@@ -5391,6 +5391,7 @@ fn lines_are_where_align_content_says() {
             [80.0, 80.0, 60.0],
         ),
         ("wrap-reverse; align-content: flex-end", [20.0, 20.0, 0.0]),
+        ("wrap; align-content: space-evenly", [20.0, 20.0, 60.0]),
         // Too many lines stick out at the side they are aligned to.
         (
             "wrap; height: 30px; align-content: end",

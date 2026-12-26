@@ -965,6 +965,7 @@ enum AlignContent {
     End,
     SpaceBetween,
     SpaceAround,
+    SpaceEvenly,
 }
 
 fn align_content(node: &StyledNode) -> AlignContent {
@@ -979,7 +980,8 @@ fn align_content(node: &StyledNode) -> AlignContent {
             "center" => AlignContent::Center,
             "flex-end" | "end" => AlignContent::End,
             "space-between" => AlignContent::SpaceBetween,
-            "space-around" | "space-evenly" => AlignContent::SpaceAround,
+            "space-around" => AlignContent::SpaceAround,
+            "space-evenly" => AlignContent::SpaceEvenly,
             // `normal` behaves as `stretch` in a flex container.
             _ => AlignContent::Stretch,
         },
@@ -1025,6 +1027,10 @@ fn align_lines(
         AlignContent::SpaceBetween => (start, 0.0),
         AlignContent::SpaceAround if n > 0 => (start + spare / n as f32 / 2.0, spare / n as f32),
         AlignContent::SpaceAround => (start, 0.0),
+        AlignContent::SpaceEvenly => {
+            let share = spare / (n + 1) as f32;
+            (start + share, share)
+        }
     };
     let mut offsets = Vec::with_capacity(n);
     for size in &sizes {
