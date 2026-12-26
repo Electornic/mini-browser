@@ -21,6 +21,7 @@ mod activation;
 mod chrome;
 mod focus_links;
 mod forms;
+mod fragment_scroll;
 mod images;
 mod ime;
 mod input_events;

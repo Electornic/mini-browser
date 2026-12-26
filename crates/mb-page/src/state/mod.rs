@@ -21,11 +21,13 @@ pub use view_report::{IncrementalStats, MissCause, ViewPath, ViewReport};
 mod history;
 mod ime;
 mod lifecycle;
+mod place;
 mod pointer;
 pub mod policy;
 mod scroll;
 mod session;
 mod tabs;
+mod typed_address;
 
 pub use ime::ImeRequest;
 pub use session::Session;
@@ -269,6 +271,8 @@ pub struct BrowserState {
     // can start from it.
     restyle_misses: u8,
     restyle_rest: u8,
+    /// Going to a `#fragment` or back (`place.rs`).
+    place: place::Place,
     /// What the last frame did to get its view (compat round 8 0a).
     view_report: view_report::ViewReport,
     /// Diff each whole build against the view before it (`view_report`).
@@ -624,6 +628,7 @@ impl BrowserState {
             value_repaints: 0,
             restyle_misses: 0,
             restyle_rest: 0,
+            place: place::Place::default(),
             view_report: view_report::ViewReport::default(),
             view_diff: false,
             incremental_stats: view_report::IncrementalStats::default(),
@@ -775,6 +780,7 @@ impl BrowserState {
         self.frames.reset(self.is_embedded());
         // Element scroll belongs to one document (NodeIds are reused).
         self.element_scroll.clear();
+        self.place = place::Place::default();
         self.scroll_seen = (0.0, view::ScrollState::default());
         self.scroll_boxes_dirty = true;
         self.composition = None;
@@ -946,6 +952,9 @@ impl BrowserState {
         // press/release cycle naturally produces two cache misses.
         let active = input.left_mouse_held && self.hovered_node.is_some();
         let document_view = self.settled_view(viewport_width, viewport_height, active);
+        if self.go_to_due_place(&document_view) {
+            self.clamp_scroll(viewport_height, document_view.document_height);
+        }
 
         // Compute the deepest layout-box hit once: `path` feeds the next
         // frame's :hover/:focus styling, `node_id` feeds the click dispatch
@@ -1033,10 +1042,16 @@ impl BrowserState {
         }
 
         self.update_frames(&document_view, input);
+        // Held by nobody but the cache: a link to a place in the page lays
+        // it out again, and only then in part (`scroll_to_fragment`).
+        drop(document_view);
         // The frame's one drain (after input, timers and rAF).
         self.drain_activation_queue();
         self.run_frame_navigations();
-        document_view
+        match self.current_view() {
+            Some(view) => view,
+            None => self.build_or_reuse_view(viewport_width, viewport_height, active),
+        }
     }
 
     // Tab: next focusable element after the focused one, in document order,

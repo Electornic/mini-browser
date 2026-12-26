@@ -682,6 +682,7 @@ fn agent_scroll_matches_probe_plan() {
             0.0,
             viewport,
             view.document_height,
+            mb_page::view::ScrollAlign::CentreIfNeeded,
         )
         .unwrap();
         (planned, ctx.scrollable_reaches(button))
@@ -1244,6 +1245,38 @@ fn aria_hidden_content_stays_observed_with_a_mark() {
     find(&page, Role::Link, "Background link");
     let text = page.to_text();
     assert!(element_line(&text, "Background link").contains("(aria-hidden)"));
+}
+
+/// A link to a place leaves what comes next under a header that stays on
+/// top: the click brings it out. Under a dialog nothing moves.
+#[test]
+fn a_click_brings_its_target_out_from_under_the_header() {
+    let server = Server::start();
+    for path in ["/under-header", "/under-header/shell"] {
+        let mut b = browser(ApproveMode::Deny);
+        b.navigate(&server.url(path)).unwrap();
+        let [one, two, next, yearly, cover] =
+            ["One", "Two", "Next", "Yearly", "Cover"].map(|name| frame_input::id(&mut b, name));
+        b.click(one).unwrap();
+        b.click(next).unwrap_or_else(|e| panic!("{path}: {e}"));
+        assert_eq!(
+            b.observe(&ObserveOptions::default()).title.as_deref(),
+            Some("pressed")
+        );
+        // The label of a checkbox out of sight, too.
+        b.click(two).unwrap();
+        b.click(yearly).unwrap_or_else(|e| panic!("{path}: {e}"));
+        assert_eq!(
+            b.observe(&ObserveOptions::default()).title.as_deref(),
+            Some("checked")
+        );
+        b.click(cover).unwrap();
+        let at = |b: &AgentBrowser| (b.state().scroll_offset, b.state().element_scroll().clone());
+        let before = at(&b);
+        let refused = b.click(cover).unwrap_err();
+        assert!(refused.message().contains("covered"), "{path}: {refused}");
+        assert_eq!(at(&b), before, "{path}");
+    }
 }
 
 #[test]

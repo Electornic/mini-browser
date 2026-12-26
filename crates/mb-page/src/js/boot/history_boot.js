@@ -1,6 +1,12 @@
 
 (function () {
-    // entries[index] is the current entry. Each: { state, url }.
+    var takeScroll = globalThis.__mb_scroll_keep;
+    var returnScroll = globalThis.__mb_scroll_return;
+    delete globalThis.__mb_scroll_keep;
+    delete globalThis.__mb_scroll_return;
+
+    // entries[index] is the current entry. Each: { state, url, scroll }
+    // (`scroll`: where the page and its boxes were when it was left).
     var entries = [{ state: null, url: null }];
     var index = 0;
 
@@ -43,6 +49,8 @@
         if (entries[index].url == null) entries[index].url = globalThis.location.href;
     }
 
+    function keepScroll() { entries[index].scroll = takeScroll(); }
+
     function push(state, resolved) {
         // Drop any forward entries, then append.
         entries.length = index + 1;
@@ -52,6 +60,7 @@
 
     history.pushState = function (state, title, url) {
         bindCurrentUrl();
+        keepScroll();
         var resolved = (url == null) ? globalThis.location.href : moveTo(url, 'pushState');
         push(state, resolved);
     };
@@ -61,24 +70,48 @@
         entries[index] = { state: normState(state), url: resolved };
     };
 
-    // Returns whether it moved. Traversing between entries that differ
-    // only in the fragment also fires hashchange (after popstate, as
-    // browsers do).
+    // What is left of a navigation after popstate: the host does it once
+    // the promises of the handlers have run, so that a view they draw is
+    // there. Returns whether there was any.
+    var arrival = null;
+    function arrive() {
+        var run = arrival;
+        arrival = null;
+        if (run) run();
+        return run !== null;
+    }
+
+    // Returns whether it moved. Traversing between entries of one address
+    // up to the fragment also returns to where the page was scrolled, and
+    // fires hashchange when the fragment differs (after popstate, as
+    // browsers do). An app's own entries (another path) show another view,
+    // whose place only it knows.
     function go(delta) {
         delta = delta | 0;
         if (delta === 0) return false;
+        arrive();
         var target = index + delta;
         if (target < 0 || target >= entries.length) return false;
         bindCurrentUrl();
+        keepScroll();
         var from = globalThis.location.href;
         index = target;
         var entry = entries[index];
+        // (Now: a popstate handler may replace the entry it is on.)
+        var scroll = entry.scroll;
         if (entry.url != null) globalThis.__mb_loc_set(entry.url);
         var to = globalThis.location.href;
-        globalThis.__mb_dispatch_global('window', 'popstate', { state: entry.state });
-        if (withoutHash(from) === withoutHash(to) && hashOf(from) !== hashOf(to)) {
-            globalThis.__mb_dispatch_global('window', 'hashchange', { oldURL: from, newURL: to });
+        if (withoutHash(from) === withoutHash(to)) {
+            arrival = function () {
+                if (scroll && index === target && history.scrollRestoration !== 'manual') {
+                    returnScroll(scroll);
+                }
+                if (hashOf(from) !== hashOf(to)) {
+                    globalThis.__mb_dispatch_global('window', 'hashchange', { oldURL: from, newURL: to });
+                }
+            };
         }
+        globalThis.__mb_dispatch_global('window', 'popstate', { state: entry.state });
         return true;
     }
     history.go = function (delta) { go(delta); };
@@ -95,17 +128,29 @@
         Object.defineProperty(globalThis, name, { value: fn, enumerable: false });
     }
     hostHook('__mb_history_traverse', go);
+    hostHook('__mb_history_keep_scroll', keepScroll);
     hostHook('__mb_history_can_traverse', function (delta) {
         var target = index + (delta | 0);
         return delta !== 0 && target >= 0 && target < entries.length;
     });
+    // The host scrolls to the place before the arrival, on what a popstate
+    // handler drew.
     hostHook('__mb_fragment_navigate', function (href) {
+        arrive();
         bindCurrentUrl();
         var from = globalThis.location.href;
         var to = globalThis.__mb_loc_set(String(href));
         if (to === '') return;
-        push(null, to);
+        // (The same link again: the entry it made is the one it is on.)
+        if (to === from) {
+            entries[index] = { state: null, url: to };
+        } else {
+            push(null, to);
+            arrival = function () {
+                globalThis.__mb_dispatch_global('window', 'hashchange', { oldURL: from, newURL: to });
+            };
+        }
         globalThis.__mb_dispatch_global('window', 'popstate', { state: null });
-        globalThis.__mb_dispatch_global('window', 'hashchange', { oldURL: from, newURL: to });
     });
+    hostHook('__mb_history_arrive', arrive);
 })();

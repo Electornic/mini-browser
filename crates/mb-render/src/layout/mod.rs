@@ -50,7 +50,7 @@ pub(crate) use inline::is_splittable_inline;
 pub(crate) use inline::{inline_line_height_px, text_line_count, text_never_wraps};
 pub(crate) use min_content::has_all_its_px_width;
 
-pub(crate) use properties::font_families;
+pub(crate) use properties::{font_families, relative_offset};
 
 // Layout uses a single rectangular box model for both block and simple inline flow.
 // Every node becomes a box with a content rect plus margin/padding/border around it.
