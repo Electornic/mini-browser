@@ -357,6 +357,9 @@ pub struct BrowserState {
     /// second.)
     sent_unseen: bool,
     pub moved_unseen: bool,
+    /// What it shows came of a call of the agent's that was over by then.
+    /// (Cleared as the last.)
+    pub moved_by_call: bool,
     // Dropped because no question could be put, since the agent layer last
     // asked (`take_unasked`): method and address, each once.
     unasked: Vec<String>,
@@ -393,6 +396,10 @@ struct PendingNavigation {
     receiver: mpsc::Receiver<WorkerResult>,
     /// What came of it, until that lands.
     came: Option<WorkerResult>,
+    /// [`BrowserState::note_call`].
+    by_call: bool,
+    /// [`BrowserState::note_hand`].
+    by_hand: bool,
 }
 
 impl PendingNavigation {
@@ -737,6 +744,7 @@ impl BrowserState {
             asks_only: None,
             sent_unseen: false,
             moved_unseen: false,
+            moved_by_call: false,
             unasked: Vec::new(),
             frames,
             frame_patience: frames::MAX_WAIT,

@@ -516,3 +516,63 @@ fn a_closed_tab_the_agent_hears_of_late_is_told() {
     let said = window.reply(&mut rx);
     assert!(said.contains("the person closed your tab t2"), "{said}");
 }
+
+#[test]
+fn a_second_click_does_not_go_to_a_tab_the_first_brought_up() {
+    let home =
+        "<button onclick=\"window.w ? w.focus() : window.w = window.open('/two')\">Go</button>";
+    let pages = [("/", home), ("/two", "<button>Delete</button>")];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let mut rx = window.click("Go");
+    window.reply(&mut rx);
+    window.key(TabKey::Nth(1));
+    window.frames(50);
+    let mut person = crate::window_mode::Person::default();
+    let switched = |window: &Window| window.shown.as_ref().unwrap().switched;
+    let brought_up = switched(&window);
+    person.is_shown(&mut window.worker, brought_up);
+    let mut arrives = |window: &mut Window| {
+        std::thread::sleep(Duration::from_millis(2));
+        let press = WindowInput {
+            mouse_position: Some((20.0, 100.0)),
+            left_mouse_pressed: true,
+            came: Some(Instant::now()),
+            ..WindowInput::default()
+        };
+        let mut there = press.clone();
+        let brought_up = switched(window);
+        person.is_shown(&mut window.worker, brought_up);
+        person.let_go_early(&mut there, &window.worker.picture(), &[]);
+        there.left_mouse_pressed
+    };
+    assert!(arrives(&mut window));
+    window.press("Go", false);
+    assert!(switched(&window));
+    // The window shows t1 still.
+    assert!(!arrives(&mut window));
+    window.frame();
+    arrives(&mut window);
+    assert!(arrives(&mut window));
+}
+
+#[test]
+fn what_could_not_be_sent_any_more_was_not_refused() {
+    let home = "<form id=f method=post action='/pay' target=pop></form>
+        <button onclick=\"window.w = window.open('/two', 'pop')\">Go</button>
+        <button onclick=\"document.getElementById('f').submit();
+            setTimeout(() => window.w.close(), 700)\">Pay</button>";
+    let pages = [("/", home), ("/two", "<p>Two</p>")];
+    let (base, asked) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let mut rx = window.click("Go");
+    window.reply(&mut rx);
+    window.select(1);
+    let mut rx = window.click("Pay");
+    window.frames(1_300);
+    window.worker.answer(Answer::Approve);
+    let (hint, said) = error(&mut window, &mut rx);
+    assert!(said.contains("The person approved this, but"), "{said}");
+    assert!(hint.starts_with("Nobody refused it"), "{hint}");
+    assert_eq!(asked.lock().unwrap().join(" "), "/ /two");
+}

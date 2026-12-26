@@ -91,7 +91,7 @@ pub fn resolved_by(outcome: &str) -> Option<&'static str> {
         "person took over" => "person_took_over",
         "handed back by the person" => "person_handed_back",
         // Took it over, then "I won't do it": a refusal, replayed as one.
-        "taken over, not done" => "person_denied",
+        crate::worker::NOT_DONE => "person_denied",
         "filled in by the person" => "person_filled",
         "declined" => "person_declined",
         // The person changed the allowed sites while the card was up.

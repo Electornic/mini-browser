@@ -263,13 +263,20 @@ fn earlier(follow_up: bool) -> &'static str {
 }
 
 /// The final result of a call in which the person approved something says so:
-/// an error would read as if nothing was done. `sent`: something went out;
-/// `just_now`: the last answer was an approval (after a crash nobody knows
-/// how far that one got).
-pub(super) fn tell_approval(reply: &mut Reply, sent: bool, just_now: bool) {
+/// an error would read as if nothing was done, or as if they refused. `sent`:
+/// something went out; `outcome`: of the last card (after a crash nobody knows
+/// how far what they approved got).
+pub(super) fn tell_approval(reply: &mut Reply, sent: bool, outcome: &str) {
+    let just_now = outcome == "approved";
     if let Reply::Error(report) = reply
         && report.code != "wait_interrupted"
     {
+        if outcome == NOT_SENT && report.code == "approval_denied" {
+            report.message = "The person approved this, but it could not be sent any more: the page or window it was for had gone, or was on its way elsewhere.".into();
+            report.hint =
+                "Nobody refused it. Look at the page now, and ask again if it is still needed."
+                    .into();
+        }
         if sent {
             report.message.push_str(" Earlier in this call the person approved an action, and it ran: this is about what came after it.");
         }

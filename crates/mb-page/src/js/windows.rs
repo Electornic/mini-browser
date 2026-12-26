@@ -57,6 +57,8 @@ struct Window {
     awaits: bool,
     /// A script closed it: its tab goes ([`Windows::closing`]).
     closing: bool,
+    /// As it handled something the person did.
+    closed_by_hand: bool,
 }
 
 /// `Cross-Origin-Opener-Policy` (the values browsers enforce).
@@ -144,6 +146,7 @@ impl Windows {
                 blank: true,
                 awaits: false,
                 closing: false,
+                closed_by_hand: false,
             },
         );
         table.last_id
@@ -158,10 +161,16 @@ impl Windows {
     }
 
     /// As good as gone: nothing finds it any more.
-    pub(crate) fn close(&self, id: u32) {
+    pub(crate) fn close(&self, id: u32, by_hand: bool) {
         if let Some(window) = self.0.borrow_mut().open.get_mut(&id) {
             window.closing = true;
+            window.closed_by_hand = by_hand;
         }
+    }
+
+    pub(crate) fn is_closed_by_hand(&self, id: u32) -> bool {
+        let table = self.0.borrow();
+        table.open.get(&id).is_some_and(|w| w.closed_by_hand)
     }
 
     /// The windows a script closed whose tabs are still there: these go,
@@ -616,7 +625,7 @@ pub(super) fn register_windows(
                 return;
             }
             let action = match kind {
-                0 => return windows.close(id),
+                0 => return windows.close(id, person.get()),
                 1 => WindowAction::Focus(id),
                 _ => WindowAction::Go {
                     window: Some(id),

@@ -166,7 +166,7 @@
 | `too_many_tabs` | 에이전트의 탭이 이미 여덟 개 |
 | `taken_over` | 승인 카드에서 사람이 "I'll do it myself" 를 고르고, 그 단계를 창에서 직접 한 뒤 **넘겨줌**(2026-11-22 D4). 지금 페이지 관찰 + 넘겨받은 순간부터의 `changed:` + trusted note 를 함께 반환 — 단계는 끝났으니 반복하지 말고 그 관찰에서 이어 갈 것 ([넘겨주기](#넘겨주기와-거절-영수증-보드-9)) |
 | `handoff_declined` | 넘겨받기 카드에서 사람이 Cancel |
-| `approval_denied` | 사람이(또는 `--approve deny` 가) 위험 행동을 거절. 넘겨받은 뒤 사람이 "I won't do it" 을 눌러도 이 코드 (+ 관찰) |
+| `approval_denied` | 사람이(또는 `--approve deny` 가) 위험 행동을 거절. 넘겨받은 뒤 사람이 "I won't do it" 을 눌러도 이 코드 (+ 관찰). 승인했지만 그때는 갈 창이나 페이지가 없어 못 보낸 것도 이 코드이고, 글이 "거절한 것이 아니라 보낼 수 없었다"고 한다 |
 | `navigation_blocked` | `--allow-origin` 목록 밖 이동 |
 | `unsupported_key` | `press` 지원 목록 밖 |
 | `browser_closed` | 사람이 관전 창을 닫음 |

@@ -378,6 +378,7 @@ pub const SITE_REMOVED: &str = "outside the allowed sites now";
 
 /// The person approved, but it could not go out any more.
 pub const NOT_SENT: &str = "approved, not sent";
+pub const NOT_DONE: &str = "taken over, not done";
 
 /// The tab the card was about is gone, and the question with it.
 pub const TAB_CLOSED: &str = "its tab was closed";
@@ -594,6 +595,7 @@ impl Worker {
             .with_tabs(&self.browser.start_tabs());
         self.log = Some(log);
         self.tabs_left = Some(self.tabs_now());
+        self.browser.forget_by_person();
         self.log_generation += 1;
         self.recording_since = Some(std::time::Instant::now());
         self.record_baseline = Some(self.page_key());
@@ -955,6 +957,9 @@ impl Worker {
         };
         match waiting {
             Some(waiting) => {
+                // (Where they go to answer, what this did is not theirs.)
+                let pages = self.browser.pages();
+                let context = StepContext { pages, ..context };
                 self.parked = Some(Parked::new(job, waiting, context));
             }
             None => {
@@ -1301,7 +1306,7 @@ impl Worker {
                         gated,
                     });
                 }
-                (result, "taken over, not done")
+                (result, NOT_DONE)
             }
             (Waiting::Handoff { .. }, Answer::HandoffDone) => (
                 self.execute_guarded(&parked.request, |b| {
@@ -1332,7 +1337,7 @@ impl Worker {
     ) {
         let mut reply = self.conclude(&parked.request, result, Some(outcome));
         if parked.sent || matches!(outcome, "approved" | NOT_SENT) {
-            tell_approval(&mut reply, parked.sent, outcome == "approved");
+            tell_approval(&mut reply, parked.sent, outcome);
         }
         self.log_step(
             &parked.request,
@@ -1417,6 +1422,9 @@ impl Worker {
                     follow_up: false,
                 };
                 page_wait.context.asked.extend(self.held_loggable());
+                let by = self.browser.by_person();
+                page_wait.context.person_moved |= self.touched(&by, &page_wait.context);
+                page_wait.context.pages = self.browser.pages();
                 let mut parked = Parked::new(page_wait.job, waiting, page_wait.context);
                 parked.since = page_wait.wait.started();
                 self.parked = Some(parked);
@@ -1546,7 +1554,15 @@ impl Worker {
         // the recording; replay opens the page it started on.)
         // (And any tab that came or went between two calls: nothing runs there
         // in a replay.)
-        let tabs = self.windowed && self.tabs_changed();
+        // (Or a page they went to that only comes while this runs.)
+        let coming = || {
+            self.browser
+                .pages()
+                .iter()
+                .any(|tab| tab.document.is_none())
+        };
+        let goes = self.browser.by_person().went && coming();
+        let tabs = self.windowed && (goes || self.tabs_changed());
         self.browser.forget_by_person();
         let person_moved = match self.record_baseline.take() {
             Some(baseline) => baseline != self.page_key() || tabs,
@@ -1629,13 +1645,15 @@ impl Worker {
         }
         // (The end of a question's tab says that by itself.)
         // (So does that of a step of theirs, whatever pages it went through. And
-        // a card is answered in its tab: a replay goes there, too.)
+        // a card is answered in its tab: a replay goes there, too. Not so what
+        // they took over.)
         let how = outcome.and_then(|(how, _)| resolved_by(how));
         let closed = how == Some("tab_closed");
         let by = self.browser.by_person();
         let by = ByPerson {
             went: by.went && !how.is_some_and(is_their_step),
-            elsewhere: by.elsewhere && !how.is_some_and(is_answer),
+            elsewhere: by.elsewhere
+                && (!how.is_some_and(is_answer) || outcome.is_some_and(|(how, _)| how == NOT_DONE)),
             ..by
         };
         let person_moved =
@@ -1730,7 +1748,7 @@ impl Worker {
         {
             let mut reply = browser_closed();
             if sent {
-                tell_approval(&mut reply, sent, false);
+                tell_approval(&mut reply, sent, "");
             }
             if let Some(sender) = sender {
                 let _ = sender.send(reply);

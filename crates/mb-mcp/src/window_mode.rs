@@ -366,11 +366,7 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             {
                 gone_card = Some((rect, Instant::now()));
             }
-            if worker.browser().has_front() {
-                person.sees(worker.picture());
-                let browser = worker.browser();
-                person.is_in(browser.tab(), |tab| browser.document_in(tab).is_some());
-            }
+            person.is_shown(&mut worker, shown.switched);
             if composed.buttons != buttons {
                 let since = Instant::now();
                 before = Some((std::mem::take(&mut buttons), since));
@@ -796,7 +792,7 @@ const PERSON_FIRST: Duration = Duration::from_secs(1);
 /// it, and must not go to one that a call, or a load, puts there before the
 /// window shows it: it would be a press of theirs, which nothing asks about.
 #[derive(Default)]
-struct Person {
+pub(crate) struct Person {
     held: bool,
     /// Since when they have been going first.
     first: Option<Instant>,
@@ -867,6 +863,16 @@ impl Person {
         self.tabs.extend(self.page.clone().map(|page| (tab, page)));
     }
 
+    /// The window shows what `worker`'s last frame made, unless something
+    /// else came up in that (`switched`): the next one shows it.
+    pub(crate) fn is_shown(&mut self, worker: &mut Worker, switched: bool) {
+        if worker.browser().has_front() && !switched {
+            self.sees(worker.picture());
+            let browser = worker.browser();
+            self.is_in(browser.tab(), |tab| browser.document_in(tab).is_some());
+        }
+    }
+
     /// The window shows `page` as of now.
     fn sees(&mut self, page: worker::Picture) {
         let (acted, moved) = self.unseen(&page);
@@ -888,7 +894,7 @@ impl Person {
     /// Take out of `input` what is not for `page`, the one it would go to
     /// (`under`: the documents of its frames under the pointer). True: an input
     /// method was at it.
-    fn let_go_early(
+    pub(crate) fn let_go_early(
         &mut self,
         input: &mut WindowInput,
         page: &worker::Picture,

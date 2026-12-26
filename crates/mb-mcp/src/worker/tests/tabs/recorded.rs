@@ -32,7 +32,7 @@ impl Window {
         assert!(said.starts_with("ok"), "{said}");
     }
 
-    fn select(&mut self, tab: u32) {
+    pub(super) fn select(&mut self, tab: u32) {
         let said = self.run(Request::Tabs(TabsAction::Select { tab }));
         assert!(said.starts_with("ok"), "{said}");
     }
@@ -397,6 +397,99 @@ fn a_page_on_its_way_to_a_tab_behind_is_the_same_in_a_replay() {
         window.run(press("Tab"));
         // (`click` looks first.)
         assert_eq!(window.replayed(), Ok(6), "{on}");
+        window.recorded(&dir);
+    }
+}
+
+#[test]
+fn a_card_beside_what_its_call_loaded_replays() {
+    let home = "<form id=f method=post action='/order'></form>
+        <button onclick=\"window.open('/help', 'pop')\">Help</button>
+        <button onclick=\"window.open('/receipt', 'pop');
+            document.getElementById('f').submit()\">Order</button>";
+    let pages = [
+        ("/", home),
+        ("/help", "<p>Help</p>"),
+        ("/receipt", "<p>Receipt</p>"),
+        ("/order", "<p>Ordered</p>"),
+    ];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let dir = window.record("beside");
+    let mut rx = window.click("Help");
+    window.reply(&mut rx);
+    window.select(1);
+    let mut rx = window.click("Order");
+    window.frame();
+    let to_it = &mut WindowInput::default();
+    window.worker.browser().show_agent_tab(to_it);
+    window.frames(1_100);
+    window.worker.answer(Answer::Approve);
+    let said = window.reply(&mut rx);
+    assert!(said.starts_with("ok"), "{said}");
+    assert_eq!(window.replayed(), Ok(5));
+    window.recorded(&dir);
+}
+
+#[test]
+fn what_they_would_not_do_ends_where_they_are() {
+    let pages = [
+        ("/", LINKED),
+        (
+            "/two",
+            "<form method=post action='/order'><button>Pay</button></form>",
+        ),
+    ];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let dir = window.record("would-not");
+    let mut rx = window.click("Go");
+    window.reply(&mut rx);
+    let mut rx = window.click("Pay");
+    window.frames(1_100);
+    window.worker.answer(Answer::TakeOver);
+    window.key(TabKey::Nth(1));
+    window.frames(1_100);
+    window.worker.answer(Answer::WontDo);
+    let said = window.reply(&mut rx);
+    assert!(said.contains("t1 (this one)"), "{said}");
+    assert!(!said.contains("whether it worked"), "{said}");
+    assert_needs_person(window.replayed());
+    window.recorded(&dir);
+}
+
+#[test]
+fn what_the_person_sets_going_during_a_wait_is_theirs() {
+    let home = "<button onclick=\"window.w = window.open('/two')\">Go</button>
+        <button onclick=\"window.w.close()\">Shut</button><a href='/slow'>Slow</a>";
+    // They close a tab with a button of the page, or have just left it.
+    for name in ["Shut", "Slow"] {
+        let pages = [
+            ("/", home),
+            ("/two", "<p>Two</p>"),
+            ("/slow|300", "<p>Slow</p>"),
+        ];
+        let (base, _) = serve(Box::leak(Box::new(pages)));
+        let mut window = Window::on(&base);
+        let dir = window.record(&format!("sets-going-{name}"));
+        let mut rx = window.click("Go");
+        window.reply(&mut rx);
+        window.select(1);
+        if name == "Slow" {
+            window.press(name, false);
+        }
+        let mut wait = window.call(Request::WaitFor {
+            text: Some("Never".into()),
+            id: None,
+            timeout_ms: 500,
+        });
+        window.frame();
+        if name == "Shut" {
+            window.press(name, false);
+        }
+        window.frames(800);
+        assert!(window.reply(&mut wait).starts_with("wait_timeout"));
+        assert_needs_person(window.replayed());
         window.recorded(&dir);
     }
 }

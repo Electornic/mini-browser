@@ -787,15 +787,15 @@ fn a_crash_right_after_an_approval_says_it_may_have_run() {
         )
     };
     let mut reply = crashed();
-    tell_approval(&mut reply, false, true);
+    tell_approval(&mut reply, false, "approved");
     assert!(text(reply).contains("may already have gone out"));
     // A card later, the first one is known to have gone out, too.
     let mut reply = crashed();
-    tell_approval(&mut reply, true, true);
+    tell_approval(&mut reply, true, "approved");
     let said = text(reply);
     assert!(said.contains("and it ran") && said.contains("may already have gone out"));
     let mut reply = crashed();
-    tell_approval(&mut reply, true, false);
+    tell_approval(&mut reply, true, "refused");
     let said = text(reply);
     assert!(said.contains("and it ran") && !said.contains("may already have gone out"));
 }

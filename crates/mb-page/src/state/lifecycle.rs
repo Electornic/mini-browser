@@ -476,14 +476,28 @@ impl BrowserState {
             bar: self.address_input.clone(),
             receiver,
             came: None,
+            by_call: false,
+            by_hand: self.is_by_hand(),
         });
         self.set_status("loading…", crate::palette::Tone::Muted);
+    }
+
+    fn is_by_hand(&self) -> bool {
+        self.owner == super::TabOwner::Agent && !self.input_from_agent
+    }
+
+    /// A call that did something to this page is over: what it waits for came
+    /// of that.
+    pub fn note_call(&mut self) {
+        if let Some(pending) = &mut self.pending_navigation {
+            pending.by_call = !pending.by_hand;
+        }
     }
 
     /// This page goes elsewhere, or opens a tab. Is that the person's doing, in
     /// an agent's page?
     pub(super) fn note_hand(&mut self) {
-        self.by_hand |= self.owner == super::TabOwner::Agent && !self.input_from_agent;
+        self.by_hand |= self.is_by_hand();
     }
 
     pub(super) fn set_status(&mut self, text: impl Into<String>, color: crate::palette::Tone) {
@@ -547,6 +561,8 @@ impl BrowserState {
             bar: self.address_input.clone(),
             receiver,
             came: None,
+            by_call: false,
+            by_hand: self.is_by_hand(),
         });
         self.set_status("loading…", crate::palette::Tone::Muted);
     }
@@ -584,6 +600,7 @@ impl BrowserState {
             }
         };
         let kind = pending.kind;
+        let by_call = pending.by_call;
         self.pending_navigation = None;
         // Redirect-hop decisions made on the worker join the session's
         // record; refusals also join its memory.
@@ -608,6 +625,7 @@ impl BrowserState {
         };
         let failed = result.is_err();
         self.moved_unseen = self.sent_unseen;
+        self.moved_by_call = by_call;
         match kind {
             PendingKind::Refresh => self.commit_refresh(result, &address),
             PendingKind::Navigate { error_title } => {

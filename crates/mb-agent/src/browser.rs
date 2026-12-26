@@ -548,7 +548,11 @@ impl AgentBrowser {
             // (Where it left that page was its own doing, not the person's.)
             self.reported.insert(tab, self.key_of(tab));
         }
-        self.call = None;
+        let call = self.call.take();
+        for tab in call.map_or_else(Vec::new, |call| call.went) {
+            // (So is what is still on its way.)
+            self.on_page(tab, BrowserState::note_call);
+        }
         self.tell_pages();
         if !self.windowed {
             // (No frame comes after which to free them.)
@@ -656,7 +660,9 @@ impl AgentBrowser {
     // that was behind or of another tab: `moved_unseen`. The agent's own
     // navigations update `reported`.)
     pub fn changed_by_person(&self) -> bool {
-        !self.state.moved_unseen && self.left(self.reported.get(&self.tab))
+        !self.state.moved_unseen
+            && !self.state.moved_by_call
+            && self.left(self.reported.get(&self.tab))
     }
 
     fn page_key(&self) -> PageKey {
@@ -684,7 +690,8 @@ impl AgentBrowser {
     fn report(&mut self, options: &ObserveOptions, changed_by_person: bool) -> Observation {
         let mut observation = self.observe_raw(options);
         observation.changed_by_person = changed_by_person;
-        let by_script = std::mem::take(&mut self.state.moved_unseen);
+        let late = std::mem::take(&mut self.state.moved_by_call);
+        let by_script = std::mem::take(&mut self.state.moved_unseen) && !late;
         let own = self.call.as_ref();
         let own = own.is_some_and(|call| {
             let mut own = call.starts.iter().chain(&call.sent);
@@ -2100,7 +2107,7 @@ impl AgentBrowser {
     //
     // `None` in place of whether the document is new: they are in another tab
     // now, and what became of the page they did it on is not to be seen here.
-    fn end_turn(&mut self) -> Option<(Observation, TurnKind, Option<bool>)> {
+    fn end_turn(&mut self, done: bool) -> Option<(Observation, TurnKind, Option<bool>)> {
         let turn = self.person_turn.take()?;
         self.waiting(|browser| browser.settle());
         let after = self.full_snapshot();
@@ -2121,7 +2128,12 @@ impl AgentBrowser {
                 Some(_) => "closed itself while the person was doing this step",
                 None => "is not where the person ended this step",
             };
-            let note = format!("tab t{from} {what}; check here whether it worked");
+            let check = if done {
+                "; check here whether it worked"
+            } else {
+                ""
+            };
+            let note = format!("tab t{from} {what}{check}");
             observation.notes.push(note);
         }
         observation.notes.extend(turn.what_else);
@@ -2150,7 +2162,7 @@ impl AgentBrowser {
     /// else "I won't do it". The observation now, with a `changed:`
     /// summary since they took it over and a note saying which.
     pub fn finish_take_over(&mut self, done: bool) -> Observation {
-        let Some((mut observation, _, _)) = self.end_turn() else {
+        let Some((mut observation, _, _)) = self.end_turn(done) else {
             return self.observe(&ObserveOptions::default());
         };
         observation.notes.push(if done {
@@ -2171,7 +2183,7 @@ impl AgentBrowser {
     /// The person says they're done: the observation now, with a
     /// `changed:` summary since `begin_handoff` (values stay hidden).
     pub fn finish_handoff(&mut self) -> Observation {
-        let Some((mut observation, kind, new_document)) = self.end_turn() else {
+        let Some((mut observation, kind, new_document)) = self.end_turn(true) else {
             return self.observe(&ObserveOptions::default());
         };
         let TurnKind::Password(field) = kind else {

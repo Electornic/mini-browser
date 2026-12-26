@@ -866,6 +866,39 @@ fn a_tab_that_opens_in_front_is_seen_from_its_start() {
 }
 
 #[test]
+fn a_page_that_comes_after_its_call_is_of_that_call() {
+    let pages = serve(&[
+        (
+            "/",
+            "<a href='/slow' target=_blank>New</a><a href='/slow'>Here</a>
+             <button onclick=\"window.open('about:blank', 'pop')\">Go</button>
+             <a href='/one' target=pop>Pop</a>",
+        ),
+        ("/slow|500", "<p>Slow</p>"),
+        ("/one", "<p>One</p>"),
+    ]);
+    let config = AgentConfig {
+        settle_timeout: Duration::from_millis(100),
+        ..AgentConfig::default()
+    };
+    let slow = || WaitCondition::Text("Slow".into());
+    for name in ["New", "Here"] {
+        let mut b = AgentBrowser::new(config.clone());
+        let seen = b.navigate(&format!("{}/", pages.base)).unwrap();
+        b.click(find(&seen, Role::Link, name)).unwrap();
+        let there = b.wait_for(slow(), Duration::from_secs(5)).unwrap();
+        assert_eq!(notes(&there), "", "{name}");
+        assert!(!there.changed_by_person, "{name}");
+    }
+    // Nor is it a script's if the press empties a window.
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    b.click(find(&seen, Role::Link, "Pop")).unwrap();
+    b.select_tab(1).unwrap();
+    let emptied = b.click(button(&seen)).unwrap();
+    assert!(!notes(&emptied).contains("a script"), "{}", notes(&emptied));
+}
+
+#[test]
 fn a_wait_beside_a_slow_tab_says_how_long_it_was() {
     let pages = serve(&[
         ("/", "<a target=_blank href='/slow'>Slow</a>"),

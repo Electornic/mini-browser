@@ -166,7 +166,7 @@ pub struct ByPerson {
     pub changed: bool,
     /// And the agent is in another one now for that.
     pub elsewhere: bool,
-    /// They went to another page in one, or opened one from its page.
+    /// They went to another page in one, or opened or closed one from a page.
     pub went: bool,
 }
 
@@ -1431,6 +1431,12 @@ impl Tabs {
                 self.reopen_window(index);
                 continue;
             }
+            let page = &self.tabs[index].page;
+            if page.windows().is_closed_by_hand(page.window)
+                && let Some(agent) = &mut self.agent
+            {
+                agent.by_person.went |= page.owner == TabOwner::Agent;
+            }
             // A script doesn't close the window the tabs are in.
             if self.count() == 1 {
                 let _quiet = self.session.quiet_for(TabOwner::Person);
@@ -1529,9 +1535,7 @@ impl Tabs {
                 self.tabs[to].behind.left = true;
                 let awaited = self.tabs[to].awaits.take_if(|_| load.is_some());
                 let front = front || awaited.is_some_and(|(_, front)| front);
-                if load.is_some() {
-                    self.note_sent(to);
-                }
+                self.note_sent(to);
                 let went = self.on(to, |page| match load {
                     Some(load) => page.go_for_another(load, size),
                     None => page.go_blank(),
