@@ -5467,6 +5467,73 @@ fn a_wide_cell_does_not_push_the_next_column_away() {
     }
 }
 
+/// A cell in no row is no wider than the box it is in: what is beside that box
+/// isn't on it.
+#[test]
+fn a_cell_beside_text_is_as_wide_as_its_item() {
+    let css = "* { box-sizing: border-box; } .f { width: 375px; display: flex; } .c { display: table-cell; width: 150px; height: 80px; } .p { padding: 4px; }";
+    let text =
+        "A new budget for the harbour, approved on Monday after a long debate in the council";
+    for (cell, end) in [("div", "/div"), ("span", "/span")] {
+        for class in ["c", "c p"] {
+            let html = format!(
+                "<div class=f><div><{cell} id=c class='{class}'><img width=48 height=48><{end}></div><p id=p>{text}</p></div>"
+            );
+            for layout in both_ways(&html, css) {
+                let (cell, beside) = (rects(&layout, "c")[0], rects(&layout, "p")[0]);
+                assert!(
+                    cell.x + cell.width <= beside.x + 0.5,
+                    "{html}: {cell:?} {beside:?}"
+                );
+            }
+        }
+    }
+    let css = ".c { display: table-cell; width: 10000px; }";
+    let html = format!("<div style=\"width: 300px\"><div id=c class=c>{text}</div></div>");
+    for layout in both_ways(&html, css) {
+        assert!((rects(&layout, "c")[0].width - 300.0).abs() < 0.5);
+    }
+}
+
+/// A column of a grid that a `calc()` or `clamp()` of no percentage says the
+/// width of is that wide, whatever is in it.
+#[test]
+fn a_calculated_column_is_as_wide_as_it_says() {
+    let css = ".f { width: 320px; display: flex; } .g { flex: 1; display: grid; } .t { overflow: hidden; white-space: nowrap; }";
+    for columns in [
+        "minmax(100px, 1fr)",
+        "minmax(clamp(100px, 10vw, 200px), 1fr)",
+        "calc(5rem + 20px) 1fr",
+    ] {
+        let html = format!(
+            "<div class=f><div id=g class=g style=\"grid-template-columns: {columns}\"><div><div class=t>Wireless noise-cancelling over-ear headphones 2026, black</div></div></div></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let grid = rects(&layout, "g")[0];
+            assert!((grid.width - 320.0).abs() < 0.5, "{columns}: {grid:?}");
+        }
+    }
+}
+
+/// A column of less than one share is as wide as what is in it.
+#[test]
+fn a_column_of_half_a_share_holds_its_item() {
+    let css =
+        ".g { float: left; display: grid; grid-template-columns: 0.5fr; } #a { width: 100px; }";
+    for layout in both_ways("<div id=g class=g><div id=a>x</div></div>", css) {
+        assert!((rects(&layout, "g")[0].width - 100.0).abs() < 0.5);
+    }
+}
+
+/// Gaps are counted however many items there are.
+#[test]
+fn a_row_of_many_items_counts_all_its_gaps() {
+    let items = "<b></b>".repeat(65_537);
+    let html = format!("<div id=o style=\"display: flex\"><div id=r class=r>{items}</div></div>");
+    let layout = lay_out(&html, ".r { display: flex; gap: 1px; }");
+    assert!(rects(&layout, "r")[0].width > 65_535.0);
+}
+
 /// A percentage counts once in a fitted column too, and in a fitted box whose
 /// other parts get narrower.
 #[test]

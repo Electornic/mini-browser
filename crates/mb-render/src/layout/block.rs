@@ -303,6 +303,17 @@ fn used_content_width(
         (parent_width - margins - padding.left - padding.right - border.left - border.right)
             .max(0.0)
     });
+    let room = parent_width
+        - raw_margin.left
+        - raw_margin.right
+        - (padding.left + padding.right + border.left + border.right);
+    let tentative = if used_width.is_none() && tentative > room && wants_its_width(node) {
+        super::min_content::content_min(node)
+            .max(room)
+            .min(tentative)
+    } else {
+        tentative
+    };
     let clamped = clamp_width(node, tentative, parent_width);
     let explicit_width = (specified_width.is_some() || clamped != tentative).then_some(clamped);
 
@@ -332,6 +343,15 @@ fn used_content_width(
         let width = (parent_width - horizontal_non_content).max(0.0);
         (width, ml, mr)
     }
+}
+
+/// Whether the px `width` of `node` is what it wants, not what it has to be: a
+/// table cell gets no wider than its table (CSS 2.1 §17.5.2.2). (A `<span>`
+/// or `<a>` that is one is on a line here, as an inline-block.)
+pub(super) fn wants_its_width(node: &StyledNode) -> bool {
+    super::table::is_table_cell(node)
+        && !super::inline::is_inline_node(node)
+        && super::length_like(node, "width").is_some_and(|width| !width.has_percent())
 }
 
 /// The content width a block box has of its own, before min/max-width:

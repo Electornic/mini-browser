@@ -2246,6 +2246,47 @@ fn keeps_a_minimum(node: &StyledNode, child: &StyledNode, style: &Style, is_fitt
     is_row_flex(node) && is_told || !shares_its_minimum(child)
 }
 
+/// Lets `child`, a table cell in the block `node`, be no wider than that, as
+/// `block::used_content_width` does. (Apart from [`build_taffy_node`], as
+/// [`fit_item`].)
+#[inline(never)]
+fn size_cell(
+    tree: &mut TaffyTree<NodeBoundary>,
+    node: &StyledNode,
+    child: &StyledNode,
+    id: NodeId,
+) -> Option<()> {
+    if super::is_flex_or_grid_container(node) || !super::block::wants_its_width(child) {
+        return Some(());
+    }
+    if has_percent(child, "max-width") || has_percent(child, "min-width") {
+        return Some(());
+    }
+    let mut style = tree.style(id).cloned().ok()?;
+    let mut outside = edges_outside(child, &style);
+    let height = ["height", "min-height", "max-height"];
+    if outside > 0.0 && !height.iter().any(|name| length_like(child, name).is_some()) {
+        // (The limit is one of the border box.)
+        style.size.width = Dimension::length(style.size.width.into_option()? + outside);
+        style.box_sizing = taffy::BoxSizing::BorderBox;
+        outside = 0.0;
+    }
+    let px = |name: &str| match child.value(name) {
+        Some(Value::Length(px, Unit::Px)) => Some(*px + content_box_extra(child) - outside),
+        _ => None,
+    };
+    // (Taffy takes one limit: the room there is. The cell's own goes into its
+    // width.)
+    let own = style.size.width.into_option()?;
+    let own = own.min(px("max-width").unwrap_or(own));
+    let least = super::min_content::content_min(child) + edges_size(child).width - outside;
+    let least = least.min(own).max(px("min-width").unwrap_or(0.0));
+    style.size.width = Dimension::length(own);
+    style.min_size.width = LengthPercentageAuto::length(least);
+    style.max_size.width = LengthPercentageAuto::percent(1.0);
+    tree.set_style(id, style).ok()
+}
+
 /// Leaves `child`, a picture with a height that a percentage limits, its
 /// natural width in the grid `node`: the row it is in is as tall as it, not as
 /// the grid. (Apart from [`build_taffy_node`], as [`fit_item`].)
@@ -2452,6 +2493,7 @@ fn build_taffy_node(
                         }
                     }
                     size_picture_in_a_grid(tree, node, child, id)?;
+                    size_cell(tree, node, child, id)?;
                     // One that clips what is in it shrinks below its longest
                     // word (css-flexbox §4.5, css-grid §6.6). A table never
                     // does (CSS 2.1 §17.5.2.2).

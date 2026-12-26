@@ -1026,7 +1026,23 @@ pub(super) struct Columns(Vec<TrackSize>);
 
 impl Columns {
     pub(super) fn of(container: &StyledNode) -> Self {
-        Self(effective_column_tracks(container, 0.0, 0.0).tracks)
+        let axis = effective_column_tracks(container, 0.0, 0.0);
+        // A `calc()` or `clamp()` of no percentage says a length too.
+        let px = |breadth: TrackBreadth| match breadth {
+            TrackBreadth::Calc(_) => breadth_px(breadth, 0.0, None, &axis.calcs)
+                .map_or(breadth, |px| TrackBreadth::Length(px.max(0.0), Unit::Px)),
+            _ => breadth,
+        };
+        let tracks = axis.tracks.iter().map(|track| match *track {
+            TrackSize::Calc(index) => match px(TrackBreadth::Calc(index)) {
+                TrackBreadth::Length(px, unit) => TrackSize::Length(px, unit),
+                _ => *track,
+            },
+            TrackSize::MinMax(min, max) => TrackSize::MinMax(px(min), px(max)),
+            TrackSize::FitContent(limit) => TrackSize::FitContent(px(limit)),
+            _ => *track,
+        });
+        Self(tracks.collect())
     }
 
     /// `width` within the limit of a `fit-content()` column at `range`, but no
@@ -1134,7 +1150,7 @@ impl Columns {
         for (range, width) in items.iter().filter(|(range, _)| range.len() == 1) {
             widths[range.start] = widths[range.start].max(*width);
         }
-        let (mut share, mut weights) = (0.0_f32, 0.0);
+        let mut share = 0.0_f32;
         for (track, width) in self.0.iter().zip(&mut widths) {
             match track {
                 TrackSize::Length(px, Unit::Px) => *width = *px,
@@ -1151,7 +1167,6 @@ impl Columns {
             if let Some(weight) = weight(track) {
                 // (A flex factor below 1 counts as 1 here.)
                 share = share.max(*width / weight.max(1.0));
-                weights += weight;
             }
         }
         let mut spanning: Vec<_> = items
@@ -1176,8 +1191,11 @@ impl Columns {
                 share = share.max((width - rest - gaps(range.len())) / shares.max(1.0));
             }
         }
-        let fixed = (0..count).filter(|index| weight_of(*index).is_none());
-        fixed.map(|index| widths[index]).sum::<f32>() + share * weights + gaps(count)
+        // (A share of less than 1 leaves its column no less than it needs.)
+        let widths = widths.iter().enumerate().map(|(index, width)| {
+            weight_of(index).map_or(*width, |weight| width.max(share * weight))
+        });
+        widths.sum::<f32>() + gaps(count)
     }
 }
 

@@ -1882,10 +1882,10 @@ fn stacked_height(node: &StyledNode, width: f32) -> Option<f32> {
             .children
             .iter()
             .filter(|child| takes_inline_space(child) && !super::is_layout_whitespace_text(child));
-        let (height, count) = items.fold((0.0, 0_u16), |(sum, count), item| {
+        let (height, count) = items.fold((0.0, 0_usize), |(sum, count), item| {
             (sum + inline_total_size(item, width).height, count + 1)
         });
-        return Some(height + gap * f32::from(count.saturating_sub(1)));
+        return Some(height + gap * count.saturating_sub(1) as f32);
     }
     let is_block = !is_inline_node(node) || is_inline_block(node) || has_float(node);
     if !is_block

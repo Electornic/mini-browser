@@ -459,8 +459,8 @@ fn compute_content_min(node: &StyledNode) -> f32 {
             return widths.fold(0.0, f32::max);
         }
         let widths = items.iter().map(|item| row_item_min(item));
-        let (width, count) = widths.fold((0.0, 0_u16), |(sum, n), item| (sum + item, n + 1));
-        let gaps = super::flex::row_flex_gap(node, 0.0) * f32::from(count.saturating_sub(1));
+        let (width, count) = widths.fold((0.0, 0_usize), |(sum, n), item| (sum + item, n + 1));
+        let gaps = super::flex::row_flex_gap(node, 0.0) * count.saturating_sub(1) as f32;
         return (width + gaps).max(0.0);
     }
     if super::grid::is_grid_container(node) {
@@ -491,7 +491,7 @@ fn compute_content_min(node: &StyledNode) -> f32 {
                     lines_min(&node.children[range], indent, 0.0)
                 }
             }
-            BlockChild::Single(i) => outer_min(&node.children[i]),
+            BlockChild::Single(i) => outer_min_in_block(&node.children[i]),
         })
         .fold(0.0, f32::max)
 }
@@ -513,14 +513,19 @@ pub(super) fn flex_on_a_line_min(node: &StyledNode) -> Option<f32> {
 
 /// `node`'s min-content width around its margins, as one box.
 pub(super) fn outer_min(node: &StyledNode) -> f32 {
-    let width = outer_min_of(node, content_min).max(0.0);
-    if super::table::is_table_cell(node) && super::length_like(node, "width").is_some() {
-        // A cell says how wide it wants to be, not how wide it has to be (as
-        // [`super::table::table_min_width`]).
-        let (left, right) = edges(node);
-        return width.min(left + limited(node, content_min(node)) + right);
+    outer_min_of(node, content_min).max(0.0)
+}
+
+/// [`outer_min`] of a block in a block. A table cell says how wide it wants to
+/// be there, not how wide it has to be (`table::table_min_width`,
+/// `block::used_content_width`).
+fn outer_min_in_block(node: &StyledNode) -> f32 {
+    let width = outer_min(node);
+    if !super::block::wants_its_width(node) {
+        return width;
     }
-    width
+    let (left, right) = edges(node);
+    width.min(left + limited(node, content_min(node)) + right)
 }
 
 /// `node`'s max-content width around its margins, as one box.
