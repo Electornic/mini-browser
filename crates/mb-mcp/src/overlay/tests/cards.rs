@@ -10,6 +10,7 @@ fn approval_card_offers_three_answers_with_hit_boxes() {
         &PanelInfo {
             approve: ApproveMode::Ask,
             paused: None,
+            away: None,
             allow_origins: &[],
             timeline: &[],
             waiting: Some(&waiting),
@@ -65,6 +66,7 @@ fn handoff_card_offers_done_and_cancel() {
         &PanelInfo {
             approve: ApproveMode::Ask,
             paused: None,
+            away: None,
             allow_origins: &[],
             timeline: &[],
             waiting: Some(&waiting),
@@ -92,6 +94,7 @@ fn panel_with(waiting: Option<&Waiting>, refusal: Option<&Refusal>) -> (Vec<Stri
         &PanelInfo {
             approve: ApproveMode::Ask,
             paused: None,
+            away: None,
             allow_origins: &[],
             timeline: &[],
             waiting,
@@ -189,19 +192,25 @@ fn wrap_breaks_long_actions_into_lines() {
 }
 
 #[test]
-fn a_follow_up_card_says_so_and_greys_its_buttons_while_they_rest() {
+fn a_card_greys_its_buttons_while_they_rest() {
     let waiting = Waiting::Approval {
         action: "POST http://127.0.0.1:8765/later".into(),
         follow_up: true,
     };
-    let painted = |card_ready| {
+    let handoff = Waiting::Handoff { id: "e24".into() };
+    let turn = Waiting::TakenOver {
+        action: "POST http://127.0.0.1:8765/later".into(),
+        follow_up: false,
+    };
+    let painted = |waiting, card_ready| {
         panel(
             &PanelInfo {
                 approve: ApproveMode::Ask,
                 paused: None,
+                away: None,
                 allow_origins: &[],
                 timeline: &[],
-                waiting: Some(&waiting),
+                waiting: Some(waiting),
                 card_ready,
                 waited: Duration::ZERO,
                 page_wait: None,
@@ -221,12 +230,23 @@ fn a_follow_up_card_says_so_and_greys_its_buttons_while_they_rest() {
             _ => None,
         })
     };
-    let ((resting, _), (ready, _)) = (painted(false), painted(true));
-    for label in ["Approve", "Deny", "I'll do it myself"] {
-        let (grey, live) = (label_color(&resting, label), label_color(&ready, label));
-        assert_eq!(grey, Some(p::faint()), "{label}");
-        assert!(live.is_some() && live != grey, "{label}");
+    let cards: [(&Waiting, &[&str]); 3] = [
+        (&waiting, &["Approve", "Deny", "I'll do it myself"]),
+        (&handoff, &["Done", "Cancel"]),
+        (
+            &turn,
+            &["I'm done — hand back to the agent", "I won't do it"],
+        ),
+    ];
+    for (waiting, labels) in cards {
+        let ((resting, _), (ready, _)) = (painted(waiting, false), painted(waiting, true));
+        for label in labels {
+            let (grey, live) = (label_color(&resting, label), label_color(&ready, label));
+            assert_eq!(grey, Some(p::faint()), "{label}");
+            assert!(live.is_some() && live != grey, "{label}");
+        }
     }
+    let (ready, _) = painted(&waiting, true);
     // Not "nothing has been sent yet": the first one was.
     let said = badge_texts(&ready).join(" ");
     assert!(said.contains("You approved the last one."), "{said}");

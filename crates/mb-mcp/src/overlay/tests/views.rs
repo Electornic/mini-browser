@@ -319,6 +319,7 @@ fn narrow_info<'a>(timeline: &'a [TimelineEntry], waiting: Option<&'a Waiting>) 
     PanelInfo {
         approve: ApproveMode::Ask,
         paused: None,
+        away: None,
         allow_origins: &[],
         timeline,
         waiting,

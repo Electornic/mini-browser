@@ -610,45 +610,31 @@ pub fn run<F>(
 where
     F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> NextFrame,
 {
-    run_with(title, initial_width, initial_height, true, build_scene)
-}
-
-/// `run`, choosing what Escape does: `escape_quits` closes the window (the
-/// shell); otherwise it arrives as `WindowInput::escape_pressed` — for an
-/// embedder whose window holds a session (mb-mcp's observation window
-/// closes its own dialogs with it, and an Escape must not end the agent's
-/// browser).
-pub fn run_with<F>(
-    title: &str,
-    initial_width: usize,
-    initial_height: usize,
-    escape_quits: bool,
-    build_scene: F,
-) -> Result<()>
-where
-    F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> NextFrame,
-{
-    let tabs = false;
+    let (escape_quits, tabs, own_stderr) = (true, false, true);
     open_window(
         title,
         initial_width,
         initial_height,
         escape_quits,
         tabs,
+        own_stderr,
         build_scene,
     )
 }
 
-/// `run_with` for a window with tabs: Escape is the page's, the tab
+/// `run` for a window with tabs: Escape is the page's, the tab
 /// shortcuts come as `WindowInput::tab_key`, and input that arrives while a
 /// slow frame is drawn keeps its order (`PendingInput::split_frame`) — also
-/// a click that began and ended in it. The other windows let such a click
-/// go, as they always did: in mb-mcp's an answer card can come up in that
-/// frame, right where the person clicked the page.
+/// a click that began and ended in it. (What comes up in that frame, right
+/// where the person clicked, gets the click, unless the window sees to it:
+/// `WindowInput::came`.) The other windows let such a click go.
+/// `own_stderr`: only the person at the window reads it, so that `MB_IME_TRACE`
+/// may print what they type.
 pub fn run_tabs<F>(
     title: &str,
     initial_width: usize,
     initial_height: usize,
+    own_stderr: bool,
     build_scene: F,
 ) -> Result<()>
 where
@@ -660,6 +646,7 @@ where
         initial_height,
         false,
         true,
+        own_stderr,
         build_scene,
     )
 }
@@ -670,6 +657,7 @@ fn open_window<F>(
     initial_height: usize,
     escape_quits: bool,
     tabs: bool,
+    own_stderr: bool,
     build_scene: F,
 ) -> Result<()>
 where
@@ -695,6 +683,7 @@ where
     );
     app.escape_quits = escape_quits;
     app.pending.ordered = tabs;
+    app.ime_trace = own_stderr && std::env::var_os("MB_IME_TRACE").is_some();
     event_loop.run_app(&mut app).context("run event loop")?;
     if let Some(err) = app.error.take() {
         return Err(err);
@@ -741,6 +730,10 @@ where
 /// How far the pointer may move in a click of the middle button (CSS px).
 const MIDDLE_SLOP: f32 = 5.0;
 
+/// What came while a frame was drawn is handed over within this long after it.
+/// (Nobody presses sooner what they see come up.)
+const HANDED_OVER: Duration = Duration::from_millis(100);
+
 #[derive(Default)]
 struct PendingInput {
     typed: String,
@@ -759,7 +752,7 @@ struct PendingInput {
     mouse_position: Option<(f32, f32)>,
     left_held: bool,
     /// Where the middle button went down (physical pixels).
-    middle_down: Option<(f32, f32)>,
+    middle_down: Option<((f32, f32), Instant)>,
     middle_clicked: bool,
     modifiers: ModifiersState,
     ime: Vec<ImeEvent>,
@@ -776,6 +769,11 @@ struct PendingInput {
     /// Input that came before all this and has a frame of its own
     /// (`split_frame`).
     earlier: VecDeque<WindowInput>,
+    /// What comes until the first came after the second, when the last frame
+    /// began.
+    late: Option<(Instant, Instant)>,
+    /// `WindowInput::came`.
+    came: Option<Instant>,
 }
 
 impl PendingInput {
@@ -789,6 +787,26 @@ impl PendingInput {
         }
     }
 
+    /// A frame that began at `started` is on screen now, and nothing holds up what
+    /// came meanwhile any more.
+    fn frame_shown(&mut self, started: Instant) {
+        let now = Instant::now();
+        self.late = Some((now + (now - started).min(HANDED_OVER), started));
+    }
+
+    /// When what the window hands over now came.
+    fn arrival(&self) -> Instant {
+        let now = Instant::now();
+        let late = self.late.filter(|(until, _)| now < *until);
+        late.map_or(now, |(_, started)| started)
+    }
+
+    /// A press or a key comes.
+    fn note_when(&mut self) {
+        let arrival = self.arrival();
+        self.came.get_or_insert(arrival);
+    }
+
     /// The pointer goes elsewhere or the wheel turns: a press or release no
     /// frame has seen yet stays where it was, and before it.
     fn settle_button(&mut self, scale: f32) {
@@ -797,17 +815,19 @@ impl PendingInput {
         }
     }
 
-    /// The middle button: a click if it goes up about where it went down.
+    /// The middle button: a click if it goes up about where it went down, for
+    /// what showed then.
     fn press_middle(&mut self, down: bool, scale: f32) {
         let near = |a: (f32, f32), b: (f32, f32)| {
             (a.0 - b.0).abs() <= MIDDLE_SLOP * scale && (a.1 - b.1).abs() <= MIDDLE_SLOP * scale
         };
         if down {
-            self.middle_down = self.mouse_position;
-        } else if let Some((down, up)) = self.middle_down.take().zip(self.mouse_position)
+            self.middle_down = self.mouse_position.map(|at| (at, self.arrival()));
+        } else if let Some(((down, came), up)) = self.middle_down.take().zip(self.mouse_position)
             && near(down, up)
         {
             self.split_frame(scale);
+            self.came.get_or_insert(came);
             self.middle_clicked = true;
         }
     }
@@ -887,7 +907,7 @@ impl PendingInput {
             left_mouse_pressed: self.left_held && !last_left_down,
             left_mouse_held: self.left_held,
             tab_pressed: std::mem::take(&mut self.tab_pressed),
-            // Only set when Escape doesn't quit (`run_with`).
+            // Only set when Escape doesn't quit (`run_tabs`).
             escape_pressed: std::mem::take(&mut self.escape_pressed),
             // Everything the window delivers came from the person at it.
             from_agent: false,
@@ -898,6 +918,7 @@ impl PendingInput {
             tab_key: self.tab_key.take(),
             command_held: self.command_held(),
             middle_clicked: std::mem::take(&mut self.middle_clicked),
+            came: self.came.take(),
         }
     }
 }
@@ -926,7 +947,7 @@ where
             closing: false,
             error: None,
             ime_applied: None,
-            ime_trace: std::env::var_os("MB_IME_TRACE").is_some(),
+            ime_trace: false,
             stale_commit: None,
         }
     }
@@ -1034,6 +1055,11 @@ where
                         eprintln!("[ime] <redacted> (IME not allowed here)");
                     }
                 }
+                if let Ime::Preedit(text, _) | Ime::Commit(text) = &ime
+                    && !text.is_empty()
+                {
+                    self.pending.note_when();
+                }
                 match ime {
                     Ime::Enabled => {}
                     Ime::Preedit(text, cursor) => {
@@ -1074,6 +1100,7 @@ where
                 // A press may be on a tab, after keys for the page; a
                 // release, after a press no frame has seen yet.
                 self.split_frame();
+                self.pending.note_when();
                 self.pending.left_held = state == ElementState::Pressed;
                 self.request_redraw();
             }
@@ -1180,6 +1207,7 @@ where
             return;
         }
 
+        self.pending.note_when();
         match &event.logical_key {
             Key::Named(NamedKey::Escape) if !repeat && self.escape_quits => {
                 event_loop.exit();
@@ -1316,6 +1344,7 @@ where
         for work in after_present {
             work();
         }
+        self.pending.frame_shown(self.frame_started);
         if self.pending.wants_frame() {
             self.request_redraw();
         }
@@ -1498,6 +1527,37 @@ mod tests {
             assert_eq!(input.middle_clicked, clicked);
             assert_eq!(input.mouse_position == Some((to, 2.0)), clicked);
         }
+    }
+
+    #[test]
+    fn a_press_says_when_it_came() {
+        let mut pending = PendingInput {
+            ordered: true,
+            ..PendingInput::default()
+        };
+        let started = Instant::now() - Duration::from_secs(1);
+        pending.frame_shown(started);
+        pending.note_when();
+        pending.left_held = true;
+        // One pressed for what that frame shows. A key after it, in the same
+        // frame, makes it no younger.
+        pending.late = None;
+        pending.split_frame(1.0);
+        let shown = Instant::now();
+        pending.note_when();
+        pending.left_held = false;
+        pending.note_when();
+        pending.typed.push('a');
+        assert_eq!(pending.next_input(1.0).came, Some(started));
+        assert!(pending.next_input(1.0).came.unwrap() >= shown);
+        assert_eq!(pending.next_input(1.0).came, None);
+        // The middle button clicks as it goes up, for what it went down on.
+        pending.move_pointer(Some((1.0, 2.0)), 1.0);
+        pending.press_middle(true, 1.0);
+        let down = Instant::now();
+        pending.press_middle(false, 1.0);
+        let click = pending.next_input(1.0);
+        assert!(click.middle_clicked && click.came.unwrap() <= down);
     }
 
     #[test]

@@ -2,13 +2,18 @@
 // each tab, its `×` and the `+` are, what the pointer is over, and the
 // paint commands. `mb-page`'s `Tabs` decides what a click there does; the
 // front page draws the strip with the rest of its chrome (`chrome.rs`). A
-// browser without tabs (`mb-mcp`) keeps the one-tab strip of `chrome.rs`.
+// page without tabs (a replay) keeps the one-tab strip of `chrome.rs`.
+//
+// Where an embedder needs the strip for something of its own
+// (`ChromeExtras::strip_reserved`), it is folded: the front tab, and one
+// button that says how many there are.
 
 use crate::{
     chrome::{
-        TAB_FAVICON_SIZE, TAB_HEIGHT, TAB_RADIUS, TAB_STRIP_HEIGHT, TAB_TITLE_FONT_SIZE, TAB_WIDTH,
-        TAB_X, TAB_Y, clip_to_width, favicon_command, label,
+        self, TAB_FAVICON_SIZE, TAB_HEIGHT, TAB_RADIUS, TAB_STRIP_HEIGHT, TAB_TITLE_FONT_SIZE,
+        TAB_WIDTH, TAB_X, TAB_Y, clip_to_width, favicon_command, label,
     },
+    css,
     layout::Rect,
     palette,
     render::{CornerRadii, DisplayCommand},
@@ -26,11 +31,33 @@ const NEW_BUTTON_SIZE: f32 = 28.0;
 const NEW_BUTTON_GAP: f32 = 4.0;
 const CLOSE_SIZE: f32 = 20.0;
 const PAD: f32 = 12.0;
+const MARK_SIZE: f32 = 8.0;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TabLabel {
     pub title: String,
     pub favicon: Option<LoadedImage>,
+    pub mark: TabMark,
+}
+
+/// Whether a tab is one an agent works in: a dot before its title.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TabMark {
+    #[default]
+    None,
+    Agent,
+    /// The person has something to answer there.
+    Asking,
+}
+
+impl TabMark {
+    fn color(self) -> Option<css::Color> {
+        match self {
+            Self::None => None,
+            Self::Agent => Some(palette::agent()),
+            Self::Asking => Some(palette::person()),
+        }
+    }
 }
 
 /// What the strip shows: its tabs in order and the one in front.
@@ -39,6 +66,10 @@ pub struct TabStrip {
     pub tabs: Vec<TabLabel>,
     pub front: usize,
     pub hovered: Option<StripPart>,
+    /// The tab that stays: it has no `×`.
+    pub kept: Option<usize>,
+    /// Width at the right end that is the embedder's: folds the strip.
+    pub reserved: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +79,8 @@ pub enum StripPart {
     Close(usize),
     /// The `+` after the last tab.
     New,
+    /// The number of tabs, in a folded strip.
+    Count,
 }
 
 /// Every tab's width: the full one until they no longer fit, then equal
@@ -118,6 +151,45 @@ pub fn part_at(
     })
 }
 
+/// The front tab of a folded strip, and its one button: the `+`, or how many
+/// tabs there are when there are more.
+pub fn folded_rects(window_width: f32, reserved: f32) -> (Rect, Rect) {
+    let room = chrome::tab_width(window_width, reserved);
+    let width = (room - NEW_BUTTON_GAP - NEW_BUTTON_SIZE).max(0.0);
+    let tab = Rect {
+        x: TAB_X,
+        y: TAB_Y,
+        width,
+        height: TAB_HEIGHT,
+    };
+    let button = Rect {
+        x: tab.x + tab.width + NEW_BUTTON_GAP,
+        y: tab.y + (tab.height - NEW_BUTTON_SIZE) / 2.0,
+        width: NEW_BUTTON_SIZE,
+        height: NEW_BUTTON_SIZE,
+    };
+    (tab, button)
+}
+
+/// [`part_at`] in a folded strip.
+pub fn folded_part_at(
+    window_width: f32,
+    reserved: f32,
+    (count, front): (usize, usize),
+    (x, y): (f32, f32),
+) -> Option<StripPart> {
+    let inside = |r: Rect| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+    let (tab, button) = folded_rects(window_width, reserved);
+    if inside(button) {
+        Some(match count {
+            1 => StripPart::New,
+            _ => StripPart::Count,
+        })
+    } else {
+        inside(tab).then_some(StripPart::Tab(front))
+    }
+}
+
 /// Where the status text may start, after the `+`.
 pub(crate) fn status_left(window_width: f32, count: usize) -> f32 {
     let new = new_tab_rect(window_width, count);
@@ -126,10 +198,16 @@ pub(crate) fn status_left(window_width: f32, count: usize) -> f32 {
 
 /// The tabs and the `+`, over the strip's ground.
 pub fn commands(strip: &TabStrip, window_width: f32) -> Vec<DisplayCommand> {
+    if strip.reserved > 0.0 {
+        return folded_commands(strip, window_width);
+    }
     let count = strip.tabs.len();
     let mut out = Vec::new();
     for (index, tab) in strip.tabs.iter().enumerate() {
-        tab_commands(strip, window_width, index, tab, &mut out);
+        let rect = tab_rect(window_width, count, index);
+        let close = close_rect(window_width, count, strip.front, index);
+        let close = close.filter(|_| strip.kept != Some(index));
+        tab_commands(strip, index, tab, (rect, close), &mut out);
         // A rule between two tabs that are both behind.
         let last = index + 1 == count;
         if index != strip.front && index + 1 != strip.front && !last {
@@ -153,15 +231,46 @@ pub fn commands(strip: &TabStrip, window_width: f32) -> Vec<DisplayCommand> {
     out
 }
 
+fn folded_commands(strip: &TabStrip, window_width: f32) -> Vec<DisplayCommand> {
+    let mut out = Vec::new();
+    let (tab, button) = folded_rects(window_width, strip.reserved);
+    if let Some(label) = strip.tabs.get(strip.front) {
+        tab_commands(strip, strip.front, label, (tab, None), &mut out);
+    }
+    let count = strip.tabs.len();
+    if count == 1 {
+        if strip.hovered == Some(StripPart::New) {
+            out.push(wash(button));
+        }
+        glyph("+", 18.0, button, &mut out);
+        return out;
+    }
+    let behind = strip.tabs.iter().enumerate();
+    let asks = behind
+        .filter(|(index, _)| *index != strip.front)
+        .any(|(_, tab)| tab.mark == TabMark::Asking);
+    let (border, fill, ink) = if asks {
+        (
+            palette::person_border(),
+            palette::person_tint(),
+            palette::person(),
+        )
+    } else {
+        (palette::line(), palette::panel(), palette::muted())
+    };
+    out.extend(chrome::framed_rect(button, 8.0, border, fill));
+    let text = count.to_string();
+    glyph_in(&text, TAB_TITLE_FONT_SIZE, button, ink, &mut out);
+    out
+}
+
 fn tab_commands(
     strip: &TabStrip,
-    window_width: f32,
     index: usize,
     tab: &TabLabel,
+    (rect, close): (Rect, Option<Rect>),
     out: &mut Vec<DisplayCommand>,
 ) {
-    let count = strip.tabs.len();
-    let rect = tab_rect(window_width, count, index);
     let front = index == strip.front;
     let over = |part: StripPart| strip.hovered == Some(part);
     if front {
@@ -184,8 +293,7 @@ fn tab_commands(
             height: rect.height - 6.0,
         }));
     }
-    let close = close_rect(window_width, count, strip.front, index);
-    let titled = rect.width >= MIN_TITLE_WIDTH;
+    let titled = rect.width >= MIN_TITLE_WIDTH || strip.reserved > 0.0;
     if titled || close.is_none() {
         let color = if front {
             palette::ink()
@@ -197,6 +305,26 @@ fn tab_commands(
         } else {
             rect.x + (rect.width - TAB_FAVICON_SIZE) / 2.0
         };
+        let mark = tab.mark.color();
+        if let Some(color) = mark {
+            // (A narrow tab: over its icon's corner.)
+            let (dot_x, dot_y) = if titled {
+                (x, rect.y + (rect.height - MARK_SIZE) / 2.0)
+            } else {
+                (x - MARK_SIZE / 2.0, rect.y + 4.0)
+            };
+            let dot = Rect {
+                x: dot_x.max(rect.x),
+                y: dot_y,
+                width: MARK_SIZE,
+                height: MARK_SIZE,
+            };
+            let radii = CornerRadii::uniform(MARK_SIZE / 2.0);
+            out.push(DisplayCommand::RoundedRect(color, dot, radii));
+            if titled {
+                x += MARK_SIZE + 8.0;
+            }
+        }
         if let Some(favicon) = &tab.favicon
             && rect.width >= TAB_FAVICON_SIZE
         {
@@ -205,13 +333,14 @@ fn tab_commands(
             x += TAB_FAVICON_SIZE + 8.0;
         }
         // A narrow tab without an icon: the title's first letter.
-        let text = match close.filter(|_| titled) {
-            Some(close) => clip_to_width(&tab.title, close.x - 4.0 - x, TAB_TITLE_FONT_SIZE),
-            None if tab.favicon.is_none() => {
+        let end = close.map_or(rect.x + rect.width - PAD, |close| close.x - 4.0);
+        let text = match () {
+            _ if titled => clip_to_width(&tab.title, end - x, TAB_TITLE_FONT_SIZE),
+            _ if tab.favicon.is_none() => {
                 let first: String = tab.title.chars().take(1).collect();
                 clip_to_width(&first, rect.width, TAB_TITLE_FONT_SIZE)
             }
-            None => String::new(),
+            _ => String::new(),
         };
         if !text.is_empty() {
             let y = palette::centered_text_y(rect.y, rect.height, TAB_TITLE_FONT_SIZE);
@@ -237,13 +366,17 @@ fn wash(rect: Rect) -> DisplayCommand {
 
 /// One character in the middle of a button.
 fn glyph(text: &str, size: f32, button: Rect, out: &mut Vec<DisplayCommand>) {
+    glyph_in(text, size, button, palette::muted(), out);
+}
+
+fn glyph_in(text: &str, size: f32, button: Rect, color: css::Color, out: &mut Vec<DisplayCommand>) {
     let width = palette::text_width(text, size, false, palette::WEIGHT_REGULAR);
     out.push(label(
         text,
         button.x + (button.width - width) / 2.0,
         palette::centered_text_y(button.y, button.height, size),
         size,
-        palette::muted(),
+        color,
         false,
         palette::WEIGHT_REGULAR,
     ));
@@ -262,11 +395,13 @@ mod tests {
             tabs: (0..count)
                 .map(|i| TabLabel {
                     title: format!("Tab number {i} with a long title"),
-                    favicon: None,
+                    ..TabLabel::default()
                 })
                 .collect(),
             front,
             hovered: None,
+            kept: None,
+            reserved: 0.0,
         }
     }
 
@@ -347,5 +482,49 @@ mod tests {
         let letters = narrow.iter().filter(|(t, ..)| t == "T").count();
         let closes = narrow.iter().filter(|(t, ..)| t == "×").count();
         assert_eq!((letters, closes), (19, 1));
+    }
+
+    #[test]
+    fn the_tab_that_stays_has_no_close_button_and_a_dot() {
+        let mut strip = strip(2, 0);
+        strip.kept = Some(0);
+        strip.tabs[0].mark = TabMark::Agent;
+        let drawn = commands(&strip, 900.0);
+        let closes = texts(&drawn).iter().filter(|(t, ..)| t == "×").count();
+        assert_eq!(closes, 1);
+        let dots = |color| {
+            let dot = |c: &&DisplayCommand| matches!(c, DisplayCommand::RoundedRect(c, r, _) if *c == color && r.width == MARK_SIZE);
+            drawn.iter().filter(dot).count()
+        };
+        assert_eq!((dots(palette::agent()), dots(palette::person())), (1, 0));
+    }
+
+    #[test]
+    fn a_folded_strip_shows_the_front_tab_and_how_many_there_are() {
+        let (width, reserved) = (480.0, 320.0);
+        let (tab, button) = folded_rects(width, reserved);
+        let slot = chrome::strip_slot_rect(width, reserved);
+        assert!(tab.width > 40.0 && button.x + button.width <= slot.x);
+        let at = |count, point| folded_part_at(width, reserved, (count, 0), point);
+        assert_eq!(at(3, middle(tab)), Some(StripPart::Tab(0)));
+        assert_eq!(at(3, middle(button)), Some(StripPart::Count));
+        assert_eq!(at(1, middle(button)), Some(StripPart::New));
+
+        let mut strip = strip(3, 0);
+        strip.reserved = reserved;
+        let words = |strip: &TabStrip| -> Vec<String> {
+            let drawn = texts(&commands(strip, width));
+            drawn.into_iter().map(|(text, ..)| text).collect()
+        };
+        assert_eq!(words(&strip)[1], "3");
+        let calm = commands(&strip, width);
+        strip.tabs[2].mark = TabMark::Asking;
+        assert_ne!(
+            commands(&strip, width),
+            calm,
+            "a tab that is not shown asks"
+        );
+        strip.tabs.truncate(1);
+        assert_eq!(words(&strip)[1], "+");
     }
 }

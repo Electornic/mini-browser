@@ -149,7 +149,7 @@ impl BrowserState {
         let method = match method.trim() {
             "post" => "post",
             "dialog" => {
-                eprintln!("[form] method=dialog not supported, skipping submit");
+                page_log!("[form] method=dialog not supported, skipping submit");
                 return;
             }
             _ => "get",
@@ -161,7 +161,7 @@ impl BrowserState {
             match self.current_url.as_ref() {
                 Some(url) => url.to_string(),
                 None => {
-                    eprintln!("[form] empty action and no current url, skipping submit");
+                    page_log!("[form] empty action and no current url, skipping submit");
                     return;
                 }
             }
@@ -210,7 +210,7 @@ impl BrowserState {
         match self.resolve_href(href) {
             Ok(url) => Some(url),
             Err(error) => {
-                eprintln!("{error}");
+                page_log!("{error}");
                 // As in a browser the page stays, and with it whatever else
                 // it is up to.
                 self.tell_unopened(error_title, href);
@@ -279,7 +279,11 @@ impl BrowserState {
         let waiting = self.waiting_form.as_ref();
         let leaves = self.pending_navigation.is_some()
             || waiting.is_some_and(|waiting| waiting.opening.form != form);
-        if leaves && !matches!(to, Destination::Tab(_)) {
+        // (A form on its way from an agent's page doesn't go to a tab of the
+        // person's as well.)
+        let apart = matches!(to, Destination::Tab(_))
+            && !(form.is_some() && self.owner == super::TabOwner::Agent);
+        if leaves && !apart {
             self.drop_lost(kind, url, &request);
             return;
         }
@@ -639,7 +643,7 @@ impl BrowserState {
                 },
             ),
             Err(error) => {
-                eprintln!("{error}");
+                page_log!("{error}");
                 (self.error_entry(error_title, &error, address), None)
             }
         };

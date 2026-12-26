@@ -65,19 +65,15 @@ pub const TAB_FAVICON_SIZE: f32 = 16.0;
 // width plus an 8px gap. Tabs without a favicon keep `TAB_TITLE_X`,
 // so plain pages do not pay icon-sized left pad they cannot use.
 pub const TAB_TITLE_X_WITH_FAVICON: f32 = TAB_FAVICON_X + TAB_FAVICON_SIZE + 8.0;
-// The agent dot (8 px + 8 px gap) an agent window puts before the title.
-const TAB_MARKER_SIZE: f32 = 8.0;
 
 /// What an embedder adds to the plain chrome. `mb-shell` uses the default
 /// (a plain browser, design board 6); `mb-mcp --window` reserves a slot for
-/// its agent pill and marks the tab (boards 2 / 3).
+/// its agent pill (boards 2 / 3).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ChromeExtras {
     /// Width reserved between the address bar and ⋮ for a pill the
     /// embedder paints into `accessory_rect` (0 = no slot).
     pub accessory_width: f32,
-    /// A dot before the tab title (agent windows: agent blue).
-    pub tab_marker: Option<css::Color>,
     /// ⋮ drawn pressed: its menu is open.
     pub menu_open: bool,
     /// Width reserved at the right of the tab strip for something the
@@ -136,7 +132,7 @@ pub struct ChromeState<'a> {
     /// do not paint a 16-px gap of nothing.
     pub tab_favicon: Option<&'a LoadedImage>,
     /// The window's tabs. `None`: one tab, drawn from `tab_title`,
-    /// `tab_favicon` and `extras` (which a strip with tabs doesn't read).
+    /// `tab_favicon` and `extras`.
     pub strip: Option<&'a tab_strip::TabStrip>,
     pub extras: ChromeExtras,
 }
@@ -436,24 +432,11 @@ fn single_tab_commands(chrome: &ChromeState<'_>) -> Vec<render::DisplayCommand> 
             },
         ),
     ];
-    let mut title_x = if chrome.tab_favicon.is_some() {
+    let title_x = if chrome.tab_favicon.is_some() {
         TAB_TITLE_X_WITH_FAVICON
     } else {
         TAB_TITLE_X
     };
-    if let Some(marker) = chrome.extras.tab_marker {
-        commands.push(render::DisplayCommand::RoundedRect(
-            marker,
-            layout::Rect {
-                x: title_x,
-                y: TAB_Y + (TAB_HEIGHT - TAB_MARKER_SIZE) / 2.0,
-                width: TAB_MARKER_SIZE,
-                height: TAB_MARKER_SIZE,
-            },
-            render::CornerRadii::uniform(TAB_MARKER_SIZE / 2.0),
-        ));
-        title_x += TAB_MARKER_SIZE + 8.0;
-    }
     commands.push(label(
         clip_to_width(
             chrome.tab_title,
@@ -495,6 +478,9 @@ fn strip_status(
     chrome: &ChromeState<'_>,
     strip: &tab_strip::TabStrip,
 ) -> Option<render::DisplayCommand> {
+    if strip.reserved > 0.0 {
+        return None;
+    }
     let right = chrome.viewport_width as f32 - 16.0;
     let left = tab_strip::status_left(chrome.viewport_width as f32, strip.tabs.len());
     let text = clip_to_width(chrome.status_text, right - left, STATUS_FONT_SIZE);

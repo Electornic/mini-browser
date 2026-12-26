@@ -166,7 +166,7 @@ fn frames(worker: &mut Worker, ms: u64, done: impl Fn(&Worker) -> bool) {
 /// A follow-up card is up long enough to be answered.
 fn rest(worker: &mut Worker) {
     worker.paint_card();
-    std::thread::sleep(FOLLOW_UP_REST);
+    std::thread::sleep(CARD_REST);
 }
 
 fn follow_up(worker: &mut Worker, answer: Answer) {
@@ -285,8 +285,8 @@ fn a_page_that_sends_on_after_an_approval_asks_again() {
     assert!(!worker.paint_card());
     worker.answer(Answer::Approve);
     assert_eq!(card(&mut worker, &site), "POST OTHER/later");
-    assert!(worker.park_deadline().unwrap() <= Instant::now() + FOLLOW_UP_REST);
-    std::thread::sleep(FOLLOW_UP_REST);
+    assert!(worker.park_deadline().unwrap() <= Instant::now() + CARD_REST);
+    std::thread::sleep(CARD_REST);
     assert!(worker.paint_card());
     worker.answer(Answer::Approve);
     assert_eq!(
@@ -605,7 +605,7 @@ fn a_no_to_a_follow_up_says_the_first_one_ran() {
             worker.answer(answer);
         }
         let last = match worker.unclaimed.take() {
-            Some((_, reply)) => reply,
+            Some(kept) => kept.reply,
             None => reply.try_recv().unwrap(),
         };
         let said = text(last);

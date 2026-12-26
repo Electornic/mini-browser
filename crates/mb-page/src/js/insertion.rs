@@ -163,7 +163,7 @@ impl ScriptBody {
             } => match arrived.or_else(|| receiver.recv().ok()) {
                 Some(Ok(body)) => Some(body),
                 Some(Err(err)) => {
-                    eprintln!("{tag} {shown}: {err:?}");
+                    page_log!("{tag} {shown}: {err:?}");
                     note_timeout(console, &shown, &err);
                     None
                 }
@@ -308,7 +308,7 @@ fn prepare(ctx: &Ctx<'_>, env: &Env, id: NodeId) -> i32 {
                 let text = format!(
                     "more than {MAX_DYNAMIC_SCRIPTS} dynamically inserted scripts in this document; the rest are skipped"
                 );
-                eprintln!("[console.warn] {text}");
+                page_log!("[console.warn] {text}");
                 console::push(&env.console, "warn", text);
             }
             return STARTED;
@@ -382,7 +382,7 @@ pub(super) fn note_timeout(console: &console::ConsoleBuffer, shown: &str, err: &
             net::ENGINE_CONNECT_TIMEOUT.as_secs(),
             net::ENGINE_TOTAL_TIMEOUT.as_secs()
         );
-        eprintln!("[console.warn] {text}");
+        page_log!("[console.warn] {text}");
         console::push(console, "warn", text);
     }
 }
@@ -466,7 +466,7 @@ fn prepare_link(env: &Env, id: NodeId) -> i32 {
                 "more than {} dynamically inserted style sheets in this document; the rest are skipped",
                 links::MAX_DYNAMIC_LINKS
             );
-            eprintln!("[console.warn] {text}");
+            page_log!("[console.warn] {text}");
             console::push(&env.console, "warn", text);
         }
         return STARTED;
@@ -486,7 +486,7 @@ fn fetch_css(env: &Env, url: &str) -> Option<String> {
         Ok(css) => Some(css),
         Err(err) => {
             let shown = super::error_location::display_url(url);
-            eprintln!("[css] {shown}: {err:?}");
+            page_log!("[css] {shown}: {err:?}");
             note_timeout(&env.console, &shown, &err);
             None
         }

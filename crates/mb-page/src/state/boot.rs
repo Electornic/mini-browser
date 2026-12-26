@@ -211,6 +211,31 @@ pub fn initial_state_with(start_url: Option<String>, progressive: bool) -> Brows
     )
 }
 
+/// The page of a new tab of the person's beside an agent's: an empty one, with
+/// the address bar ready. No visits are listed or recorded.
+pub fn empty_tab(session: &Session, system_fonts: bool) -> BrowserState {
+    let mut state = start_state(
+        None,
+        StartOptions {
+            progressive: true,
+            system_fonts,
+            session: session.clone(),
+            owner: TabOwner::Person,
+            ..StartOptions::default()
+        },
+    );
+    state.start_blank();
+    state.address_bar_focused = true;
+    state
+}
+
+/// An agent's page, on nothing yet.
+pub fn agent_tab(session: &Session) -> BrowserState {
+    let html = "<html><body></body></html>".into();
+    let (session, owner) = (session.clone(), TabOwner::Agent);
+    first_page((session, owner), "about:blank".into(), html, String::new())
+}
+
 /// How [`start_state`] opens the first page.
 #[derive(Default)]
 pub struct StartOptions {
@@ -227,7 +252,12 @@ pub struct StartOptions {
 }
 
 /// The first page of a new tab: `raw_url` in the address bar over `html`.
-fn first_page(session: Session, raw_url: String, html: String, css: String) -> BrowserState {
+fn first_page(
+    tab: (Session, TabOwner),
+    raw_url: String,
+    html: String,
+    css: String,
+) -> BrowserState {
     BrowserState::first_page(
         HistoryEntry {
             address_input: raw_url,
@@ -244,7 +274,7 @@ fn first_page(session: Session, raw_url: String, html: String, css: String) -> B
             link_sheets: HashMap::new(),
             opener_policy: Default::default(),
         },
-        session,
+        tab,
         js::JsOptions::default(),
         DEFAULT_SCRIPT_VIEWPORT,
         None,
@@ -264,7 +294,7 @@ pub fn start_state(start_url: Option<String>, options: StartOptions) -> BrowserS
         let (html, css) = start_page(&listed);
         // The start page leaves the address bar empty so its placeholder
         // shows rather than a URL the person appears to have typed.
-        let mut state = first_page(session, String::new(), html, css);
+        let mut state = first_page((session, owner), String::new(), html, css);
         state.own_by(owner);
         // For what is opened from it.
         state.set_progressive_load(progressive);
@@ -274,7 +304,12 @@ pub fn start_state(start_url: Option<String>, options: StartOptions) -> BrowserS
         state.sync_fonts();
         return state;
     };
-    let mut state = first_page(session, raw_url.clone(), String::new(), String::new());
+    let mut state = first_page(
+        (session, owner),
+        raw_url.clone(),
+        String::new(),
+        String::new(),
+    );
     // (Before its document: that has its place among the tabs.)
     state.own_by(owner);
     state.set_progressive_load(progressive);

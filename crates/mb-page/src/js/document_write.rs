@@ -66,7 +66,7 @@ impl DocumentWrite {
             if !self.ignored_reported {
                 self.ignored_reported = true;
                 let line = "document.write() outside a script the parser runs was ignored (the engine does not reopen a parsed document)".to_string();
-                eprintln!("[console.warn] {line}");
+                page_log!("[console.warn] {line}");
                 console::push(console, "warn", line);
             }
             return false;
@@ -77,7 +77,7 @@ impl DocumentWrite {
                 let line = format!(
                     "document.write(): more than {MAX_WRITTEN_BYTES} bytes from one script; the rest is dropped"
                 );
-                eprintln!("[console.warn] {line}");
+                page_log!("[console.warn] {line}");
                 console::push(console, "warn", line);
             }
             return false;

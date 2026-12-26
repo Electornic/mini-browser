@@ -12,6 +12,8 @@ pub enum Pill {
     NoAgent,
     /// The person paused the agent.
     Paused,
+    /// A tab of the person's: the agent has nothing of it.
+    Yours,
     /// `mb-mcp replay --window`: the page only replays.
     Replaying,
     /// The session log is being written (board 7): "REC 02:41", seconds
@@ -25,13 +27,14 @@ impl Pill {
             Pill::Attached(mode) => format!("Agent attached · {}", mode_word(mode)),
             Pill::NoAgent => "No agent".into(),
             Pill::Paused => "Agent paused".into(),
+            Pill::Yours => "Your tab".into(),
             Pill::Replaying => "Read-only · replaying".into(),
             Pill::Recording(secs) => format!("REC {}", clock(Duration::from_secs(secs))),
         }
     }
 
     fn bold(self) -> bool {
-        !matches!(self, Pill::NoAgent | Pill::Replaying)
+        !matches!(self, Pill::NoAgent | Pill::Yours | Pill::Replaying)
     }
 
     /// Width to reserve in the chrome for this pill.
@@ -49,7 +52,7 @@ impl Pill {
     fn commands_at(self, rect: Rect) -> Vec<DisplayCommand> {
         let (border, fill, ink) = match self {
             Pill::Attached(_) => (p::agent_border(), p::agent_tint(), p::agent_ink()),
-            Pill::NoAgent => (p::line(), p::page(), p::muted()),
+            Pill::NoAgent | Pill::Yours => (p::line(), p::page(), p::muted()),
             Pill::Paused => (p::person_border(), p::person_tint(), p::ink()),
             Pill::Replaying => (p::line(), p::panel(), p::muted()),
             Pill::Recording(_) => (p::stop_border(), p::stop_tint(), p::stop_ink()),
@@ -61,7 +64,7 @@ impl Pill {
             Pill::Attached(_) => {
                 commands.extend(ring_icon(icon_x, mid - 4.0, 8.0, 8.0, p::agent(), None))
             }
-            Pill::NoAgent => commands.extend(ring_icon(
+            Pill::NoAgent | Pill::Yours => commands.extend(ring_icon(
                 icon_x,
                 mid - 4.0,
                 8.0,

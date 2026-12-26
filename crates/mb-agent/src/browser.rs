@@ -4,19 +4,17 @@
 // takes — no DOM shortcuts (AGENTS.md "Agent-track Rules"). After each
 // action the page is settled and a fresh observation is returned.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use mb_page::chrome::CHROME_HEIGHT;
 use mb_page::dom::NodeId;
 use mb_page::input::{ScrollMove, ScrollMoveTarget, WindowInput};
-use mb_page::js::{DialogRecord, FixedClock, JsOptions};
+use mb_page::js::{DialogRecord, FixedClock};
 use mb_page::layout::Rect;
 use mb_page::net::Url;
 use mb_page::render::rasterize;
-use mb_page::state::policy::{
-    AgentPolicy, ApproveMode, GatedAction, GatedKind, PolicyDecision, PolicyEvent,
-};
+use mb_page::state::policy::{ApproveMode, GatedAction, GatedKind, PolicyDecision, PolicyEvent};
 use mb_page::state::{BrowserState, MAX_FONT_ROUNDS};
 use mb_page::view;
 
@@ -28,6 +26,7 @@ use crate::observation::{
     self, Changes, Observation, ObserveInput, ObserveOptions, Scope, observe,
 };
 use crate::reach;
+use crate::window::AgentTabs;
 
 /// Virtual-clock step per frame (≈60 fps).
 const FRAME_MS: u64 = 16;
@@ -80,10 +79,15 @@ impl Default for AgentConfig {
 }
 
 pub struct AgentBrowser {
-    state: BrowserState,
-    config: AgentConfig,
+    /// The page in the agent's tab (`window.rs`).
+    pub(crate) state: AgentTabs,
+    pub(crate) config: AgentConfig,
+    /// In a window a person watches, with tabs of theirs beside this one.
+    pub(crate) windowed: bool,
     clock: Option<FixedClock>,
     last_settled: Option<bool>,
+    // The document that was about.
+    settled_generation: u64,
     // Ids handed out in observations of the current document, and which
     // document that was. NodeIds restart at zero in every new document, so
     // an id is only accepted if this page's observations listed it.
@@ -99,6 +103,9 @@ pub struct AgentBrowser {
     had_question: bool,
     // (document generation, url) of the last observation handed out.
     last_reported: Option<(u64, Option<String>)>,
+    // What was on its way is in, or was waited for long enough, and no frame
+    // came since.
+    pub(crate) caught_up: bool,
     // The `--start-url` page opens: its result goes to no one.
     nobody_sees: bool,
     // A step handed to the person (window mode): a password field, or an
@@ -109,9 +116,9 @@ pub struct AgentBrowser {
     // it, so `:hover` and the page's pointer state stay like a mouse left
     // in place. The person's frames take it over when they move or press
     // (last mover wins); `navigate` / `back` / `forward` drop it.
-    pointer: Option<(f32, f32)>,
+    pub(crate) pointer: Option<(f32, f32)>,
     // The person's window position in their last frame, to tell a move.
-    person_pointer: Option<(f32, f32)>,
+    pub(crate) person_pointer: Option<(f32, f32)>,
 }
 
 /// The page when a step was handed to the person, so the agent's result
@@ -267,30 +274,15 @@ pub const SUPPORTED_KEYS: &[&str] = &[
 
 impl AgentBrowser {
     pub fn new(config: AgentConfig) -> Self {
-        let mut state = BrowserState::new(
-            "about:blank".into(),
-            "<html><body></body></html>".into(),
-            String::new(),
-            HashMap::new(),
-            Vec::new(),
-            HashMap::new(),
-            None,
-            "",
-        );
-        state.agent_policy = AgentPolicy::new(config.approve, config.allow_origins.clone());
-        state.set_system_fonts(config.system_fonts);
-        // Scripts of the first page already see the agent's page area.
-        state.set_viewport(config.viewport_width, config.viewport_height);
         let clock = (config.clock == ClockMode::Virtual).then(|| FixedClock::from_millis(0));
-        state.set_js_options(JsOptions {
-            fixed_clock: clock.clone(),
-            random_seed: Some(config.seed),
-        });
+        let state = AgentTabs::new(&config, clock.clone());
         let mut browser = Self {
             state,
             config,
             clock,
             last_settled: None,
+            settled_generation: 0,
+            windowed: false,
             issued_generation: 0,
             issued: BTreeSet::new(),
             last_target: None,
@@ -298,6 +290,7 @@ impl AgentBrowser {
             approval_went_out: false,
             had_question: false,
             last_reported: None,
+            caught_up: false,
             nobody_sees: false,
             person_turn: None,
             pointer: None,
@@ -307,6 +300,11 @@ impl AgentBrowser {
         // From here on only while a call of the agent's runs.
         browser.state.can_ask = false;
         browser
+    }
+
+    /// The document the ids handed out last are of (its generation).
+    pub fn ids_document(&self) -> u64 {
+        self.issued_generation
     }
 
     pub fn state(&self) -> &BrowserState {
@@ -321,6 +319,52 @@ impl AgentBrowser {
         &self.config
     }
 
+    /// The page the agent knew is gone, and whatever it was about.
+    pub(crate) fn forget_page(&mut self) {
+        self.last_settled = None;
+        self.issued.clear();
+        self.last_target = None;
+        self.pending_approval = None;
+        self.approval_went_out = false;
+        self.had_question = false;
+        self.last_reported = None;
+        self.caught_up = false;
+        self.person_turn = None;
+        self.pointer = None;
+    }
+
+    // While a call of the agent's runs in a window, its page waits for what it
+    // asks for, as it always does without one.
+    fn waiting<R>(&mut self, call: impl FnOnce(&mut Self) -> R) -> R {
+        if !self.windowed {
+            return call(self);
+        }
+        self.state.set_waits(true);
+        let result = call(self);
+        self.state.set_waits(false);
+        result
+    }
+
+    /// [`Self::catch_up`] for the call that runs right after this, which then
+    /// does not wait for the same things once more.
+    pub fn catch_up_first(&mut self) {
+        self.catch_up();
+        self.caught_up = true;
+    }
+
+    /// In a window the page goes on between the agent's calls without waiting
+    /// for anything: what is still on its way comes in before the agent looks.
+    /// (Without one nothing is.)
+    fn catch_up(&mut self) {
+        if std::mem::take(&mut self.caught_up) {
+            return;
+        }
+        let new = self.settled_generation != self.state.document_generation();
+        if self.windowed && (new || self.state.is_loading()) {
+            self.waiting(|browser| browser.settle());
+        }
+    }
+
     // -----------------------------------------------------------------
     // Observation
     // -----------------------------------------------------------------
@@ -328,6 +372,7 @@ impl AgentBrowser {
     /// The current page, as the agent reads it. Drains console / dialog
     /// records accumulated since the previous observation.
     pub fn observe(&mut self, options: &ObserveOptions) -> Observation {
+        self.catch_up();
         let moved = self.changed_by_person();
         self.report(options, moved)
     }
@@ -449,8 +494,12 @@ impl AgentBrowser {
     pub fn set_viewport(&mut self, width: usize, height: usize) {
         self.config.viewport_width = width.max(1);
         self.config.viewport_height = height.max(1);
-        self.state
-            .set_viewport(self.config.viewport_width, self.config.viewport_height);
+        // (Behind a tab of the person's its page keeps the size it was seen at,
+        // until it is seen again.)
+        if self.has_front() {
+            self.state
+                .set_viewport(self.config.viewport_width, self.config.viewport_height);
+        }
     }
 
     /// A frame driven by the person at the window. Never tagged as agent
@@ -462,18 +511,26 @@ impl AgentBrowser {
     /// agent's pointer, so the page doesn't see the pointer jump between
     /// the two every frame.
     pub fn human_frame(&mut self, input: &WindowInput) -> Vec<mb_page::render::DisplayCommand> {
+        let input = self.with_pointer(input);
+        let width = self.config.viewport_width;
+        let height = self.config.viewport_height + CHROME_HEIGHT as usize;
+        self.state.display_list(width, height, &input)
+    }
+
+    /// The person's `input` for the agent's page, with whichever pointer moved
+    /// last.
+    pub(crate) fn with_pointer(&mut self, input: &WindowInput) -> WindowInput {
         let mut input = input.clone();
         input.from_agent = false;
-        let moved = input.mouse_position != self.person_pointer || input.left_mouse_pressed;
+        let pressed = input.left_mouse_pressed || input.middle_clicked;
+        let moved = input.mouse_position != self.person_pointer || pressed;
         self.person_pointer = input.mouse_position;
         if moved {
             self.pointer = input.mouse_position;
         } else {
             input.mouse_position = self.pointer;
         }
-        let width = self.config.viewport_width;
-        let height = self.config.viewport_height + CHROME_HEIGHT as usize;
-        self.state.display_list(width, height, &input)
+        input
     }
 
     /// Every interactive element on the page with its rect, for drawing
@@ -833,6 +890,7 @@ impl AgentBrowser {
     // waiting (the agent did nothing meanwhile, so it's the page or the
     // person).
     fn finish_wait(&mut self, call: &Asking) -> Observation {
+        self.catch_up();
         let moved = call.moved || self.changed_by_person();
         let after = self.full_snapshot();
         let new_document = self.state.document_generation() != call.generation_before;
@@ -971,6 +1029,7 @@ impl AgentBrowser {
 
     /// Render the page area as it looks now.
     pub fn screenshot(&mut self) -> Screenshot {
+        self.catch_up();
         let width = self.config.viewport_width;
         let chrome = CHROME_HEIGHT as usize;
         let window_height = self.config.viewport_height + chrome;
@@ -1018,6 +1077,9 @@ impl AgentBrowser {
         action: impl FnOnce(&mut Self) -> Result<(), AgentError>,
     ) -> Result<Observation, AgentError> {
         self.refuse_while_asking()?;
+        // (Else that comes in under the action's own first frame, and what was
+        // to be pressed moves away.)
+        self.catch_up();
         let mut call = Asking {
             moved: self.changed_by_person(),
             before: self.full_snapshot(),
@@ -1028,7 +1090,7 @@ impl AgentBrowser {
         self.state.take_policy_events();
         self.state.renew_frame_patience();
         self.state.can_ask = true;
-        let done = action(self).map(|()| self.settle());
+        let done = self.waiting(|browser| action(browser).map(|()| browser.settle()));
         self.state.can_ask = false;
         if let Err(error) = done {
             // (The call is over; what the page asked meanwhile has nobody.)
@@ -1154,6 +1216,11 @@ impl AgentBrowser {
     pub fn set_allow_origins(&mut self, origins: Vec<String>) -> bool {
         self.config.allow_origins = origins.clone();
         self.state.agent_policy.allow_origins = origins;
+        self.asks_outside_sites()
+    }
+
+    /// The action held for approval goes to a site the list doesn't have.
+    pub fn asks_outside_sites(&self) -> bool {
         self.pending_approval.is_some()
             && self
                 .state
@@ -1166,10 +1233,11 @@ impl AgentBrowser {
     /// nothing is remembered as a refusal (the list decides from now on).
     pub fn block_pending_approval(&mut self) -> Result<Observation, AgentError> {
         let call = self.take_question()?;
-        let there = self.holds(&call);
         self.state.take_policy_events();
         self.state.block_held();
         let events = self.state.take_policy_events();
+        self.catch_up();
+        let there = self.holds(&call);
         let result = self.finish_action(&call, events);
         let result = result.map_err(|mut error| {
             if let AgentError::NavigationBlocked { observation, .. } = &mut error {
@@ -1211,7 +1279,7 @@ impl AgentBrowser {
             .any(|e| e.decision == PolicyDecision::Approved);
         // (A refusal ends the call: it asks nothing more.)
         self.state.can_ask = approve;
-        self.settle();
+        self.waiting(|browser| browser.settle());
         self.state.can_ask = false;
         events.extend(self.state.take_policy_events());
         let kept_back = events.iter().any(kept_back);
@@ -1316,7 +1384,7 @@ impl AgentBrowser {
     // person-moved note if they loaded a new document. `None` if no turn.
     fn end_turn(&mut self) -> Option<(Observation, TurnKind, bool)> {
         let turn = self.person_turn.take()?;
-        self.settle();
+        self.waiting(|browser| browser.settle());
         let after = self.full_snapshot();
         let generation = self.state.document_generation();
         let new_document = generation != turn.generation_before;
@@ -2096,6 +2164,13 @@ impl AgentBrowser {
 
     // `settle`, or until `stop` (then `false`).
     fn settle_until(&mut self, stop: impl Fn(&BrowserState) -> bool) -> bool {
+        let settled = self.settled_or_stopped(stop);
+        self.last_settled = Some(settled);
+        self.settled_generation = self.state.document_generation();
+        settled
+    }
+
+    fn settled_or_stopped(&mut self, stop: impl Fn(&BrowserState) -> bool) -> bool {
         let started = Instant::now();
         let mut quiet = 0;
         let mut frames = 0;
@@ -2110,7 +2185,7 @@ impl AgentBrowser {
                 break;
             }
 
-            let navigating = self.state.has_pending_navigation();
+            let navigating = self.state.has_pending_navigation() || self.state.has_deferred_loads();
             if !navigating {
                 frames += 1;
             }
@@ -2129,7 +2204,6 @@ impl AgentBrowser {
             if !navigating && !timer_soon && unchanged {
                 quiet += 1;
                 if quiet >= QUIET_FRAMES {
-                    self.last_settled = Some(true);
                     return true;
                 }
             } else {
@@ -2145,7 +2219,6 @@ impl AgentBrowser {
                 std::thread::sleep(Duration::from_millis(FRAME_MS));
             }
         }
-        self.last_settled = Some(false);
         false
     }
 }

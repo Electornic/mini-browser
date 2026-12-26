@@ -14,6 +14,10 @@ pub use mb_render::{
 };
 pub use mb_style::{css, dom_select, style};
 
+// (First: the modules below print with its macro.)
+#[macro_use]
+pub mod page_log;
+
 pub mod async_runtime;
 pub mod fonts;
 pub mod js;
