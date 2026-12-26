@@ -124,6 +124,9 @@ impl BrowserState {
     /// let go without a click — here and in its frames. None of it is the
     /// person's act: whoever changed the tab, they answered nothing here.
     pub(super) fn leave_front(&mut self) {
+        // Its handlers run here, before a frame of it: after a tab behind had
+        // its turn, that one's fonts are in.
+        self.sync_fonts();
         if let Some(node) = self.composition.as_ref().map(|c| c.node) {
             self.end_composition(node);
         }

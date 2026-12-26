@@ -440,8 +440,14 @@ impl Tabs {
     /// is waited for. Rings the wake hook if another frame is due for it.
     pub fn run_behind(&mut self, size: (usize, usize)) {
         let started = Instant::now();
-        let (mut left_over, mut renamed) = (false, false);
-        for index in self.behind() {
+        // Whether what the window was told of this ([`Self::next_behind`],
+        // the strip) is out of date.
+        let mut again = false;
+        // The one that has waited longest first: those left over have their
+        // turn before the others' next.
+        let mut order: Vec<usize> = self.behind().collect();
+        order.sort_by_key(|index| self.tabs[*index].behind.ran_ms);
+        for index in order {
             let rings = self.session.wake().rings();
             let tab = &mut self.tabs[index];
             let due = tab.delay(self.clock_ms, rings) == Some(Duration::ZERO);
@@ -450,18 +456,18 @@ impl Tabs {
                 continue;
             }
             if started.elapsed() >= BEHIND_BUDGET {
-                left_over = true;
+                again = true;
                 continue;
             }
             let label = tab.page.tab_label();
             let ran = guarded(|| {
-                let runs = tab.page.land_behind(size) || due;
-                if runs {
+                let landed = tab.page.land_behind(size);
+                if landed || due {
                     tab.page.tick_behind();
                 }
-                runs
+                landed
             });
-            if ran == Some(false) {
+            if ran == Some(false) && !due {
                 continue;
             }
             tab.behind = Behind {
@@ -473,9 +479,10 @@ impl Tabs {
             if ran.is_none() {
                 self.crash(index, true);
             }
-            renamed |= self.tabs[index].page.tab_label() != label;
+            // A new document has its own timers, which were not counted.
+            again |= ran != Some(false) || self.tabs[index].page.tab_label() != label;
         }
-        if left_over || renamed {
+        if again {
             self.session.wake().call();
         }
     }

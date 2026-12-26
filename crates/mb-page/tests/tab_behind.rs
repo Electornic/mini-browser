@@ -310,3 +310,43 @@ fn a_page_behind_reads_the_sizes_of_what_it_changed() {
         "\"-2,-1\""
     );
 }
+
+#[test]
+fn a_page_that_lands_behind_under_the_same_name_has_its_timers_counted() {
+    let page = "<html><head><title>same</title></head><script>\
+        setTimeout(() => 0, 60000)</script></html>";
+    let (url, release) = serve(page);
+    let mut shell = Shell::new("<html><head><title>same</title></head></html>");
+    shell.go(&url);
+    shell.key(TabKey::New);
+    shell.later(1000);
+    assert_eq!(shell.tabs.next_behind(), None);
+    let before = shell.wakes();
+    release.send(()).unwrap();
+    // The window asked before the page was in, and sleeps.
+    shell.woken(before);
+    assert!(shell.tabs.next_behind().is_some());
+    assert_eq!(shell.wakes(), before + 2);
+}
+
+#[test]
+fn a_tab_behind_a_slow_one_has_its_turn() {
+    let mut shell = Shell::new(
+        "<script>setInterval(() => { const t = Date.now();\
+         while (Date.now() - t < 12); }, 20)</script>",
+    );
+    shell.key(TabKey::New);
+    shell.tabs.front_mut().install_document(
+        "<script>let n = 0; setInterval(() => n++, 20)</script>".into(),
+        String::new(),
+        HashMap::new(),
+    );
+    shell.key(TabKey::New);
+    // Every frame comes when the slow one is due again.
+    for _ in 0..6 {
+        shell.later(1000);
+    }
+    shell.key(TabKey::Nth(2));
+    let n = shell.tabs.front_mut().js.execute("n").unwrap();
+    assert!(n.parse::<u32>().unwrap() >= 3, "{n}");
+}
