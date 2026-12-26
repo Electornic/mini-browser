@@ -3,13 +3,16 @@
 // the tabs, and the one in front is run and drawn.
 // All real work lives in `mb_page::state::BrowserState::display_list`.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use mb_shell::window;
 
 use mb_page::profile;
 use mb_page::state::{Tabs, discard, load_initial_state, new_tab};
 
 fn main() {
-    let mut tabs = Tabs::new(load_initial_state(), new_tab);
+    let all_tabs = Rc::new(RefCell::new(Tabs::new(load_initial_state(), new_tab)));
     // Registering the wake hook on the first frame (not before
     // `window::run_tabs`) keeps the EventLoopProxy creation inside the
     // shell — the tabs only see an `Arc<dyn Fn()>` and stay
@@ -30,8 +33,8 @@ fn main() {
         .ok();
 
     // Free a view on the freeing thread, or once the frame is shown.
-    let free = move |view: std::rc::Rc<mb_page::view::DocumentView>, frame: &mut window::Frame| {
-        match std::rc::Rc::try_unwrap(view) {
+    let free = move |view: Rc<mb_page::view::DocumentView>, frame: &mut window::Frame| {
+        match Rc::try_unwrap(view) {
             Ok(view) if freer.is_some() => {
                 if let Err(unsent) = retired_views.send(view) {
                     frame.after_present(move || drop(unsent.0));
@@ -43,6 +46,7 @@ fn main() {
     };
 
     let run = window::run_tabs("mini-browser", 800, 600, |frame, input, wake| {
+        let mut tabs = all_tabs.borrow_mut();
         if !wake_registered {
             tabs.session().set_wake(wake.as_arc());
             wake_registered = true;
@@ -74,8 +78,14 @@ fn main() {
             }
             frame.after_present(move || discard(closed));
         }
-        if let Some(retired) = shown.retired {
+        for retired in shown.retired.into_iter().chain(tabs.take_retired()) {
             free(retired, frame);
+        }
+        // The tabs behind get their turn once this frame is on screen.
+        let next = window::NextFrame::from(shown.next).min(tabs.next_behind().into());
+        if tabs.count() > 1 {
+            let tabs = all_tabs.clone();
+            frame.after_present(move || tabs.borrow_mut().run_behind(size));
         }
         // The input method: on in a text field / the address bar, off in
         // a password field (compat round 5 1e).
@@ -90,7 +100,7 @@ fn main() {
         // frame. Navigation completion no longer rides here — the
         // worker thread pokes the wake proxy directly when it's done,
         // so the shell sleeps at 0% CPU until then.
-        shown.next.into()
+        next
     });
     if let Err(error) = run {
         eprintln!("window error: {error}");

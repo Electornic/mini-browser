@@ -611,12 +611,7 @@ impl BrowserState {
         // hook; without one, look again soon.
         // So do downloads a page's scripts started (`js/wake.rs`).
         // So do frames' documents (`frames.rs`) and added fonts (`fonts.rs`).
-        if (self.pending_images.is_some()
-            || self.js.has_downloads()
-            || self.frames.loading()
-            || self.font_loads.loading())
-            && !self.session.wake().is_set()
-        {
+        if self.waits_for_downloads() && !self.session.wake().is_set() {
             sooner(Duration::from_millis(16));
         }
         if let Some(deadline) = self.js.next_timer_deadline() {
@@ -628,6 +623,15 @@ impl BrowserState {
             });
         }
         next
+    }
+
+    /// Something the page asked for is on its way: the wake hook rings when
+    /// it is in.
+    pub(super) fn waits_for_downloads(&self) -> bool {
+        self.pending_images.is_some()
+            || self.js.has_downloads()
+            || self.frames.loading()
+            || self.font_loads.loading()
     }
 
     /// A caret is on screen and blinking: the address bar's, or a focused
