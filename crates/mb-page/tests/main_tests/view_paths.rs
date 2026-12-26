@@ -280,6 +280,49 @@ fn a_link_to_a_place_no_rule_styles_lays_nothing_out_again() {
 }
 
 #[test]
+fn a_press_and_the_focus_it_moves_style_only_what_reads_them() {
+    const YELLOW: css::Value = css::Value::Color(css::Color {
+        r: 255,
+        g: 255,
+        b: 0,
+        a: 255,
+    });
+    let html = "<div><p tabindex=0 id=one style='display: block; height: 20px'>one</p>\
+         <p tabindex=0 id=two style='display: block; height: 20px'>two</p>\
+         <p>a</p><p>b</p><p>c</p></div>";
+    let mut browser = window_page(
+        html,
+        "p:active { color: red } p:focus { background-color: #ffff00 } p { margin: 0 }",
+    );
+    let mut at = |y: f32, pressed: bool, held: bool| {
+        let input = input::WindowInput {
+            // (Beside the text: the element is what is pressed.)
+            mouse_position: Some((300.0, CHROME_HEIGHT + y)),
+            left_mouse_pressed: pressed,
+            left_mouse_held: held,
+            ..input::WindowInput::default()
+        };
+        let _ = browser.display_list(800, 600, &input);
+        assert_eq!(browser.check_view_against_whole(), Ok(()));
+        let id = if y < 20.0 { "one" } else { "two" };
+        let lit = frame_value(&browser, id, "background-color") == Some(YELLOW);
+        (lit, browser.last_view_report().restyle)
+    };
+    let partly = |restyle: Option<mb_page::style::Restyle>| {
+        restyle.is_some_and(mb_page::style::Restyle::is_partial)
+    };
+    at(10.0, false, false);
+    for y in [10.0, 30.0] {
+        at(y, false, false);
+        // The press shows, then what it did to the focus.
+        let (_, press) = at(y, true, true);
+        assert!(partly(press), "{y}: {press:?}");
+        let (focus, release) = at(y, false, false);
+        assert!(focus && partly(release), "{y}: {release:?}");
+    }
+}
+
+#[test]
 fn a_keystroke_whose_handler_flips_a_class_back_repaints_the_field() {
     // daum: the `input` handler adds `on` to the search group and a timer
     // takes it off again before the frame.

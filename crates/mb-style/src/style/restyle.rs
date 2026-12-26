@@ -12,7 +12,7 @@
 //! whose `style` moved is always one), the ones under a node whose
 //! values or scope then came out different, and every inline `<svg>`; it
 //! takes every other node's values, scope and `::before`/`::after` as they
-//! were. `:target` moving is filed the same way. A subtree with nothing in it to match is kept whole; the walk goes
+//! were. `:target`, the focus and the press moving are filed the same way. A subtree with nothing in it to match is kept whole; the walk goes
 //! into the rest, keeping the Bloom filter, depth and scopes what a whole
 //! pass would have.
 //!
@@ -24,7 +24,7 @@
 //!
 //! Anything this doesn't model runs the pass whole: another attribute (a
 //! state one like `checked`, `id`, `lang`, `href`, presentational ones) or
-//! any other change, other sheets, viewport, focus or press, shadow trees,
+//! any other change, other sheets or viewport, shadow trees,
 //! a root font size that moved, a class read where [`ClassReach`] can't
 //! place it. Wrong here is a stale style on screen — `MB_INCREMENTAL_CHECK`
 //! and the tests hold the result to a whole pass.
@@ -37,9 +37,9 @@ use super::{
     InteractionState, MatchingState, Own, PassSetup, PropertyMap, StyledNode, style_node,
     style_tree_inner,
 };
-use crate::css::class_reach::{ClassReach, Need, Reach};
+use crate::css::class_reach::{ClassReach, Mark, Need, Reach};
 use crate::css::{Stylesheet, media::MediaContext};
-use crate::dom::{Document, NodeId, NodeType};
+use crate::dom::{Document, ElementData, NodeId, NodeType};
 
 /// What a style pass leaves for the next to start from.
 pub struct KeptStyle {
@@ -134,7 +134,8 @@ impl Restyle {
 const CLASS_READ_ANYWHERE: &str = "a class is read where its reach is unknown";
 const ATTRIBUTE_READ_ANYWHERE: &str = "an attribute is read where its reach is unknown";
 const TARGET_READ_ANYWHERE: &str = "`:target` moved where any rule may read it";
-const HOVER_READ_ANYWHERE: &str = "the hover moved where any rule may read it";
+const FOCUS_READ_ANYWHERE: &str = "the focus moved where any rule may read it";
+const HOVER_READ_ANYWHERE: &str = "the hover or the press moved where any rule may read it";
 
 /// Which sheets a pass ran with: their rule lists, by address and length.
 /// A sheet the page edits is a new parse (and a DOM change); this only
@@ -442,14 +443,6 @@ fn plan(
     if kept.root != root || kept.tree.node_id != root {
         return Err("another root");
     }
-    if (
-        kept.state.focus,
-        kept.state.active,
-        kept.state.focus_visible,
-    ) != (state.focus, state.active, state.focus_visible)
-    {
-        return Err("the focus or the press moved");
-    }
     if kept.viewport != (media.viewport_width, media.viewport_height) {
         return Err("the viewport moved");
     }
@@ -523,19 +516,24 @@ fn plan(
     // counters as this pass has them (a list item's marker, which comes
     // from the element itself, every node takes again anyway).
     plan.nodes.extend(kept.counter_hosts.iter().copied());
-    if kept.state.hover != state.hover {
-        hover_moved(
-            document,
-            stylesheets,
-            kept.state.hover,
-            state.hover,
-            &mut plan,
-        )
-        .inspect_err(|_| {
-            if mb_dom::profile::enabled() {
-                *why.borrow_mut() = hover_everywhere_detail(stylesheets);
-            }
-        })?;
+    // (The press is read where the hover is: one reach for both.)
+    for (was, is) in [
+        (kept.state.hover, state.hover),
+        (kept.state.active, state.active),
+    ] {
+        if was != is {
+            hover_moved(document, stylesheets, was, is, &mut plan).inspect_err(|_| {
+                if mb_dom::profile::enabled() {
+                    *why.borrow_mut() = hover_everywhere_detail(stylesheets);
+                }
+            })?;
+        }
+    }
+    for (node, reach) in focus_reaches(document, stylesheets, &kept.state, &state) {
+        if reach.everywhere {
+            return Err(FOCUS_READ_ANYWHERE);
+        }
+        file_reach(document, node, &[reach], &mut plan);
     }
     for (node, name, before) in &changes {
         plan.written.insert(*node);
@@ -622,12 +620,67 @@ fn target_reaches<'a>(
         .flatten()
         .filter_map(move |node| {
             let element = document.element_data(node)?;
-            let mut reach = Reach::default();
-            for sheet in stylesheets {
-                reach.merge(&sheet.index.class_reach().of_target(element));
-            }
-            Some((node, reach))
+            Some((node, mark_reach(stylesheets, Mark::Target, element)))
         })
+}
+
+fn mark_reach(stylesheets: &[Stylesheet], mark: Mark, element: &ElementData) -> Reach {
+    let mut reach = Reach::default();
+    for sheet in stylesheets {
+        reach.merge(&sheet.index.class_reach().of_mark(mark, element));
+    }
+    reach
+}
+
+/// The elements the focus left and came to between two passes, and those
+/// around them, each with what that can restyle.
+fn focus_reaches(
+    document: &Document,
+    stylesheets: &[Stylesheet],
+    was: &InteractionState,
+    is: &InteractionState,
+) -> Vec<(NodeId, Reach)> {
+    let mut reaches = Vec::new();
+    if (was.focus, was.focus_visible) == (is.focus, is.focus_visible) {
+        return reaches;
+    }
+    let mut file = |node: NodeId, marks: &[Mark], own: bool| {
+        let Some(element) = document.element_data(node) else {
+            return;
+        };
+        let mut reach = Reach::default();
+        for &mark in marks {
+            reach.merge(&mark_reach(stylesheets, mark, element));
+        }
+        reach.own |= own;
+        reaches.push((node, reach));
+    };
+    // Its own always: the ring no sheet asks for (`cascade`).
+    if was.focus == is.focus {
+        if let Some(node) = is.focus {
+            file(node, &[Mark::FocusVisible], true);
+        }
+        return reaches;
+    }
+    for node in [was.focus, is.focus].into_iter().flatten() {
+        file(node, &[Mark::Focus, Mark::FocusVisible], true);
+    }
+    for &node in chain(document, was.focus).symmetric_difference(&chain(document, is.focus)) {
+        file(node, &[Mark::FocusWithin], false);
+    }
+    reaches
+}
+
+/// `leaf` and the elements around it: where `:hover`, `:active` and
+/// `:focus-within` hold.
+fn chain(document: &Document, leaf: Option<NodeId>) -> HashSet<NodeId> {
+    let mut out = HashSet::new();
+    let mut node = leaf;
+    while let Some(at) = node {
+        out.insert(at);
+        node = document.flat_parent(at);
+    }
+    out
 }
 
 /// Whether `:target` moved since the document's mark in a way that can
@@ -799,7 +852,8 @@ pub(super) fn hover_everywhere_detail(stylesheets: &[Stylesheet]) -> String {
     )
 }
 
-/// The hover moved from `old` to `new` (compat round 8 1c's reach): an
+/// The hover (or the press) moved from `old` to `new` (compat round 8 1c's
+/// reach): an
 /// element that entered or left the hovered chain can restyle only where
 /// a rule reads `:hover` on it — its subtree and its later siblings'
 /// (`.nav:hover .item`, `.a:hover + .b`) — and only if a rule's compound
@@ -817,16 +871,7 @@ fn hover_moved(
     {
         return Err(HOVER_READ_ANYWHERE);
     }
-    let chain = |leaf: Option<NodeId>| {
-        let mut out = HashSet::new();
-        let mut node = leaf;
-        while let Some(at) = node {
-            out.insert(at);
-            node = document.flat_parent(at);
-        }
-        out
-    };
-    let (was, is) = (chain(old), chain(new));
+    let (was, is) = (chain(document, old), chain(document, new));
     for &node in was.symmetric_difference(&is) {
         let Some(element) = document.element_data(node) else {
             continue;

@@ -37,8 +37,10 @@
 //! reads (`restyle`'s list: no state pseudo-class or presentational hint
 //! looks at them).
 //!
-//! `:target` files the same way, with what its own compound requires: a
-//! page's `li:target` says nothing of a heading a link goes to.
+//! `:target`, `:focus`, `:focus-visible` and `:focus-within` file the same
+//! way ([`Mark`]), with what their own compound requires: a page's
+//! `li:target` says nothing of a heading a link goes to, its `input:focus`
+//! nothing of a link that was pressed.
 //!
 //! Wrong here means a stale style on screen, so this errs wide, as
 //! [`super::hover_reach`] does.
@@ -182,6 +184,28 @@ impl ClassCondition {
     }
 }
 
+/// A state one element has, or one and those around it: it comes to an
+/// element and leaves it, with no attribute that says so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Target,
+    Focus,
+    FocusVisible,
+    FocusWithin,
+}
+
+impl Mark {
+    fn read_by(class: &NonTSPseudoClass) -> Option<Mark> {
+        match class {
+            NonTSPseudoClass::Target => Some(Mark::Target),
+            NonTSPseudoClass::Focus => Some(Mark::Focus),
+            NonTSPseudoClass::FocusVisible => Some(Mark::FocusVisible),
+            NonTSPseudoClass::FocusWithin => Some(Mark::FocusWithin),
+            _ => None,
+        }
+    }
+}
+
 /// What a `class` change can restyle in one sheet (or several,
 /// [`ClassReach::merge`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -196,9 +220,9 @@ pub struct ClassReach {
     /// What a `[class…=value]` reaches, by its condition: applies to a
     /// class change only when the condition's answer moves.
     conditional: Vec<(ClassCondition, Reach)>,
-    /// What `:target` coming to or leaving an element reaches, by what the
+    /// What a mark coming to or leaving an element reaches, by what the
     /// compound that reads it requires of that element.
-    target: Vec<(Option<Need>, Reach)>,
+    marks: Vec<(Mark, Option<Need>, Reach)>,
     /// The selector being scanned, as text, while it files every
     /// descendant (for [`Reach::all_descendants_from`]).
     from: Option<String>,
@@ -257,8 +281,8 @@ impl ClassReach {
         for (condition, reach) in &other.conditional {
             self.file_condition(condition.clone(), reach);
         }
-        for (need, reach) in &other.target {
-            self.file_target(need.clone(), reach);
+        for (mark, need, reach) in &other.marks {
+            self.file_mark(*mark, need.clone(), reach);
         }
         for (name, reach) in &other.by_attribute {
             self.by_attribute
@@ -288,21 +312,22 @@ impl ClassReach {
         reach
     }
 
-    /// What `:target` coming to `element`, or leaving it, can restyle.
-    pub fn of_target(&self, element: &ElementData) -> Reach {
+    /// What `mark` coming to `element`, or leaving it, can restyle.
+    pub fn of_mark(&self, mark: Mark, element: &ElementData) -> Reach {
         let mut reach = Reach::default();
-        for (need, r) in &self.target {
-            if need.as_ref().is_none_or(|need| need.is_met_by(element)) {
+        for (m, need, r) in &self.marks {
+            if *m == mark && need.as_ref().is_none_or(|need| need.is_met_by(element)) {
                 reach.merge(r);
             }
         }
         reach
     }
 
-    fn file_target(&mut self, need: Option<Need>, reach: &Reach) {
-        match self.target.iter_mut().find(|(n, _)| *n == need) {
-            Some((_, r)) => r.merge(reach),
-            None => self.target.push((need, reach.clone())),
+    fn file_mark(&mut self, mark: Mark, need: Option<Need>, reach: &Reach) {
+        let filed = self.marks.iter_mut();
+        match filed.into_iter().find(|(m, n, _)| *m == mark && *n == need) {
+            Some((.., r)) => r.merge(reach),
+            None => self.marks.push((mark, need, reach.clone())),
         }
     }
 
@@ -424,13 +449,16 @@ impl ClassReach {
                 | Component::AttributeInNoNamespace { local_name, .. } => {
                     self.file_attribute(&local_name.0, relation);
                 }
-                Component::NonTSPseudoClass(NonTSPseudoClass::Target) => {
+                Component::NonTSPseudoClass(class) => {
+                    let Some(mark) = Mark::read_by(class) else {
+                        continue;
+                    };
                     let mut reach = Reach::default();
                     reach.file(relation);
                     reach.note_from(self.from.clone());
                     // (Everywhere: `parts` may be several compounds'.)
                     let need = need(parts).filter(|_| !reach.everywhere);
-                    self.file_target(need, &reach);
+                    self.file_mark(mark, need, &reach);
                 }
                 Component::AttributeOther(attribute) => {
                     self.file_attribute(&attribute.local_name.0, relation);
@@ -512,7 +540,7 @@ fn need(parts: &[&Component<MiniBrowserSelectorImpl>]) -> Option<Need> {
 #[cfg(test)]
 mod tests {
     use super::super::parse;
-    use super::{ClassReach, Need};
+    use super::{ClassReach, Mark, Need};
 
     fn reach(css: &str) -> ClassReach {
         ClassReach::of(&parse(css).unwrap().rules)
@@ -628,7 +656,7 @@ mod tests {
             while let Some(&child) = document.get(node).unwrap().children.first() {
                 node = child;
             }
-            reach(css).of_target(document.element_data(node).unwrap())
+            reach(css).of_mark(Mark::Target, document.element_data(node).unwrap())
         };
         let heading = "<body><h2 id=a class='t On'></h2></body>";
         assert!(on("li:target {} .x:target p {} #b:target {} h2 {}", heading).is_empty());
@@ -658,5 +686,30 @@ mod tests {
                 assert!(everywhere || sheet.rules.is_empty(), "{css}");
             }
         }
+    }
+
+    #[test]
+    fn each_focus_state_files_for_itself() {
+        let r = reach(
+            "a:focus {} .f:focus-within > label {} input:focus-visible + i {} \
+             :is(.p:focus b) {} :focus-within {}",
+        );
+        let element = |tag: &str, class: &str| {
+            let html = format!("<body><{tag} class='{class}'></{tag}></body>");
+            let document = crate::html::parse(&html).unwrap();
+            let node = document.get(document.body().unwrap()).unwrap().children[0];
+            document.element_data(node).unwrap().clone()
+        };
+        let a = element("a", "f");
+        assert!(r.of_mark(Mark::Target, &a).is_empty());
+        assert!(r.of_mark(Mark::FocusVisible, &a).is_empty());
+        // `.p:focus` is read on an ancestor: any element's may matter.
+        assert!(r.of_mark(Mark::Focus, &a).own && r.of_mark(Mark::Focus, &a).everywhere);
+        let within = r.of_mark(Mark::FocusWithin, &a);
+        assert!(within.own && within.descendants.contains(&Need::Tag("label".into())));
+        let input = element("input", "");
+        assert!(r.of_mark(Mark::FocusWithin, &input).descendants.is_empty());
+        let visible = r.of_mark(Mark::FocusVisible, &input);
+        assert!(!visible.own && visible.later_siblings.contains(&Need::Tag("i".into())));
     }
 }
