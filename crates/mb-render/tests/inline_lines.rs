@@ -5473,6 +5473,32 @@ fn an_item_of_a_column_is_as_wide_as_its_content() {
         assert!((rects(&layout, "t")[0].width - 200.0).abs() < 0.5);
         assert!((rects(&layout, "in")[0].width - 160.0).abs() < 0.5);
     }
+    // Beside its margins, however deep it is, and what is in it is no wider.
+    let grid = "display: grid; grid-template-columns: minmax(0, 1fr)";
+    let html = format!(
+        "<div style=\"{grid}; width: 600px\"><div style=\"{column}; align-items: center; margin: 0 auto; max-width: 300px\"><div style=\"{column}; align-items: center\"><p id=t style=\"width: stretch; margin: 0 10px\">{long} {long}</p></div></div></div>"
+    );
+    assert!((rects(&lay_out(&html, css), "t")[0].width - 280.0).abs() < 0.5);
+    let html = format!(
+        "<div style=\"{column}; align-items: center; width: 300px\"><div style=\"box-sizing: content-box; {column}; align-items: center; width: stretch; margin: 0 10px; max-width: 900px\"><div id=t style=\"display: grid; grid-template-columns: max-content 1fr\"><p>a</p><p>{long} {long} {long}</p></div></div></div>"
+    );
+    for layout in both_ways(&html, css) {
+        assert!((rects(&layout, "t")[0].width - 280.0).abs() < 0.5);
+    }
+    // A percentage of padding counts in a card of a grid, too.
+    let html = format!(
+        "<div style=\"{grid}; width: 300px\"><div style=\"margin: 0 auto; max-width: 900px\"><div style=\"{column}; align-items: center; padding: 0 10%\"><div id=t style=\"{column}\"><div><p>{long}</p>{field}</div></div></div></div></div>"
+    );
+    assert!((rects(&lay_out(&html, css), "t")[0].width - 240.0).abs() < 0.5);
+    // Of a margin, and of a padding of its own. (The card is 200px.)
+    let words = "<span style=\"display: inline-block; width: 50px; height: 9px\"></span>".repeat(4);
+    for (item, width) in [("margin: 0 10%", 160.0), ("padding: 0 10%", 160.0)] {
+        let html = format!(
+            "<div style=\"{grid}; width: 600px\"><div style=\"margin: 0 auto; {column}; align-items: center\"><div id=t style=\"{column}; {item}\"><div style=\"display: flex; align-self: center\"><div>{words}</div></div></div></div></div>"
+        );
+        let t = rects(&lay_out(&html, css), "t")[0];
+        assert!((t.width - width).abs() < 0.5, "{html}: {t:?}");
+    }
     // `fit-content` is no wider than a column of so many percent.
     let html = format!(
         "<div style=\"{column}; align-items: center; width: 900px\"><div style=\"{column}; align-items: center\"><div id=k style=\"{column}; align-items: center; max-width: 80%\"><div id=t style=\"width: fit-content\"><p>{long}</p>{field}</div></div></div></div>"

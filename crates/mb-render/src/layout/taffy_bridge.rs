@@ -1298,6 +1298,22 @@ pub(super) fn layout_via_taffy(
         compute(&mut tree)?;
         // (How wide a box is up to its room in px is known last.)
         let mut nodes = StyledNodes::of(root_id, node);
+        // Those that fill a room that is known first: what is in them is held
+        // to that.
+        let fitted_above = |tree: &TaffyTree<NodeBoundary>, id| {
+            std::iter::successors(tree.parent(id), |above| tree.parent(*above))
+                .any(|above| fitted.containers.contains(&above))
+        };
+        let (rooms, rest) = std::mem::take(&mut wanted)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(_, wants)| matches!(wants, Wants::Room));
+        wanted = rest;
+        let (mut inner_rooms, mut rooms) = rooms
+            .into_iter()
+            .partition::<Vec<_>, _>(|(id, _)| fitted_above(&tree, *id));
+        while widen_to_content(&mut tree, &mut rooms, &[], &fitted, &mut nodes) {
+            compute(&mut tree)?;
+        }
         loop {
             let changed = hold_by_container(&mut tree, &mut held, &mut fitted, false)
                 || widen_to_content(&mut tree, &mut wanted, &held, &fitted, &mut nodes)
@@ -1307,7 +1323,12 @@ pub(super) fn layout_via_taffy(
             }
             compute(&mut tree)?;
         }
-        while fix_fitted_widths(&mut tree, &fitted) {
+        // (One may need holding once what is around it says its width.)
+        while hold_by_container(&mut tree, &mut held, &mut fitted, false)
+            || hold_by_container(&mut tree, &mut held, &mut fitted, true)
+            || fix_fitted_widths(&mut tree, &fitted)
+            || widen_to_content(&mut tree, &mut inner_rooms, &[], &fitted, &mut nodes)
+        {
             compute(&mut tree)?;
         }
         Some(())
@@ -1714,7 +1735,42 @@ fn container_width(tree: &TaffyTree<NodeBoundary>, id: NodeId) -> Option<f32> {
         let index = tree.children(above).ok()?.iter().position(|it| *it == id)?;
         return grid.item_grid_area(index).map(|(_, size)| size.width);
     }
-    Some(tree.layout(above).ok()?.content_box_width())
+    let (style, layout) = (tree.style(above).ok()?, tree.layout(above).ok()?);
+    let missing = missing_edges(tree, above, style, layout);
+    Some((layout.content_box_width() - missing).max(0.0))
+}
+
+/// What the side padding of `id` is more than its `layout` says: a percentage
+/// is 0 there where taffy didn't know what of (in a grid's item beside an
+/// `auto` margin).
+fn missing_edges(
+    tree: &TaffyTree<NodeBoundary>,
+    id: NodeId,
+    style: &Style,
+    layout: &taffy::Layout,
+) -> f32 {
+    let sides = [
+        (style.padding.left.into_raw(), layout.padding.left),
+        (style.padding.right.into_raw(), layout.padding.right),
+    ];
+    missing_shares(tree, id, sides)
+}
+
+/// What percentages of the container's width in `sides` of `id` are more than
+/// the px beside them.
+fn missing_shares(
+    tree: &TaffyTree<NodeBoundary>,
+    id: NodeId,
+    sides: [(taffy::CompactLength, f32); 2],
+) -> f32 {
+    let is_percent =
+        |(raw, _): &(taffy::CompactLength, f32)| raw.tag() == taffy::CompactLength::PERCENT_TAG;
+    if !sides.iter().any(is_percent) {
+        return 0.0;
+    }
+    let width = container_width(tree, id).unwrap_or_default();
+    let sides = sides.iter().filter(|it| is_percent(it));
+    sides.map(|(raw, px)| raw.value() * width - px).sum()
 }
 
 /// The boxes of a taffy tree that [`fix_fitted_widths`] looks at.
@@ -1780,7 +1836,13 @@ fn side_margins(tree: &TaffyTree<NodeBoundary>, id: NodeId) -> f32 {
         return 0.0;
     };
     let px = |says: LengthPercentageAuto, px: f32| if says.is_auto() { 0.0 } else { px };
-    px(style.margin.left, layout.margin.left) + px(style.margin.right, layout.margin.right)
+    let sides = [
+        (style.margin.left.into_raw(), layout.margin.left),
+        (style.margin.right.into_raw(), layout.margin.right),
+    ];
+    px(style.margin.left, layout.margin.left)
+        + px(style.margin.right, layout.margin.right)
+        + missing_shares(tree, id, sides)
 }
 
 /// Whether taffy's `style` has a percentage of its container's width in it.
@@ -1856,7 +1918,15 @@ fn widest_content(tree: &TaffyTree<NodeBoundary>, id: NodeId, fitted: &Fitted) -
         }
     };
     for id in inside.into_iter().rev() {
-        let (style, edges) = (tree.style(id).ok()?, side_edges(tree.layout(id).ok()?));
+        let (style, layout) = (tree.style(id).ok()?, tree.layout(id).ok()?);
+        // (A percentage is 0 where taffy didn't know what of.)
+        let missing = |says: LengthPercentage, px: f32| match says.into_raw() {
+            raw if raw.tag() == taffy::CompactLength::PERCENT_TAG => raw.value() * width - px,
+            _ => 0.0,
+        };
+        let edges = side_edges(layout)
+            + missing(style.padding.left, layout.padding.left)
+            + missing(style.padding.right, layout.padding.right);
         let mut room = width - side_margins(tree, id) - edges;
         for limit in [style.size.width.into_raw(), style.max_size.width.into_raw()] {
             let limit = match limit.tag() {
@@ -2022,15 +2092,13 @@ fn widen_to_content(
             widened.push((id, style));
         }
     }
-    let is_filling = widened.is_empty();
-    if is_filling {
+    if widened.is_empty() {
         widened = filling;
     }
     let ids: std::collections::HashSet<_> = widened.iter().map(|(id, _)| *id).collect();
     widened.retain(|(id, _)| !is_inside(tree, *id, &ids));
     let ids: std::collections::HashSet<_> = widened.iter().map(|(id, _)| *id).collect();
-    // (One that fills its room may be the container above.)
-    wanted.retain(|(id, wants)| !ids.contains(id) || matches!(wants, Wants::Room) && !is_filling);
+    wanted.retain(|(id, _)| !ids.contains(id));
     keep_shares(tree, widened.iter().map(|(id, _)| *id), fitted, false);
     let mut changed = false;
     for (id, style) in widened {
@@ -2177,20 +2245,17 @@ fn fix_fitted_widths(tree: &mut TaffyTree<NodeBoundary>, fitted: &Fitted) -> boo
     wide.retain(|id| !is_inside(tree, *id, &done));
     wide.sort_unstable_by_key(|id| u64::from(*id));
     found.extend(wide);
-    // What is in a share of one that gets its width now came out as wide as that
-    // was before: its turn is the next.
-    let is_part = |id: NodeId| {
-        is_share(id)
-            || tree.style(id).is_ok_and(|style| {
-                style.max_size.width.into_raw().tag() == taffy::CompactLength::PERCENT_TAG
-            })
-    };
+    // One that is a share of one that gets its width now, or has a margin or a
+    // padding that is, came out as wide as that was before, and so did what is in
+    // it: its turn is the next.
+    let is_part = |id: NodeId| tree.style(id).is_ok_and(says_a_percentage);
     let all: std::collections::HashSet<_> = found.iter().copied().collect();
     found.retain(|id| {
-        let mut in_part = false;
+        let mut in_part = is_part(*id);
         !std::iter::successors(tree.parent(*id), |above| tree.parent(*above)).any(|above| {
+            let waits = in_part && all.contains(&above);
             in_part |= is_part(above);
-            in_part && all.contains(&above)
+            waits || in_part && all.contains(&above)
         })
     });
     keep_shares(tree, found.iter().copied(), fitted, false);
@@ -2272,6 +2337,15 @@ fn hold_by_container(
             && !has_px
             && side_margins(tree, *id) == 0.0;
         let edges = tree.layout(*id).map_or(0.0, side_edges);
+        // (All of the room is no width of a content box that has edges.)
+        let is_all = is_all
+            && tree.style(*id).is_ok_and(|style| {
+                let paddings = [style.padding.left, style.padding.right].map(|it| it.into_raw());
+                let in_px =
+                    |it: &taffy::CompactLength| it.tag() == taffy::CompactLength::LENGTH_TAG;
+                style.box_sizing == BoxSizing::BorderBox
+                    || edges == 0.0 && paddings.iter().all(in_px)
+            });
         if let Ok(mut style) = tree.style(*id).cloned() {
             if let Some((width, max, basis, grow, shrink)) = limits {
                 (style.size.width, style.max_size.width) = (width, max);
@@ -2281,7 +2355,7 @@ fn hold_by_container(
                 Some(least) => {
                     style.min_size.width = LengthPercentageAuto::length(least);
                     style.max_size.width = match style.box_sizing {
-                        BoxSizing::BorderBox if is_all => LengthPercentageAuto::percent(1.0),
+                        _ if is_all => LengthPercentageAuto::percent(1.0),
                         BoxSizing::BorderBox => LengthPercentageAuto::length(room.max(0.0)),
                         BoxSizing::ContentBox => {
                             LengthPercentageAuto::length((room - edges).max(0.0))
