@@ -26,6 +26,7 @@ pub mod policy;
 mod scroll;
 mod session;
 mod tabs;
+mod typed_address;
 
 pub use ime::ImeRequest;
 pub use session::Session;
