@@ -965,7 +965,8 @@ fn inline_block_resolved_width(node: &StyledNode, available_width: f32) -> f32 {
 
 /// The content width of an item with no width of its own that doesn't fit in
 /// `available_width` with its margins, borders and padding: what they leave of
-/// it (css-sizing-3 §5.1, fit-content), or its longest word. `None` for others.
+/// it (css-sizing-3 §5.1, fit-content), or its longest word. Or one that has
+/// more room than that: beside negative margins. `None` for others.
 pub(super) fn width_beside_its_edges(node: &StyledNode, available_width: f32) -> Option<f32> {
     let edges_of = |available_width| -> f32 {
         ["margin", "border", "padding"]
@@ -977,10 +978,15 @@ pub(super) fn width_beside_its_edges(node: &StyledNode, available_width: f32) ->
     let edges = edges_of(available_width);
     let has_width = !matches!(node.value("width"), None | Some(Value::Keyword(_)))
         || matches!(node.value("width"), Some(Value::Keyword(k)) if k.ends_with("-content") && k != "fit-content");
-    if edges <= 0.0 || has_width || in_intrinsic_probe() || is_replaced(node) {
+    if edges == 0.0 || has_width || in_intrinsic_probe() || is_replaced(node) {
         return None;
     }
     let width = inline_block_resolved_width(node, available_width);
+    if edges < 0.0 {
+        let wide = inline_block_shrink_to_fit_width(node, available_width - edges);
+        let wide = clamp_width(node, wide, available_width);
+        return (wide > width + 0.01).then_some(wide);
+    }
     if width + edges <= available_width + 0.01
         || ratio_content_width(node, available_width).is_some()
     {

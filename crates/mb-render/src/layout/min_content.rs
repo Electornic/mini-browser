@@ -432,7 +432,8 @@ fn field_width(element: &ElementData) -> f32 {
 /// default (`style::defaults`) gets narrower in it, to its own width. A px
 /// `flex-basis` is the most of one that doesn't grow and the least of one
 /// that doesn't shrink (css-flexbox §9.9.1; one by its content is its
-/// min-content width here, §9.2 step 3C).
+/// min-content width here, §9.2 step 3C, even where it doesn't shrink: WPT
+/// `css-flexbox/intrinsic-size/row-001`).
 fn row_item_min(item: &StyledNode) -> f32 {
     let mut width = outer_min_of(item, content_min);
     if gives_way(item) {

@@ -5316,6 +5316,11 @@ fn an_item_of_a_column_is_as_wide_as_its_content() {
             "<div id=t style=\"overflow: hidden\"><img width=400 height=10></div>".to_string(),
             400.0,
         ),
+        // So does one with a wider `min-width`.
+        (
+            "<div id=t style=\"width: fit-content; min-width: 360px\"><p style=\"width: 100%\">a</p></div>".to_string(),
+            360.0,
+        ),
     ] {
         for (align, share) in [("flex-start", 0.0), ("center", 0.5), ("end", 1.0)] {
             let html = format!(
@@ -5574,6 +5579,19 @@ fn an_item_of_a_column_is_as_wide_as_its_content() {
             (t.width - 400.0).abs() < 0.5 && (t.x + 50.0).abs() < 0.5,
             "{t:?}"
         );
+    }
+    // Negative margins give it more room than the column has.
+    for align in ["flex-start", "center", "end"] {
+        let html = format!(
+            "<div style=\"display: flex; flex-direction: column; width: 300px; align-items: {align}\"><div id=t style=\"margin: 0 -10px\"><img width=600 height=10 style=\"width: 100%\"></div></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t")[0];
+            assert!(
+                (t.x + 10.0).abs() < 0.5 && (t.width - 320.0).abs() < 0.5,
+                "{html}: {t:?}"
+            );
+        }
     }
     // One that a `max-height` cuts off shows its end of a reversed column.
     let html = "<div style=\"display: flex; flex-direction: column-reverse; max-height: 20px; overflow: hidden\"><div id=b style=\"flex: none; height: 10px\"></div><div style=\"flex: none; height: 20px\"></div></div>";

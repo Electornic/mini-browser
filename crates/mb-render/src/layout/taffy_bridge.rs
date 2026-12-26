@@ -2560,14 +2560,20 @@ fn fit_item(
             let wants = Wants::Px(max.value());
             FITTED.with_borrow_mut(|fitted| fitted.wanted.push((id, wants)));
             // (Up to the room that turns out to be there.)
-            if keyword(child.value("width")) != Some("max-content") {
+            if keyword(child.value("width")) != Some("max-content")
+                && !has_percent(child, "min-width")
+                && !has_negative_margins(child)
+            {
                 let edges = match style.box_sizing {
                     BoxSizing::BorderBox => edges_size(child).width,
                     BoxSizing::ContentBox => 0.0,
                 };
                 let item = Held {
                     id,
-                    least: super::min_content::content_min(child) + edges,
+                    least: super::min_content::limited(
+                        child,
+                        super::min_content::content_min(child),
+                    ) + edges,
                     limits: None,
                     fits: true,
                     widest: None,
