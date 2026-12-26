@@ -350,3 +350,62 @@ fn a_tab_behind_a_slow_one_has_its_turn() {
     let n = shell.tabs.front_mut().js.execute("n").unwrap();
     assert!(n.parse::<u32>().unwrap() >= 3, "{n}");
 }
+
+#[test]
+fn a_page_left_after_a_long_rest_waits_for_the_next_second_too() {
+    let mut shell = Shell::new(
+        "<html><head><title>shown</title></head><script>\
+         document.onvisibilitychange = () => queueMicrotask(() =>\
+           setTimeout(() => document.title = 'left', 1))</script></html>",
+    );
+    // The window slept since its last frame.
+    shell.clock_ms = 5300;
+    shell.key(TabKey::New);
+    std::thread::sleep(Duration::from_millis(5));
+    shell.frame();
+    assert_eq!(shell.name(), "shown");
+    assert_eq!(shell.tabs.next_behind(), Some(Duration::from_millis(700)));
+    shell.later(700);
+    assert_eq!(shell.name(), "left");
+}
+
+#[test]
+fn nothing_is_hovered_in_a_page_behind() {
+    let page = "<html><head><title>page</title><style>body, p { margin: 0 }\
+        p { width: 100px; height: 50px } p:hover { width: 300px }</style></head>\
+        <body><p id=p>x</p><script>window.widths = [];\
+        setInterval(() => { if (document.hidden)\
+          widths.push(document.getElementById('p').clientWidth) }, 20)</script></body></html>";
+    let (url, release) = serve(page);
+    let mut shell = Shell::new(page);
+    let hover = |tab_key| WindowInput {
+        mouse_position: Some((20.0, 92.0 + 20.0)),
+        tab_key,
+        ..WindowInput::default()
+    };
+    shell.input(hover(None));
+    shell.input(hover(None));
+    let width = "document.getElementById('p').clientWidth";
+    assert_eq!(shell.tabs.front_mut().js.execute(width).unwrap(), "300");
+    shell.input(hover(Some(TabKey::New)));
+    // The first of these is what lays it out behind.
+    for _ in 0..3 {
+        shell.later(1000);
+    }
+    assert_eq!(shell.first("widths.slice(1).join()"), "\"100,100\"");
+    // Another document, asked for while the pointer is there.
+    shell.go(&url);
+    shell.input(hover(None));
+    shell.input(hover(Some(TabKey::Nth(2))));
+    let before = shell.wakes();
+    release.send(()).unwrap();
+    shell.woken(before);
+    for _ in 0..3 {
+        shell.later(1000);
+    }
+    let widths = shell.first("widths.join()");
+    assert!(
+        widths.contains("100,100") && !widths.contains("300"),
+        "{widths}"
+    );
+}

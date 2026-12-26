@@ -132,6 +132,9 @@ impl BrowserState {
         }
         self.address_composing = 0;
         self.dispatch_pointer(&input::WindowInput::default(), None, None, None);
+        // Its style too: it is laid out behind, and another document may land
+        // there.
+        self.hovered_node = None;
         self.frame_aim = super::frames::Aim::default();
         self.frames.leave_front();
     }

@@ -99,6 +99,9 @@ struct Behind {
     ran_ms: u64,
     /// What it did as it went behind is still to be seen to.
     left: bool,
+    /// It went behind since the last frame: the next one has the time.
+    /// (What `route` could tell is the last frame's, maybe long ago.)
+    leaves: bool,
     /// The wake hook's count before it last ran.
     rings: u64,
 }
@@ -208,6 +211,11 @@ impl Tabs {
     ) -> Shown {
         self.check_titles(width);
         self.clock_ms = clock_ms;
+        for tab in &mut self.tabs {
+            if std::mem::take(&mut tab.behind.leaves) {
+                tab.behind.ran_ms = clock_ms;
+            }
+        }
         // The input was for the page that panicked, and part of it is done.
         let mut rest = WindowInput {
             mouse_position: input.mouse_position,
@@ -472,8 +480,8 @@ impl Tabs {
             }
             tab.behind = Behind {
                 ran_ms: self.clock_ms,
-                left: false,
                 rings,
+                ..Behind::default()
             };
             self.retired.extend(tab.page.take_retired_view());
             if ran.is_none() {
@@ -641,6 +649,7 @@ impl Tabs {
         self.tabs[index].behind = Behind {
             ran_ms: self.clock_ms,
             left: true,
+            leaves: true,
             rings: self.session.wake().rings(),
         };
         if left.is_none() {
