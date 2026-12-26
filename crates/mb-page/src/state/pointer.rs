@@ -131,6 +131,7 @@ impl BrowserState {
             self.end_composition(node);
         }
         self.address_composing = 0;
+        self.forget_typing();
         self.dispatch_pointer(&input::WindowInput::default(), None, None, None);
         // Its style too: it is laid out behind, and another document may land
         // there.

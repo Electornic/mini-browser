@@ -68,7 +68,10 @@ fn main() {
             profile::time_block("frame::rasterize_into", || frame.present_scene(scene));
         });
         // (What a tab opened over itself had all of this input.)
-        if shown.switched || ((routed.switched || shown.crashed) && input.ime.is_empty()) {
+        if shown.ime.restart
+            || shown.switched
+            || ((routed.switched || shown.crashed) && input.ime.is_empty())
+        {
             frame.restart_ime();
         }
         // The pages of closed tabs, and the view a rebuild let go of (compat

@@ -138,7 +138,8 @@ impl Frame<'_> {
         self.ime = Some(ImeSetting { allowed, cursor });
     }
 
-    /// What takes the text is another thing now (another tab), whatever
+    /// What takes the text is another thing now (another tab, another
+    /// field, another address in the bar), whatever
     /// `set_ime` says of it: an input method that is composing must not go
     /// on there. It is turned off and on again, and if it still hands over
     /// what it had composed, that is dropped — the text is already where it

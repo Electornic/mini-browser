@@ -26,8 +26,9 @@ pub enum ViewPath {
     Reused,
     /// Only a typed value changed: the field repainted (compat round 7 4e).
     ValueRepaint,
-    /// The document changed and changed back (compat round 8 1b): the
-    /// cached view, as it was.
+    /// The document changed and changed back (compat round 8 1b), or only
+    /// `:target` moved and no rule reads it there: the cached view, as it
+    /// was.
     Reverted,
     /// Only the hover (or the press) moved, and no rule reads it on the
     /// elements it moved over (compat round 8 1c): the cached view.

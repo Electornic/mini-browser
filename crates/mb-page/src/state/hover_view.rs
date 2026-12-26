@@ -25,6 +25,15 @@
 use super::*;
 
 impl BrowserState {
+    /// Whether what changed in the document since the cached view changes
+    /// nothing in it: attributes that are back as they were, and `:target`
+    /// moving between elements no rule reads it on.
+    pub(super) fn document_looks_the_same(&self) -> bool {
+        let document = self.parsed_document.borrow();
+        document.attributes_reverted()
+            && !style::target_move_restyles(&document, &self.parsed_stylesheets)
+    }
+
     /// Whether moving the hover from `old` to `new` — and the press with
     /// it, which follows the same chain — can change any element's style.
     pub(super) fn hover_change_restyles(&self, old: Option<NodeId>, new: Option<NodeId>) -> bool {

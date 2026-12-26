@@ -250,10 +250,12 @@ impl BrowserState {
             return view;
         }
         // The document changed and changed back since the cached view
-        // (compat round 8 1b — a class flipped and flipped back): the view
-        // stands. A window's fast path (D3).
+        // (compat round 8 1b — a class flipped and flipped back), or only
+        // `:target` moved and no rule reads it there (a link to a place in
+        // the page, whose click lays it out to scroll): the view stands. A
+        // window's fast path (D3).
         if self.fast_paths()
-            && self.parsed_document.borrow().changes_reverted()
+            && self.document_looks_the_same()
             && let Some(cached) = self.cached_view.as_mut()
             && same_key(cached, &self.parsed_stylesheets)
         {

@@ -6,7 +6,7 @@ use crate::css::media::MediaContext;
 use crate::dom::{Document, NodeId, NodeType};
 use crate::style::{
     InteractionState, KeptStyle, Restyle, StyledNode, restyle_tree, style_tree_kept,
-    style_tree_reading_viewport,
+    style_tree_reading_viewport, target_move_restyles,
 };
 
 fn root_of(document: &Document) -> NodeId {
@@ -1056,4 +1056,38 @@ fn random_class_frames_match_a_whole_pass_under_class_substring_selectors() {
             seed,
         );
     }
+}
+
+#[test]
+fn a_moved_target_restyles_only_what_reads_it() {
+    let css = format!(
+        "{CSS} li:target {{ color: rgb(9, 9, 9) }} li:target > a {{ font-weight: bold }} \
+         #l0:target ~ li {{ font-size: 2em }} .q:target::after {{ content: 'here' }}"
+    );
+    let mut page = Page::new(PAGE, &css);
+    let restyles = |page: &Page| target_move_restyles(&page.document, &page.sheets);
+    assert!(!restyles(&page));
+    for (id, reads) in [
+        ("box", false),
+        ("h", false),
+        ("i1", true),
+        ("i2", true),
+        ("l0", true),
+        ("p1", true),
+        ("p0", true),
+        ("box", false),
+    ] {
+        let node = by_id(&page.document, id);
+        page.document.set_target(Some(node));
+        assert_eq!(restyles(&page), reads, "{id}");
+        match page.frame() {
+            Restyle::Partial { restyled } => assert!(restyled <= 12, "{id}: {restyled}"),
+            other => panic!("{id}: {other:?}"),
+        }
+    }
+    // With a class in the same frame.
+    let node = by_id(&page.document, "i0");
+    page.document.set_target(Some(node));
+    page.class("i0", "item active");
+    assert!(page.frame().is_partial());
 }

@@ -794,8 +794,113 @@ fn back_and_forward_show_the_pages_own_address() {
     assert_eq!(act(&mut page, typed("x")), "x");
     act(&mut page, ime(ImeEvent::Preedit("한".into(), None)));
     assert_eq!(act(&mut page, back()), at("/c"));
+    // (The input method still commits it.)
+    assert_eq!(act(&mut page, ime(ImeEvent::Commit("한".into()))), at("/c"));
     // What is typed on replaces it, to another document as well.
     assert_eq!(act(&mut page, ime(ImeEvent::Commit("한".into()))), "한");
     assert_eq!(act(&mut page, back()), at("/b"));
     assert_eq!(act(&mut page, typed("y")), "y");
+}
+
+/// What the input method had open where the text goes no more doesn't come
+/// to what takes it now, and the window is told to start it over, once.
+#[test]
+fn a_composition_does_not_follow_the_text_elsewhere() {
+    fn step(page: &mut BrowserState, input: WindowInput) -> bool {
+        let _ = page.display_list(800, 600, &input);
+        page.take_ime_request().restart
+    }
+    let ime = |events: &[ImeEvent]| WindowInput {
+        ime: events.to_vec(),
+        ..WindowInput::default()
+    };
+    let preedit = |text: &str| ime(&[ImeEvent::Preedit(text.into(), None)]);
+    // As winit sends it.
+    let commit = |text: &str| {
+        ime(&[
+            ImeEvent::Preedit(String::new(), None),
+            ImeEvent::Commit(text.into()),
+        ])
+    };
+    let back = || WindowInput {
+        back_pressed: true,
+        ..WindowInput::default()
+    };
+    let forward = || WindowInput {
+        forward_pressed: true,
+        ..WindowInput::default()
+    };
+    let to_bar = || WindowInput {
+        focus_address_bar: true,
+        ..WindowInput::default()
+    };
+    let new_page = || {
+        let mut page = tab(&Session::default(), None);
+        page.current_url = Some(mb_page::net::Url::parse("http://a.test/").unwrap());
+        page.js.set_location_url("http://a.test/");
+        page.js
+            .execute(
+                "document.body.innerHTML = '<input id=i><input id=j>'; \
+                 var i = document.getElementById('i'), j = document.getElementById('j'); \
+                 history.pushState(null, '', '/2'); history.pushState(null, '', '/3');",
+            )
+            .unwrap();
+        frame(&mut page);
+        page
+    };
+    let run = |page: &mut BrowserState, script: &str| page.js.execute(script).unwrap();
+
+    // Back and forward, with the keys in the address bar.
+    let mut page = new_page();
+    step(&mut page, to_bar());
+    for (go, address) in [(back(), "/2"), (forward(), "/3")] {
+        let address = format!("http://a.test{address}");
+        assert!(!step(&mut page, preedit("한")));
+        assert!(step(&mut page, go));
+        assert!(!step(&mut page, commit("한")));
+        assert_eq!(page.address_input, address);
+        // The next composition is its own, that text too.
+        assert!(!step(&mut page, preedit("한")));
+        assert!(!step(&mut page, commit("한")));
+        assert_eq!(page.address_input, "한");
+        step(&mut page, to_bar());
+    }
+    // Composed and left in one frame; an end that comes in two.
+    let mut left = back();
+    left.ime = vec![ImeEvent::Preedit("글".into(), None)];
+    assert!(step(&mut page, left));
+    assert!(!step(&mut page, preedit("")));
+    assert!(!step(&mut page, ime(&[ImeEvent::Commit("글".into())])));
+    assert_eq!(page.address_input, "http://a.test/2");
+    // Committed first, or with it: nothing is left open.
+    assert!(!step(&mut page, preedit("한")));
+    let mut done = back();
+    done.ime = commit("한").ime;
+    assert!(!step(&mut page, done));
+    assert_eq!(page.address_input, "http://a.test/");
+    // Nowhere to go: it goes on.
+    assert!(!step(&mut page, preedit("하")));
+    assert!(!step(&mut page, back()));
+    assert!(!step(&mut page, commit("한")));
+    assert_eq!(page.address_input, "한");
+
+    // From a field to another, by a script and to the address bar.
+    let mut page = new_page();
+    page.js.execute("i.focus()").unwrap();
+    frame(&mut page);
+    page.address_bar_focused = false;
+    assert!(!step(&mut page, preedit("한")));
+    // Back within the document leaves it where it is.
+    assert!(!step(&mut page, back()));
+    page.js.execute("setTimeout(() => j.focus(), 0)").unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    assert!(step(&mut page, WindowInput::default()));
+    assert!(!step(&mut page, commit("한")));
+    assert_eq!(run(&mut page, "i.value + '|' + j.value"), "\"한|\"");
+    assert!(!step(&mut page, preedit("글")));
+    assert!(step(&mut page, to_bar()));
+    let address = page.address_input.clone();
+    assert!(!step(&mut page, commit("글")));
+    assert_eq!(page.address_input, address);
+    assert_eq!(run(&mut page, "i.value + '|' + j.value"), "\"한|글\"");
 }

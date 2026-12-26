@@ -9,7 +9,7 @@ mod svg;
 mod variables;
 
 pub use effects::{PropertyEffect, is_inherited, property_effect};
-pub use restyle::{KeptStyle, Restyle, restyle_tree, style_tree_kept};
+pub use restyle::{KeptStyle, Restyle, restyle_tree, style_tree_kept, target_move_restyles};
 pub use svg::InlineSvg;
 
 use cascade::{

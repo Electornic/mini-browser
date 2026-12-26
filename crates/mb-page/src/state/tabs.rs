@@ -253,7 +253,7 @@ impl Tabs {
             let shown = match scene {
                 None => None,
                 Some(scene) if guarded(|| draw(&scene)).is_some() => self.on_front(|page| Shown {
-                    ime: page.ime_request(),
+                    ime: page.take_ime_request(),
                     next: page.next_frame_delay(clock_ms),
                     retired: page.take_retired_view(),
                     crashed,

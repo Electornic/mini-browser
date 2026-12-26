@@ -74,6 +74,7 @@ impl BrowserState {
         if !self.address_bar_focused {
             self.address_composing = 0;
         }
+        self.note_typing_place(input);
         let mut keys_for = None;
         if self.address_bar_focused {
             if crate::input::edit_line_ime(

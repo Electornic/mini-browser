@@ -20,6 +20,8 @@ const MAX_ENTRIES: usize = 64;
 pub struct ChangeLog {
     /// (element, attribute name, value at the mark — `None` = absent).
     attributes: Vec<(NodeId, String, Option<String>)>,
+    /// What `:target` matched at the mark, once it was moved since.
+    target: Option<Option<NodeId>>,
     /// Something changed that the log can't undo.
     opaque: bool,
     /// The first such change since the mark (compat round 9 1a).
@@ -165,6 +167,21 @@ impl Document {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    /// Bump the revision for `:target` moving from `before`.
+    pub(super) fn touch_target(&mut self, before: Option<NodeId>) {
+        self.change_log.target.get_or_insert(before);
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// What `:target` matched at the last [`Self::mark_changes`], if it
+    /// matches something else (or nothing) now. No style pass may start from
+    /// the last one, and no view be kept, without asking.
+    pub fn target_moved_from(&self) -> Option<Option<NodeId>> {
+        self.change_log
+            .target
+            .filter(|before| *before != self.target)
+    }
+
     /// Start a new log: the caller holds a view of the document as it is
     /// now (compat round 8 1b).
     pub fn mark_changes(&mut self) {
@@ -176,12 +193,18 @@ impl Document {
     /// the mark again. `false` when anything else changed — unknown is not
     /// reverted. `true` also when nothing changed.
     pub fn changes_reverted(&self) -> bool {
-        self.changes_reverted_except(None)
+        self.target_moved_from().is_none() && self.attributes_reverted()
+    }
+
+    /// [`Self::changes_reverted`] but for `:target`
+    /// ([`Self::target_moved_from`]).
+    pub fn attributes_reverted(&self) -> bool {
+        self.attributes_reverted_except(None)
     }
 
     /// Every attribute written since [`Self::mark_changes`] — (element,
     /// name, value at the mark) — or `None` when something else changed
-    /// too and the log can't tell what (compat round 8 3단계: a style pass
+    /// too (`:target` aside: [`Self::target_moved_from`]) and the log can't tell what (compat round 8 3단계: a style pass
     /// that only classes moved can redo just what they reach).
     pub fn attribute_changes(&self) -> Option<&[(NodeId, String, Option<String>)]> {
         (!self.change_log.opaque).then_some(self.change_log.attributes.as_slice())
@@ -197,10 +220,10 @@ impl Document {
     /// [`Self::changes_reverted`], not counting attribute `name` of `node`
     /// (a typed value the caller repaints itself — compat round 7 4e).
     pub fn changes_reverted_except_attribute(&self, node: NodeId, name: &str) -> bool {
-        self.changes_reverted_except(Some((node, name)))
+        self.target_moved_from().is_none() && self.attributes_reverted_except(Some((node, name)))
     }
 
-    fn changes_reverted_except(&self, except: Option<(NodeId, &str)>) -> bool {
+    fn attributes_reverted_except(&self, except: Option<(NodeId, &str)>) -> bool {
         let log = &self.change_log;
         !log.opaque
             && log.attributes.iter().all(|(node, name, before)| {
@@ -385,5 +408,28 @@ mod tests {
         set(&mut doc, div, "class", Some("a"));
         assert!(!doc.changes_reverted());
         assert!(doc.changes_reverted_except_attribute(div, "value"));
+    }
+
+    #[test]
+    fn a_moved_target_is_told_apart_from_the_attributes() {
+        let (mut doc, div) = doc_with_div();
+        let revision = doc.revision();
+        assert!(doc.set_target(Some(div)));
+        assert!(!doc.set_target(Some(div)));
+        assert_ne!(doc.revision(), revision);
+        assert_eq!(doc.target_moved_from(), Some(None));
+        assert_eq!(doc.attribute_changes().map(<[_]>::len), Some(0));
+        assert!(doc.attributes_reverted());
+        assert!(!doc.changes_reverted());
+        assert!(!doc.changes_reverted_except_attribute(div, "value"));
+        // Back where it was at the mark.
+        doc.set_target(None);
+        assert_eq!(doc.target_moved_from(), None);
+        assert!(doc.changes_reverted());
+        doc.set_target(Some(div));
+        doc.mark_changes();
+        assert_eq!(doc.target_moved_from(), None);
+        doc.set_target(None);
+        assert_eq!(doc.target_moved_from(), Some(Some(div)));
     }
 }

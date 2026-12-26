@@ -270,7 +270,10 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             if sites.is_some() {
                 frame.set_ime(true, None);
             } else if viewer.is_none() {
-                let ime = worker.browser().state().ime_request();
+                let ime = worker.browser().state_mut().take_ime_request();
+                if ime.restart {
+                    frame.restart_ime();
+                }
                 frame.set_ime(
                     ime.allowed,
                     ime.cursor.map(|r| (r.x, r.y, r.width, r.height)),
