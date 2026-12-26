@@ -2944,10 +2944,15 @@ fn a_box_that_lost_a_child_is_not_taken() {
     assert_eq!(got, fresh);
 }
 
+/// `body` laid out by the layout of ours.
+fn legacy(body: &str, css: &str) -> LayoutBox {
+    let html = format!("{body}<i style=\"position: absolute; top: 900px\">z</i>");
+    lay_out(&html, css)
+}
+
 /// `body` laid out by taffy and by the layout of ours.
 fn both_ways(body: &str, css: &str) -> [LayoutBox; 2] {
-    let ours = format!("{body}<i style=\"position: absolute; top: 900px\">z</i>");
-    [lay_out(body, css), lay_out(&ours, css)]
+    [lay_out(body, css), legacy(body, css)]
 }
 
 #[test]
@@ -5192,6 +5197,68 @@ fn a_centred_item_that_is_too_wide_sticks_out_on_both_sides() {
             assert!((b.x - expected).abs() < 0.5, "{html}: {b:?}");
         }
     }
+}
+
+/// One with an `auto` margin across sticks out at the end only (css-flexbox
+/// §8.1), so that the start of a tall dialog can be scrolled to. So does one in
+/// a line of its own that could wrap, and those of a reversed row.
+#[test]
+fn an_item_with_an_auto_margin_that_is_too_big_keeps_its_start() {
+    let item = "width: 400px; height: 400px; flex-shrink: 0";
+    for (style, margin) in [
+        ("align-items: center", "auto"),
+        ("align-items: flex-end", "auto 0"),
+        ("flex-direction: column; align-items: center", "0 auto"),
+        ("flex-direction: column; align-items: flex-end", "0 auto"),
+        (
+            "flex-flow: column wrap; height: auto; align-items: center",
+            "0",
+        ),
+        (
+            "flex-direction: row-reverse; justify-content: flex-end",
+            "0",
+        ),
+    ] {
+        let html = format!(
+            "<div style=\"display: flex; width: 300px; height: 300px; {style}\"><div id=b style=\"{item}; margin: {margin}\">x</div></div>"
+        );
+        let b = rects(&legacy(&html, ""), "b")[0];
+        assert!(b.x.abs() < 0.5 && b.y.abs() < 0.5, "{html}: {b:?}");
+    }
+}
+
+/// A column that got as narrow as its longest word has its item in the middle
+/// of that, not of the nothing it was measured in.
+#[test]
+fn a_centred_item_of_a_squeezed_column_stays_in_it() {
+    let html = "<div style=\"display: flex; flex-direction: column; margin: 0 auto\"><div style=\"display: flex; width: 90%\"><p>Your order is in. We tell you when it is on its way.</p><div id=c style=\"display: flex; flex-direction: column; align-items: center; flex: 1\"><button id=b>Continue</button></div></div></div>";
+    let html = format!(
+        "<div style=\"width: 320px; display: flex; flex-direction: column; align-items: center\">{html}</div>"
+    );
+    let layout = lay_out(&html, "* { box-sizing: border-box; }");
+    let [b, c] = ["b", "c"].map(|id| rects(&layout, id)[0]);
+    assert!(b.x >= c.x && right(b) <= right(c), "{b:?} {c:?}");
+}
+
+/// The padding, border and margin of a column's item that is as wide as its
+/// text come off the room for that text.
+#[test]
+fn a_padded_item_of_a_column_stays_in_it() {
+    let text = "Your card was declined. Please check the number and try again.";
+    for align in ["flex-start", "center", "flex-end"] {
+        let html = format!(
+            "<div style=\"display: flex; flex-direction: column; width: 320px; align-items: {align}\"><p id=b style=\"margin: 0 4px; padding: 12px 20px; border: 1px solid\">{text}</p></div>"
+        );
+        let b = rects(&legacy(&html, ""), "b")[0];
+        assert!(
+            (b.x - 25.0).abs() < 0.5 && (b.width - 270.0).abs() < 0.5,
+            "{html}: {b:?}"
+        );
+    }
+    // Not a percentage of a column that is as wide as the text without it.
+    let html = "<div style=\"display: grid; width: 320px\"><div style=\"display: flex; flex-direction: column; align-items: center\"><p id=b style=\"margin: 0 5% 0 0\">Free shipping on all orders</p></div></div>";
+    let b = rects(&legacy(html, ""), "b")[0];
+    assert!(b.height < 30.0, "{b:?}");
 }
 
 /// A percentage counts once in a fitted column too, and in a fitted box whose

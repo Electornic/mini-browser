@@ -961,6 +961,41 @@ fn inline_block_resolved_width(node: &StyledNode, available_width: f32) -> f32 {
     }
 }
 
+/// The content width of an item with no width of its own that doesn't fit in
+/// `available_width` with its margins, borders and padding: what they leave of
+/// it (css-sizing-3 §5.1, fit-content), or its longest word. `None` for others.
+pub(super) fn width_beside_its_edges(node: &StyledNode, available_width: f32) -> Option<f32> {
+    let edges_of = |available_width| -> f32 {
+        ["margin", "border", "padding"]
+            .iter()
+            .map(|name| edge_sizes(node, name, available_width))
+            .map(|edge| edge.left + edge.right)
+            .sum()
+    };
+    let edges = edges_of(available_width);
+    let has_width = !matches!(node.value("width"), None | Some(Value::Keyword(_)))
+        || matches!(node.value("width"), Some(Value::Keyword(k)) if k.ends_with("-content") && k != "fit-content");
+    if edges <= 0.0 || has_width || in_intrinsic_probe() || is_replaced(node) {
+        return None;
+    }
+    let width = inline_block_resolved_width(node, available_width);
+    if width + edges <= available_width + 0.01
+        || ratio_content_width(node, available_width).is_some()
+    {
+        return None;
+    }
+    // Where only percentages are too much, the container may be as wide as
+    // this is without them (§5.2.1), before it gets the width it has.
+    if with_intrinsic_probe(true, || {
+        natural_width_of_children(node) + edges_of(available_width)
+    }) <= available_width + 0.01
+    {
+        return None;
+    }
+    let room = (available_width - edges).max(super::min_content::content_min(node));
+    Some(clamp_width(node, width.min(room), available_width))
+}
+
 /// [`inline_block_shrink_to_fit_width`], but no narrower than the longest word
 /// in it (CSS 2.1 §10.3.5): what is left for it is often next to nothing.
 pub(super) fn shrink_to_fit_width(node: &StyledNode, available_width: f32) -> f32 {

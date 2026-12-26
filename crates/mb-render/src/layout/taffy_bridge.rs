@@ -1351,7 +1351,9 @@ fn measure_boundary(
     // probe's 1e6, and that much rounds the width off.
     let border_box = border_box_width(&lb).max(0.0);
     let margin_h = lb.dimensions.margin.top + lb.dimensions.margin.bottom;
-    *boundary.cached.borrow_mut() = Some(lb);
+    // (Not one of a probe, though it may be as wide as the leaf gets: what is
+    // in it stands where 0 or 1e6 px put it.)
+    *boundary.cached.borrow_mut() = (!probe).then_some(lb);
     let spent = _measure_start.elapsed().as_nanos() as u64;
     MEASURE_CALLS.with(|c| c.set(c.get() + 1));
     MEASURE_NANOS.with(|n| n.set(n.get() + spent));

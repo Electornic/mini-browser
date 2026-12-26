@@ -353,10 +353,16 @@ pub(super) fn layout_flex_children(
             cross_gap,
             container_cross_size,
         )
+    } else if flex_wrap(container) != FlexWrap::NoWrap {
+        // A column that could wrap is one line, as wide as its widest item.
+        let widest = line_natural.first().copied().unwrap_or(0.0);
+        (vec![0.0], vec![container_cross_size.max(widest)])
     } else {
         (vec![0.0], vec![container_cross_size])
     };
     let reverse = wrap == FlexWrap::WrapReverse;
+    let reversed = matches!(container.value("flex-direction"),
+        Some(Value::Keyword(keyword)) if keyword.ends_with("-reverse"));
 
     let mut main_end = 0.0_f32;
     for (k, line) in lines.iter().enumerate() {
@@ -373,6 +379,9 @@ pub(super) fn layout_flex_children(
         let (start_offset, between) = match justify {
             JustifyContent::FlexStart => (0.0, 0.0),
             JustifyContent::Center => (leftover_main / 2.0, 0.0),
+            // (Those of a reversed one, laid out forwards here, end at the
+            // start: what sticks out does so past the end.)
+            JustifyContent::FlexEnd if reversed => (leftover_main.max(0.0), 0.0),
             JustifyContent::FlexEnd => (leftover_main, 0.0),
             JustifyContent::SpaceBetween if item_count > 1 => {
                 (0.0, leftover_main.max(0.0) / (item_count - 1) as f32)
@@ -396,14 +405,20 @@ pub(super) fn layout_flex_children(
             }
             let main_size = main_axis_outer(&boxes[i], direction);
             let cross_size = cross_axis_outer(&boxes[i], direction);
+            // One that has an `auto` margin there isn't aligned: it sticks out
+            // at the end only (css-flexbox §8.1).
+            let room = match has_auto_cross_margin(child, direction) {
+                true => (line_size - cross_size).max(0.0),
+                false => line_size - cross_size,
+            };
             let from_start = match align {
                 AlignItems::FlexStart | AlignItems::Stretch => 0.0,
-                AlignItems::Center => (line_size - cross_size) / 2.0,
-                AlignItems::FlexEnd => line_size - cross_size,
+                AlignItems::Center => room / 2.0,
+                AlignItems::FlexEnd => room,
             };
             // `wrap-reverse` also swaps cross-start and cross-end in a line.
             let cross_offset = if reverse {
-                line_size - cross_size - from_start
+                room - from_start
             } else {
                 from_start
             };
@@ -1090,6 +1105,17 @@ fn has_explicit_cross_size(node: &StyledNode, direction: FlexDirection) -> bool 
     length_like(node, prop).is_some()
 }
 
+fn has_auto_cross_margin(node: &StyledNode, direction: FlexDirection) -> bool {
+    let sides = match direction {
+        FlexDirection::Row => ["margin-top", "margin-bottom"],
+        FlexDirection::Column => ["margin-left", "margin-right"],
+    };
+    sides.iter().any(|side| {
+        let value = node.value(side).or_else(|| node.value("margin"));
+        matches!(value, Some(Value::Keyword(keyword)) if keyword == "auto")
+    })
+}
+
 pub(super) fn flex_grow(node: &StyledNode) -> f32 {
     // CSS default is 0 — items don't grow unless the author opts in.
     match node.value("flex-grow") {
@@ -1176,7 +1202,10 @@ pub(super) fn layout_flex_item(
     // shrink-to-fit sizing rather than stretching to fill the parent. The
     // inline-block path already implements exactly that sizing rule, so we
     // reuse it directly.
-    layout_inline_block_node(node, x, y, available_width)
+    match super::inline::width_beside_its_edges(node, available_width) {
+        Some(width) => layout_flex_item_at_width(node, x, y, available_width, width),
+        None => layout_inline_block_node(node, x, y, available_width),
+    }
 }
 
 /// `flex` or `inline-flex` — the legacy path read only `flex`, so an

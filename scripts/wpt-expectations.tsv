@@ -378,7 +378,7 @@ css/css-flexbox/flex-svg-no-intrinsic-column-001.html	FAIL
 css/css-flexbox/flex-vertical-align-effect.html	PASS
 css/css-flexbox/flex-wrap-002.html	PASS
 css/css-flexbox/flex-wrap-003.html	PASS
-css/css-flexbox/flex-wrap-004.html	FAIL
+css/css-flexbox/flex-wrap-004.html	PASS
 css/css-flexbox/flex-wrap-005.html	PASS
 css/css-flexbox/flex-wrap-006.html	PASS
 css/css-flexbox/flexbox-align-items-center-nested-001.html	FAIL
