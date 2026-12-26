@@ -366,14 +366,16 @@ pub(super) fn layout_flex_children(
             .iter()
             .map(|&(i, _)| main_axis_outer(&boxes[i], direction))
             .sum();
-        let leftover_main = (container_main_size - used - gaps(line.len())).max(0.0);
+        // (Items that need more than there is stick out where they are
+        // aligned to: both sides of the middle, css-align §4.4.)
+        let leftover_main = container_main_size - used - gaps(line.len());
         let item_count = line.len();
         let (start_offset, between) = match justify {
             JustifyContent::FlexStart => (0.0, 0.0),
             JustifyContent::Center => (leftover_main / 2.0, 0.0),
             JustifyContent::FlexEnd => (leftover_main, 0.0),
             JustifyContent::SpaceBetween if item_count > 1 => {
-                (0.0, leftover_main / (item_count - 1) as f32)
+                (0.0, leftover_main.max(0.0) / (item_count - 1) as f32)
             }
             // Single-item space-between collapses to flex-start (no gap to distribute).
             JustifyContent::SpaceBetween => (0.0, 0.0),
@@ -396,12 +398,12 @@ pub(super) fn layout_flex_children(
             let cross_size = cross_axis_outer(&boxes[i], direction);
             let from_start = match align {
                 AlignItems::FlexStart | AlignItems::Stretch => 0.0,
-                AlignItems::Center => ((line_size - cross_size) / 2.0).max(0.0),
-                AlignItems::FlexEnd => (line_size - cross_size).max(0.0),
+                AlignItems::Center => (line_size - cross_size) / 2.0,
+                AlignItems::FlexEnd => line_size - cross_size,
             };
             // `wrap-reverse` also swaps cross-start and cross-end in a line.
             let cross_offset = if reverse {
-                (line_size - cross_size - from_start).max(0.0)
+                line_size - cross_size - from_start
             } else {
                 from_start
             };

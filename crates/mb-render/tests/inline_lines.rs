@@ -5141,6 +5141,59 @@ fn a_held_box_keeps_its_own_limit() {
     );
 }
 
+/// What is in a grid or a row that has to get narrower gets as wide as that
+/// leaves it, not as it was first.
+#[test]
+fn cards_in_a_grid_that_gets_narrower_stay_in_it() {
+    let css = "* { box-sizing: border-box; margin: 0; } img { display: block; } .c, .k { display: flex; flex-direction: column; } .c { align-items: center; } .g { display: grid; grid-template-columns: repeat(2, 1fr); }";
+    let card = |id: &str| {
+        format!(
+            "<div class=c><div class=k id={id}><img width=600 height=40 style=\"width: 80%\"></div></div>"
+        )
+    };
+    let cards = card("a") + &card("b");
+    for html in [
+        format!("<div class=g style=\"margin: 0 16px\">{cards}</div>"),
+        format!("<div class=g style=\"max-width: 1000px; margin: 0 16px\">{cards}</div>"),
+        format!("<div style=\"padding: 0 16px\"><div class=g>{cards}</div></div>"),
+        format!("<div style=\"display: flex; max-width: 1000px; margin: 0 16px\">{cards}</div>"),
+    ] {
+        let layout = lay_out(
+            &format!("<div class=c style=\"width: 375px\">{html}</div>"),
+            css,
+        );
+        let [a, b] = ["a", "b"].map(|id| rects(&layout, id)[0]);
+        assert!(
+            (a.x - 16.0).abs() < 0.5 && (a.width - 171.5).abs() < 0.5,
+            "{html}: {a:?}"
+        );
+        assert!(
+            (b.x - 187.5).abs() < 0.5 && (b.width - 171.5).abs() < 0.5,
+            "{html}: {b:?}"
+        );
+    }
+}
+
+/// An item in the middle that is wider than its container sticks out of it on
+/// both sides (css-align §4.4), one at the end at the start.
+#[test]
+fn a_centred_item_that_is_too_wide_sticks_out_on_both_sides() {
+    let item = "<div style=\"width: 360px; flex-shrink: 0\" id=b>x</div>";
+    for (style, expected) in [
+        ("flex-direction: column; align-items: center", -30.0),
+        ("justify-content: center", -30.0),
+        ("flex-direction: column; align-items: flex-end", -60.0),
+        ("justify-content: flex-end", -60.0),
+        ("justify-content: space-between", 0.0),
+    ] {
+        let html = format!("<div style=\"display: flex; width: 300px; {style}\">{item}</div>");
+        for layout in both_ways(&html, "") {
+            let b = rects(&layout, "b")[0];
+            assert!((b.x - expected).abs() < 0.5, "{html}: {b:?}");
+        }
+    }
+}
+
 /// A percentage counts once in a fitted column too, and in a fitted box whose
 /// other parts get narrower.
 #[test]

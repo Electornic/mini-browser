@@ -1145,7 +1145,7 @@ pub(super) fn layout_via_taffy(
         // (How wide a box is up to its room in px is known last.)
         loop {
             let changed = hold_by_container(&mut tree, &mut held, &mut fitted, false)
-                || widen_to_content(&mut tree, &mut wanted, &fitted, (root_id, node))
+                || widen_to_content(&mut tree, &mut wanted, &held, &fitted, (root_id, node))
                 || hold_by_container(&mut tree, &mut held, &mut fitted, true);
             if !changed {
                 break;
@@ -1677,6 +1677,7 @@ fn widest_content(tree: &TaffyTree<NodeBoundary>, id: NodeId, fitted: &Fitted) -
 fn widen_to_content(
     tree: &mut TaffyTree<NodeBoundary>,
     wanted: &mut Vec<(NodeId, Wants)>,
+    held: &[Held],
     fitted: &Fitted,
     root: (NodeId, &StyledNode),
 ) -> bool {
@@ -1684,8 +1685,16 @@ fn widen_to_content(
     // Those that are up to a share of their container, and how wide that is:
     // once the others are.
     let mut by_container = Vec::new();
+    // (One in a box that gets narrower yet has less room than it seems.)
+    let too_wide: std::collections::HashSet<_> = match wanted.is_empty() {
+        true => return false,
+        false => too_wide(tree, held).into_iter().collect(),
+    };
     for (id, wants) in wanted.iter_mut() {
         let id = *id;
+        if !too_wide.is_empty() && is_inside(tree, id, &too_wide) {
+            continue;
+        }
         let (Ok(own), Ok(mut style)) = (tree.layout(id), tree.style(id).cloned()) else {
             continue;
         };
@@ -1913,17 +1922,9 @@ fn fix_fitted_widths(tree: &mut TaffyTree<NodeBoundary>, fitted: &Fitted) -> boo
     changed
 }
 
-/// Gives the outermost of `held` that need more than their container is wide
-/// just that. `false` where none does.
-/// Those that say a percentage for that are added to those of `fitted`.
-fn hold_by_container(
-    tree: &mut TaffyTree<NodeBoundary>,
-    held: &mut Vec<Held>,
-    fitted: &mut Fitted,
-    in_px_too: bool,
-) -> bool {
-    let too_wide: Vec<NodeId> = held
-        .iter()
+/// Those of `held` that came out wider than their room.
+fn too_wide(tree: &TaffyTree<NodeBoundary>, held: &[Held]) -> Vec<NodeId> {
+    held.iter()
         .filter(|item| {
             item.room(tree).is_some_and(|room| {
                 let room = room + 0.01;
@@ -1936,7 +1937,19 @@ fn hold_by_container(
             })
         })
         .map(|item| item.id)
-        .collect();
+        .collect()
+}
+
+/// Gives the outermost of `held` that need more than their container is wide
+/// just that. `false` where none does.
+/// Those that say a percentage for that are added to those of `fitted`.
+fn hold_by_container(
+    tree: &mut TaffyTree<NodeBoundary>,
+    held: &mut Vec<Held>,
+    fitted: &mut Fitted,
+    in_px_too: bool,
+) -> bool {
+    let too_wide = too_wide(tree, held);
     let mut changed = false;
     // Those that get so many px: what is around them would get narrower with
     // them, though they have all its room.
