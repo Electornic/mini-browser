@@ -162,7 +162,7 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 ### 코드 스타일
 - 작은 함수 + 좋은 이름 우선, 주석은 *왜* 만 (무엇은 코드가 말함).
 - 모든 변경은 cargo fmt 통과. clippy clean.
-- `unsafe` 는 두 곳: `mb-dom/src/resource.rs` `as_bytes_mut`(디코더가 `Vec<u32>` 에 바로 쓰게 하는 바이트 보기, 호환성 3차 R4)와 `mb-page/src/js/modules.rs` `compile`/`compile_pending`(QuickJS FFI 로 모듈을 컴파일하며 `import.meta.url` 을 세움 — 5차 3d, rquickjs 가 평가 전 `import.meta` 를 안 내줌; 리뷰 완료 2026-12-05 — rquickjs 0.14 `Module::declare` 와 같은 컴파일·소유 처리에 `import.meta.url` 만 더함). 새로 쓰려면 같은 수준의 안전 근거 주석과 리뷰.
+- 제품 코드의 `unsafe` 는 파일 다섯: `mb-dom/src/resource.rs` `as_bytes_mut`(디코더가 `Vec<u32>` 에 바로 쓰게 하는 바이트 보기, 호환성 3차 R4)와 `mb-page/src/js/modules.rs` `compile`/`compile_pending`(QuickJS FFI 로 모듈을 컴파일하며 `import.meta.url` 을 세움 — 5차 3d, rquickjs 가 평가 전 `import.meta` 를 안 내줌; 리뷰 완료 2026-12-05 — rquickjs 0.14 `Module::declare` 와 같은 컴파일·소유 처리에 `import.meta.url` 만 더함), `mb-page/src/js/canvas.rs`(`putImageData` 가 받은 `ArrayBuffer` 를 읽는 동안만 빌림), `mb-page/src/js/survey_hooks.rs` `keep_stop`(멈춤 오류인지 묻기만 함), `mb-render/src/font_system.rs` `share_system_font_files`(`/System/` 글꼴 파일을 메모리에 매핑). 새로 쓰려면 같은 수준의 안전 근거 주석과 리뷰.
 - 새 dep 추가는 의식적으로 — crate 분할의 dep 그래프를 깨지 말 것 (mb-dom·mb-style 에 IO 금지, mb-render 에 네트워크 금지, mb-agent 는 mb-page 만 등).
 - 한 crate 안에서 다른 crate 의 데이터 타입을 참조할 때:
   - mb-render 내부에서는 `crate::css::Color` 처럼 짧게 (`pub(crate) use mb_dom::*` 덕분).
@@ -180,6 +180,7 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 - 본문은 *왜* 위주 — 변경의 의도, 트레이드오프, 잔존 이슈.
 - Co-Authored-By 트레일러는 자동.
 - 파일을 **하나씩** `git add` 한다(`git add -A`·`git add .` 금지 — 사용자의 추적 안 된 파일이 섞이지 않게, [5.5차 검증 프로토콜](docs/compat-round5.5.md)).
+- 동영상처럼 큰 작업은 설계 문서를 먼저 써서 사용자에게 보이고, 그다음 코드를 쓴다 — 결정(2026-12-26, 사용자).
 
 ### 지킬 것 (사용자 규칙 — [compat-round7.md "지킬 것"](docs/compat-round7.md#지킬-것-6차와-같음) 원문)
 
@@ -321,6 +322,8 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 - WPT 캔버스 러너: `scripts/wpt-canvas.sh fetch`·`run <라벨>`·`update <라벨>` — testharness 테스트(`html/canvas/element` 1,142개)를 `crates/mb-agent/examples/wpt_testharness.rs` 로 돌려 `scripts/wpt-canvas-expectations.tsv` 와 견준다([docs/wpt-reftest.md](docs/wpt-reftest.md) "testharness 테스트").
 - `crates/mb-style/examples/css_diag.rs` — CSS 파서 진단 (`cargo run -p mb-style --example css_diag -- <file.css>`).
 - 10차 진단 도구(조사 때만, `MB_NET_CACHE` 가 있을 때): `MB_JS_PRELUDE=scripts/survey-missing-names.js` 는 `document`·`navigator` 등에서 엔진에 없는 이름을 stderr `[mb-missing]` 로, `MB_JS_WATCHDOG_MS=N` 은 N ms 넘게 쉬지 않는 JS 를 끊지 않고 stderr `[mb-watchdog]` 한 줄로 알린다(쿼리 뺀 스크립트 URL, `js/survey_hooks.rs` — 결정성 규칙의 `[mb-budget]` 과 같은 stderr 전용 예외).
+- PR 리뷰 지침 ([docs/pr-review.md](docs/pr-review.md)): 관점 목록, P1/P2, 새 리뷰어로 지적 0개까지.
+- 코드 전수 점검 기준 ([docs/code-audit.md](docs/code-audit.md)): 언제, 무엇을 보나, 지난번과 견줄 값과 세는 명령.
 - 글꼴 이름 진단 ([docs/font-family.md](docs/font-family.md)): `font-family` 이름이 왜 안 쓰였는지, 켜면 줄이 어긋나던 원인 둘, 고치는 순서(1–5 됨)와 남은 것. `compat_probe` 의 `fonts.txt` = 사이트 글자가 어떤 이름을 부르는지.
 - iframe 문서 ([docs/iframe.md](docs/iframe.md)): 단계·불러오는 규칙(같은 출처만, `X-Frame-Options`·`frame-ancestors`)·관찰 형식. `crates/mb-page/src/state/frames.rs`, `crates/mb-agent/src/frames.rs`.
 - 10차 조사 ([docs/compat-survey10.md](docs/compat-survey10.md)): 커뮤니티·동영상·지도 19곳 `scripts/compat-sites-survey10.tsv`. `COMPAT_SITES`·`COMPAT_CORPUS_DIR`·`MB_NET_CACHE` 를 `compat-cache/survey10/…` 로 따로 줘서 3차 코퍼스를 건드리지 않는다. `compat_probe` 가 `apis10.txt`(캐시가 내준 스크립트에서 API 이름 세기 — `net::survey_stats().served`)·`tags10.txt`(미디어·프레임 요소)와 열 `api_refs10`…`shadow_hosts10` 을 쓴다.
