@@ -251,6 +251,28 @@ fn dimension(value: Option<&Value>) -> Dimension {
     }
 }
 
+/// Room in `node`, as wide as what is in it, for what its items' own answers
+/// are rounded up by, each to a 64th of a pixel (`measure_boundary`).
+fn room_for_rounding(node: &StyledNode) -> f32 {
+    match IN_GRID.get() || holds_a_grid(node) {
+        true => 0.25,
+        false => 0.0,
+    }
+}
+
+/// [`room_for_rounding`] where a line in `node` would break for want of it. (A
+/// picture is as wide as it is.)
+fn room_for_lines(node: &StyledNode) -> f32 {
+    fn wraps(node: &StyledNode) -> bool {
+        super::flex::is_flex_container(node) && super::flex::wraps(node)
+            || node.children.iter().any(wraps)
+    }
+    match room_for_rounding(node) {
+        room if room > 0.0 && wraps(node) => room,
+        _ => 0.0,
+    }
+}
+
 /// `width: max-content` / `fit-content`, which taffy reads as `auto`: the
 /// box stays native (its subtree keeps everything taffy lays out — reverse
 /// directions, `space-around`… — Codex review on PR #7) with the width the
@@ -270,11 +292,7 @@ fn apply_content_keyword_width(node: &StyledNode, style: &mut Style) {
         let _restore = RestoreForTaffy(FOR_TAFFY.replace(true));
         super::inline::inline_block_shrink_to_fit_width(node, super::MAX_CONTENT_WIDTH)
     };
-    if IN_GRID.get() || holds_a_grid(node) {
-        // Room for what its items' own answers are rounded up by, each to a
-        // 64th of a pixel (`measure_boundary`).
-        width += 0.25;
-    }
+    width += room_for_rounding(node);
     if matches!(style.box_sizing, taffy::BoxSizing::BorderBox) {
         let padding = super::edge_sizes(node, "padding", 0.0);
         let border = super::edge_sizes(node, "border", 0.0);
@@ -660,6 +678,8 @@ struct NodeBoundary {
     /// The containing block width of the last definite measure — the
     /// basis of the leaf's own `%` width (step 5f).
     containing_width: std::cell::Cell<Option<f32>>,
+    /// The height that a percentage height in it is of, where that is known.
+    containing_height: std::cell::Cell<Option<f32>>,
     /// The leaf sits in a native block container's flow (not a flex or
     /// grid item, not the root): its top margin may collapse with its first
     /// in-flow child's, as the legacy layout does it (`layout_block_box`).
@@ -720,6 +740,7 @@ impl NodeBoundary {
             content,
             cached: RefCell::new(None),
             containing_width: std::cell::Cell::new(None),
+            containing_height: std::cell::Cell::new(super::containing_block_height()),
             in_flow,
             flex_item: std::cell::Cell::new(false),
             row_item: std::cell::Cell::new(false),
@@ -850,7 +871,8 @@ impl NodeBoundary {
         matches!(&self.content, BoundaryContent::Node(node)
             if (node.value("width").is_none() || super::is_auto(node, "width"))
                 && intrinsic_width(node).is_none()
-                && such(node))
+                && such(node)
+                && super::ratio_content_width(node, 0.0).is_none())
     }
 
     /// The leaf's max-content `width`, measured with its percentage margins
@@ -1230,6 +1252,7 @@ fn measure_boundary(
             if fits {
                 boundary.containing_width.set(None);
             }
+            boundary.containing_height.set(containing.height);
             boundary.legacy_width(w, containing_width)
         }
         // Boundary leaves only see MaxContent / MinContent inside flex / grid
@@ -1541,8 +1564,8 @@ struct Fitted {
 enum Wants {
     Px(f32),
     /// What a column in a container of this height needs, measured once it is
-    /// known to be narrower than its room.
-    Column(Option<f32>),
+    /// known to be narrower than its room; and [`room_for_lines`].
+    Column(Option<f32>, f32),
 }
 
 /// The styled node of `id` in the tree of `root`.
@@ -1719,7 +1742,7 @@ fn widen_to_content(
         let max = style.max_size.width.into_raw();
         let wants = match *wants {
             Wants::Px(wants) => wants,
-            Wants::Column(height) => {
+            Wants::Column(height, room) => {
                 let limit = match max.tag() {
                     taffy::CompactLength::LENGTH_TAG => max.value(),
                     taffy::CompactLength::PERCENT_TAG => max.value() * container,
@@ -1732,7 +1755,7 @@ fn widen_to_content(
                     continue;
                 };
                 let edges = side_edges(own) - edges;
-                let mut widest = shrink_to_fit_probe(node, height) + edges;
+                let mut widest = shrink_to_fit_probe(node, height) + edges + room;
                 if max.tag() == taffy::CompactLength::LENGTH_TAG {
                     widest = widest.min(max.value());
                 }
@@ -2148,14 +2171,14 @@ fn fit_item(
         style.max_size.width = LengthPercentageAuto::percent(1.0);
         tree.set_style(id, style).ok()?;
     } else if super::flex::is_column_flex(child) && says_a_percent_width_in(child) {
-        let wants = Wants::Column(children_height);
+        let wants = Wants::Column(children_height, room_for_lines(child));
         FITTED.with_borrow_mut(|fitted| fitted.wanted.push((id, wants)));
     } else if !matches!(display_value(child), Display::Flex | Display::Grid)
         && holds_a_percent_width(child)
     {
         // It asks what is in a block how wide it gets in that room, and a
         // percentage takes all of it.
-        let widest = shrink_to_fit_probe(child, children_height) + edges;
+        let widest = shrink_to_fit_probe(child, children_height) + edges + room_for_lines(child);
         let padding = |basis| edge_sizes(child, "padding", basis);
         let share = padding(100.0).left + padding(100.0).right;
         let share = (share - padding(0.0).left - padding(0.0).right) / 100.0;
@@ -2240,7 +2263,7 @@ fn size_grid_of_shares(
             BoxSizing::BorderBox => edges_size(child).width,
             BoxSizing::ContentBox => 0.0,
         };
-        let width = shrink_to_fit_probe(child, children_height) + edges;
+        let width = shrink_to_fit_probe(child, children_height) + edges + room_for_lines(child);
         // (Taffy adds it to the row's before it clamps it.)
         let max = style.max_size.width.into_raw();
         style.size.width = Dimension::length(match max.tag() {
@@ -2608,6 +2631,19 @@ fn add_edges_to_percent_width(tree: &mut TaffyTree<NodeBoundary>, item: &StyledN
     let _ = tree.set_style(id, style);
 }
 
+/// How wide a leaf that says no width is by itself, in the box a width is of.
+/// A picture is as wide as its height makes it, a percentage of a known one
+/// too (CSS 2.1 §10.3.2), and has its edges around that.
+fn own_leaf_width(node: &StyledNode) -> Option<f32> {
+    if !super::inline::is_replaced(node) {
+        return intrinsic_width(node);
+    }
+    length_like(node, "height")
+        .and_then(|_| super::ratio_content_width(node, 0.0))
+        .or_else(|| intrinsic_width(node))
+        .map(|width| width + edges_size(node).width - content_box_extra(node))
+}
+
 fn boundary_taffy_style(node: &StyledNode) -> Style {
     // Boundary leaves participate in the parent's block flow but expose no
     // internal structure to taffy — `size: auto` (the default) lets the
@@ -2626,7 +2662,7 @@ fn boundary_taffy_style(node: &StyledNode) -> Style {
     style.display = Display::Block;
     style.margin = edge_lpa(node, "margin");
     style.size = Size {
-        width: dimension_with_intrinsic(node.value("width"), intrinsic_width(node)),
+        width: dimension_with_intrinsic(node.value("width"), own_leaf_width(node)),
         height: Dimension::auto(),
     };
     style.min_size = Size {
@@ -2651,7 +2687,7 @@ fn boundary_taffy_style(node: &StyledNode) -> Style {
         let width = match node.value("width") {
             Some(Value::Length(_, Unit::Px)) => px("width"),
             Some(Value::Length(_, Unit::Percent)) => None,
-            _ => intrinsic_width(node).map(|width| width + extra),
+            _ => own_leaf_width(node).map(|width| width + extra),
         };
         if let Some(width) = width {
             style.size.width = Dimension::length(width);
@@ -2953,7 +2989,9 @@ fn boundary_box(
             {
                 ctx.containing_width.set(Some(parent.content_box_width()));
             }
-            ctx.layout_known(ctx.legacy_width(final_width, None), Some(final_width), None)
+            with_containing_block_height(ctx.containing_height.get(), || {
+                ctx.layout_known(ctx.legacy_width(final_width, None), Some(final_width), None)
+            })
         }),
     };
     // A box as wide as taffy has it goes where taffy put its border box: the
@@ -3023,7 +3061,7 @@ fn taffy_declared_width(node: &StyledNode, base: Option<f32>, beside: f32) -> Op
     // flex row that shrinks or grows it is reconciled the same way.
     let mut width = resolve("width").or_else(|| {
         super::inline::is_replaced(node)
-            .then(|| intrinsic_width(node).map(|width| width + extra))
+            .then(|| own_leaf_width(node).map(|width| width + extra))
             .flatten()
     })?;
     if let Some(max) = resolve("max-width") {

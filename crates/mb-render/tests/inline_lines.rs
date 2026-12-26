@@ -5310,6 +5310,80 @@ fn a_grid_with_percent_columns_is_as_wide_as_its_content() {
     }
 }
 
+/// A picture that says `width: auto` is as wide as its height makes it (CSS 2.1
+/// §10.3.2), a percentage of a known height too, with the rest beside it.
+#[test]
+fn a_picture_as_tall_as_its_row_is_as_wide_as_that_makes_it() {
+    let css = "* { box-sizing: border-box; } p { margin: 0; } img, canvas { max-width: 100%; }";
+    for (html, width, height) in [
+        (
+            "<div style=\"display: flex; height: 64px\"><img id=a width=60 height=20 style=\"height: 100%; width: auto\"><p id=t>Products</p></div>",
+            192.0,
+            64.0,
+        ),
+        (
+            "<div style=\"display: flex; height: 48px; align-items: center\"><img id=a width=32 height=32 style=\"height: 100%; width: auto\"><p id=t>Products</p></div>",
+            48.0,
+            48.0,
+        ),
+        (
+            "<div style=\"display: flex; align-items: center\"><img id=a width=120 height=80 style=\"height: 120px; width: auto\"><p id=t>Products</p></div>",
+            180.0,
+            120.0,
+        ),
+        (
+            "<div style=\"display: flex\"><canvas id=a width=60 height=20 style=\"padding: 4px\"></canvas><p id=t>Products</p></div>",
+            60.0,
+            20.0,
+        ),
+    ] {
+        for layout in both_ways(html, css) {
+            let [a, t] = ["a", "t"].map(|id| rects(&layout, id)[0]);
+            assert!(
+                (a.width - width).abs() < 0.5 && (a.height - height).abs() < 0.5,
+                "{html}: {a:?}"
+            );
+            assert!(
+                t.x + 0.5 >= right(a) && t.x < right(a) + 5.0,
+                "{html}: {t:?}"
+            );
+        }
+    }
+    // In a block too, and so is a box with a ratio.
+    for inner in [
+        "<img id=a width=60 height=20 style=\"display: block; height: 100%; width: auto\">",
+        "<div id=a style=\"aspect-ratio: 3; height: 100%; max-width: 80%\"></div>",
+    ] {
+        let html = format!("<div style=\"height: 64px\">{inner}</div>");
+        for layout in both_ways(&html, css) {
+            let a = rects(&layout, "a")[0];
+            assert!(
+                (a.width - 192.0).abs() < 0.5 && (a.height - 64.0).abs() < 0.5,
+                "{html}: {a:?}"
+            );
+        }
+    }
+}
+
+/// A row that says how wide a box is has room for all its items in it, in a
+/// grid or around one too: what they answer there is rounded up.
+#[test]
+fn the_last_item_of_a_fitted_row_stays_in_it() {
+    let css = "ul { display: flex; flex-wrap: wrap; gap: 16px; list-style: none; margin: 0; padding: 0; } img { max-width: 100%; }";
+    let row = "<ul id=u><li>Free shipping</li><li>30-day returns</li><li>24/7 customer support</li><li>Careers</li></ul>";
+    let picture = "<img width=300 height=100>";
+    for html in [
+        format!("<div style=\"display: grid\"><div style=\"margin: 0 auto\">{picture}{row}</div></div>"),
+        format!("<div style=\"display: flex; flex-direction: column; align-items: center\"><div><div style=\"display: grid; gap: 8px\">{picture}{row}</div></div></div>"),
+        "<div style=\"display: grid\"><div style=\"margin: 0 auto\"><ul id=u><img width=80 height=10><li>Careers</li><li>Contact us</li></ul></div></div>".to_string(),
+    ] {
+        for layout in both_ways(&html, css) {
+            let u = rects(&layout, "u")[0];
+            assert!(u.height < 30.0, "{html}: {u:?}");
+        }
+    }
+}
+
 /// A percentage counts once in a fitted column too, and in a fitted box whose
 /// other parts get narrower.
 #[test]
