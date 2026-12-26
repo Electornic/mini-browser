@@ -419,14 +419,18 @@ pub fn result_record(browser: &mut AgentBrowser, reply: &Reply) -> Value {
     record.insert("title".into(), json!(snapshot.title));
     if snapshot_tabs.len() > 1 {
         // (Not where a tab behind was, while another page is on its way there.)
-        let mut on_their_way = browser.pages();
-        on_their_way.retain(|tab| tab.document.is_none());
+        // (Whole addresses, as `url`: the agent is told less.)
+        let pages = browser.pages();
         let lines = snapshot_tabs.iter().map(|tab| {
-            let leaves = on_their_way.iter().any(|one| one.number == tab.number);
+            let page = pages.iter().find(|page| page.number == tab.number);
+            let there = page.filter(|page| page.document.is_some());
+            let place = match there {
+                Some(page) => page.address.as_deref().unwrap_or(tab.place()),
+                None => "(no page)",
+            };
             match tab.used {
                 true => format!("t{} (in use)", tab.number),
-                false if leaves => format!("t{} (no page)", tab.number),
-                false => format!("t{} {}", tab.number, tab.place()),
+                false => format!("t{} {place}", tab.number),
             }
         });
         record.insert("tabs".into(), json!(lines.collect::<Vec<_>>()));

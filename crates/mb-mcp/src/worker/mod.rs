@@ -738,6 +738,8 @@ impl Worker {
             let told = |note: &str| tells(&kept.reply, note);
             let refusals = self.browser.told_refusals(told);
             self.browser.tell_again(refusals);
+            // (Its tabs came of a call of the agent's: it hears if they go.)
+            self.known_tabs.extend(kept.tabs);
         }
         let job = match self.reattach(job) {
             Some(job) => job,
@@ -1432,7 +1434,7 @@ impl Worker {
             return;
         };
         // (Though no result has shown it, the agent is to hear of that one.)
-        let tab = self.browser.question_tab();
+        let tab = self.browser.question_was_in();
         let number = tab.and_then(|tab| self.browser.number(tab));
         self.known_tabs.extend(number);
         let result = self.execute_guarded(&parked.request, |browser| {

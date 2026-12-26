@@ -900,3 +900,37 @@ fn a_new_tab_closed_with_its_card_is_told_whatever_is_called_next() {
     let mut rx = window.call(observe());
     assert!(!window.reply(&mut rx).contains(closed));
 }
+
+#[test]
+fn a_new_tab_closed_after_they_answered_in_it_is_told_too() {
+    let pay = "<form id=f method=post action='/order'><button>Pay</button></form><script>
+        document.getElementById('f').submit()</script>";
+    let home = "<button onclick=\"window.open('/pay')\">Go</button>";
+    let pages = [("/", home), ("/pay", pay), ("/order", "<p>Ordered</p>")];
+    let (base, seen) = serve(Box::leak(Box::new(pages)));
+    for takes_over in [true, false] {
+        seen.lock().unwrap().clear();
+        let mut window = Window::on(&base);
+        window.worker.park_reply_after = Duration::ZERO;
+        let mut rx = window.click("Go");
+        assert!(window.reply(&mut rx).starts_with("still_waiting"));
+        window.frames(1_100);
+        if takes_over {
+            window.worker.answer(Answer::TakeOver);
+            window.frame();
+            window.press("Pay", false);
+        } else {
+            window.worker.answer(Answer::Approve);
+        }
+        window.frames(300);
+        assert!(seen.lock().unwrap().iter().any(|one| one == "/order"));
+        window.key(TabKey::Close);
+        window.frames(50);
+        let closed = "the person closed your tab t2";
+        let mut rx = window.call(observe());
+        let said = window.reply(&mut rx);
+        assert!(said.contains(closed), "{takes_over}: {said}");
+        let mut rx = window.call(observe());
+        assert!(!window.reply(&mut rx).contains(closed));
+    }
+}

@@ -190,6 +190,7 @@ impl BrowserState {
         self.moved_unseen = true;
         if self.pending_navigation.take().is_some() {
             self.set_status("", Tone::Muted);
+            self.windows().set_awaits(self.window, false);
         }
         if self.blank {
             // (Not where it was on its way to.)

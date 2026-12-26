@@ -612,3 +612,26 @@ fn a_password_for_another_page_is_not_in_the_log() {
         assert!(!log.contains("hunter2"), "{log}");
     }
 }
+
+#[test]
+fn the_log_has_the_whole_address_of_a_tab_behind() {
+    let home = "<button onclick=\"window.open('/two?del=1')\">Go</button>";
+    let two = "<p>Two</p>";
+    let (base, _) = serve(Box::leak(Box::new([("/", home), ("/two?del=1", two)])));
+    let mut window = Window::on(&base);
+    let dir = window.record("whole-address");
+    let mut rx = window.click("Go");
+    window.reply(&mut rx);
+    let said = window.run(Request::Tabs(TabsAction::Select { tab: 1 }));
+    // (The line the agent gets has less.)
+    let line = said
+        .lines()
+        .find(|line| line.starts_with("tabs: "))
+        .unwrap();
+    assert!(line.ends_with("/two"), "{line}");
+    assert_eq!(window.replayed(), Ok(3));
+    let log = window.recorded(&dir);
+    let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    let behind = last["result"]["tabs"][1].as_str().unwrap();
+    assert!(behind.ends_with("/two?del=1"), "{behind}");
+}

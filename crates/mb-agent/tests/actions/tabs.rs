@@ -1465,3 +1465,27 @@ fn a_replays_start_tabs_leave_no_refusal_behind() {
     let asked = b.click(find(&seen, Role::Link, "Go")).unwrap_err();
     assert_eq!(asked.code(), "approval_pending");
 }
+
+#[test]
+fn an_empty_tab_whose_page_was_stopped_closes_with_its_opener() {
+    let home = "<button onclick=\"window.w = window.open('', 'pop')\">Go</button>
+        <button onclick=\"w.location = 'about:blank'\">Empty</button><a href='/x'>Leave</a>";
+    let pages = serve(&[
+        ("/", home),
+        ("/slow|3000", "<p>Slow</p>"),
+        ("/x", "<p>X</p>"),
+    ]);
+    let mut b = AgentBrowser::new(AgentConfig {
+        settle_timeout: Duration::from_millis(400),
+        ..AgentConfig::default()
+    });
+    let seen = b.navigate(&format!("{}/", pages.base)).unwrap();
+    b.click(button(&seen)).unwrap();
+    b.select_tab(2).unwrap();
+    let _ = b.navigate(&format!("{}/slow", pages.base));
+    let seen = b.select_tab(1).unwrap();
+    let seen = b.click(find(&seen, Role::Button, "Empty")).unwrap();
+    assert_eq!(tabs(&seen), "tabs: t1 (this one) · t2 (empty)");
+    let left = b.click(find(&seen, Role::Link, "Leave")).unwrap();
+    assert_eq!(tabs(&left), "one tab");
+}

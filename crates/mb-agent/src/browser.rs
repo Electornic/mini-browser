@@ -1748,10 +1748,16 @@ impl AgentBrowser {
     /// The tab of the question, or of the step the person has, was closed.
     /// `Some(true)`: by them.
     pub fn question_closed(&self) -> Option<bool> {
+        let gone = self.state.0.gone_agent_tab(self.question_was_in()?)?;
+        Some(gone.by_person)
+    }
+
+    /// The tab the person's answer or step was for, though it is closed and
+    /// they are in another.
+    pub fn question_was_in(&self) -> Option<u32> {
         let turn = self.person_turn.as_ref().map(|turn| turn.tab);
         let tab = self.pending_approval.as_ref().map(|pending| pending.tab);
-        let gone = self.state.0.gone_agent_tab(tab.or(turn)?)?;
-        Some(gone.by_person)
+        tab.or(turn)
     }
 
     /// The call whose question that was is over: nothing was sent, and nothing
