@@ -181,7 +181,7 @@ pub struct InlineHandler {
 
 pub(crate) use activation::MAX_QUEUED;
 pub use activation::{ActivationAction, QueuedAction};
-pub use scroll::{KeptScroll, ScrollBoxModel, ScrollWrite};
+pub use scroll::{Due, ScrollBoxModel, ScrollWrite};
 
 /// A pointer / mouse event's fields (compat round 5 1b —
 /// [`JsRuntime::pointer_event`]).
@@ -1026,16 +1026,16 @@ impl JsRuntime {
 
     /// Same-document navigation to `href` (the current URL with a new
     /// fragment): a new history entry, then `popstate`. The host goes to
-    /// the place next, then [`Self::arrive_at_fragment`].
+    /// the place next, then [`Self::arrive_in_history`].
     pub fn navigate_to_fragment(&mut self, href: &str) {
         self.call_hook("__mb_fragment_navigate", (href,));
-        self.drain_pending_jobs();
+        self.drain_microtasks();
     }
 
-    /// `hashchange`, if the last [`Self::navigate_to_fragment`] changed the
-    /// fragment.
-    pub fn arrive_at_fragment(&mut self) {
-        self.call_hook("__mb_fragment_arrived", ());
+    /// What follows `popstate`: the scroll the entry had (a traversal), then
+    /// `hashchange` if the fragment changed.
+    pub fn arrive_in_history(&mut self) {
+        self.call_hook("__mb_history_arrive", ());
         self.drain_pending_jobs();
     }
 
@@ -1056,9 +1056,10 @@ impl JsRuntime {
         })
     }
 
-    /// Move `delta` steps through same-document history (`popstate`, plus
-    /// `hashchange` when only the fragment differs). False if there is no
-    /// such entry — the caller then leaves the document instead.
+    /// Move `delta` steps through same-document history: `popstate`, whose
+    /// promises run before the caller goes on to [`Self::arrive_in_history`]
+    /// (its timers after). False if there is no such entry — the caller
+    /// then leaves the document instead.
     pub fn traverse_history(&mut self, delta: i32) -> bool {
         let moved = self.context.with(|ctx| {
             ctx.globals()
@@ -1067,7 +1068,7 @@ impl JsRuntime {
                 .unwrap_or(false)
         });
         if moved {
-            self.drain_pending_jobs();
+            self.drain_microtasks();
         }
         moved
     }
@@ -1122,9 +1123,17 @@ impl JsRuntime {
         std::mem::take(&mut self.scroll.borrow_mut().writes)
     }
 
-    /// Where history went back to, if the last layout was too short for it.
-    pub fn take_kept_scroll(&self) -> Option<KeptScroll> {
-        self.scroll.borrow_mut().kept.take()
+    /// Whether the page is to go somewhere on the next layout.
+    pub fn scroll_is_due(&self) -> bool {
+        self.scroll.borrow().due.is_some()
+    }
+
+    pub fn take_due_scroll(&self) -> Option<Due> {
+        self.scroll.borrow_mut().due.take()
+    }
+
+    pub fn set_due_scroll(&self, due: Option<Due>) {
+        self.scroll.borrow_mut().due = due;
     }
 
     /// Returns a clone of the shared DOM handle. Mainly useful in tests

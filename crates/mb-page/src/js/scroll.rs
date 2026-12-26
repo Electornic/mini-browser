@@ -53,10 +53,19 @@ pub struct ScrollModel {
     pub link_shifts: HashMap<crate::layout::Link, (f32, f32)>,
     /// Writes since the host last took them.
     pub writes: Vec<ScrollWrite>,
-    /// Where history went back to, when the last layout is too short for
-    /// it: for the host to try on the next one. A later write to the same
-    /// box takes its place.
-    pub kept: Option<KeptScroll>,
+    /// Where the page is to go on the next layout. A script's later scroll
+    /// (also one to where the box is already) takes the place of what it
+    /// moves.
+    pub due: Option<Due>,
+}
+
+/// A place the last layout couldn't give.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Due {
+    /// The current URL's fragment.
+    Fragment,
+    /// Where history went back to: the last layout is too short for it.
+    Kept(KeptScroll),
 }
 
 /// Where the page (`None`: it has gone on since) and its scrolled
@@ -66,20 +75,6 @@ pub struct KeptScroll {
     pub page: Option<f32>,
     pub boxes: BTreeMap<NodeId, (f32, f32)>,
 }
-
-impl ScrollWrite {
-    /// Whether it says where the page is to be (`scrollIntoView` with
-    /// `nearest` only moves what doesn't show).
-    pub fn moves_page(&self) -> bool {
-        match self {
-            Self::Page(_) => true,
-            Self::Box(..) => false,
-            Self::IntoView(_, block) => *block != NEAREST,
-        }
-    }
-}
-
-const NEAREST: u8 = 3;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ScrollBoxModel {
@@ -127,7 +122,7 @@ impl ScrollModel {
 
     /// Back to `kept`, as far as the last layout goes.
     fn go_back_to(&mut self, kept: KeptScroll) {
-        self.kept = None;
+        self.due = None;
         let page = kept.page.unwrap_or(self.page.1);
         self.scroll_page(page.into());
         let unscrolled = self.offsets.keys().map(|&id| (id, (0.0, 0.0)));
@@ -138,15 +133,32 @@ impl ScrollModel {
         }
         let there = |(id, at)| self.offsets.get(id) == Some(at);
         if self.page.1 != page || !kept.boxes.iter().all(there) {
-            self.kept = Some(kept);
+            self.due = Some(Due::Kept(kept));
+        }
+    }
+
+    /// The page stays where a script puts it now.
+    fn page_is_put(&mut self) {
+        match &mut self.due {
+            Some(Due::Fragment) => self.due = None,
+            Some(Due::Kept(kept)) => kept.page = None,
+            None => {}
+        }
+    }
+
+    /// So does the container `node`.
+    fn box_is_put(&mut self, node: NodeId) {
+        if let Some(Due::Kept(kept)) = &mut self.due {
+            kept.boxes.remove(&node);
         }
     }
 
     /// Scroll the page to `y`: seen at once, queued for the host.
     fn scroll_page(&mut self, y: f64) {
-        if let Some(kept) = &mut self.kept {
-            kept.page = None;
+        if !y.is_finite() {
+            return; // (only the other axis was named)
         }
+        self.page_is_put();
         let new_y = axis(y, self.page.1, self.page_max.1);
         if new_y != self.page.1 {
             self.page.1 = new_y;
@@ -159,9 +171,7 @@ impl ScrollModel {
         let Some(info) = self.boxes.get(&node).copied() else {
             return; // not a scroll container: stays at 0
         };
-        if let Some(kept) = &mut self.kept {
-            kept.boxes.remove(&node);
-        }
+        self.box_is_put(node);
         let old = self.offsets.get(&node).copied().unwrap_or((0.0, 0.0));
         let new = (axis(x, old.0, info.max.0), axis(y, old.1, info.max.1));
         if new != old {
@@ -299,18 +309,25 @@ pub(super) fn register_scroll(
         "__mb_scroll_into_view",
         Func::from(move |id: u32, block: u32| {
             let mut model = m.borrow_mut();
-            let write = ScrollWrite::IntoView(NodeId::from_raw(id), block.min(3) as u8);
-            if write.moves_page()
-                && let Some(kept) = &mut model.kept
-            {
-                kept.page = None;
+            let node = NodeId::from_raw(id);
+            // It says where all it scrolls in is to be. (`nearest` only
+            // moves what doesn't show.)
+            if block < 3 && model.due.is_some() {
+                model.page_is_put();
+                let dom = dom.borrow();
+                let mut next = dom.get(node).and_then(|n| n.parent);
+                while let Some(id) = next {
+                    model.box_is_put(id);
+                    next = dom.get(id).and_then(|n| n.parent);
+                }
             }
             if model.writes.len() < 1_000 {
-                model.writes.push(write);
+                model
+                    .writes
+                    .push(ScrollWrite::IntoView(node, block.min(3) as u8));
             }
         }),
     )?;
-    let _ = dom;
     ctx.eval::<(), _>(SCROLL_BOOT)
 }
 

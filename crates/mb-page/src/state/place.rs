@@ -12,7 +12,7 @@
 
 use crate::{
     chrome::CHROME_HEIGHT,
-    js::{KeptScroll, ScrollWrite},
+    js::Due,
     view::{self, DocumentView, ScrollAlign},
 };
 
@@ -24,35 +24,13 @@ const MAX_FRAMES_IN_A_ROW: u8 = 8;
 
 #[derive(Debug, Default)]
 pub(super) struct Place {
-    /// To go to on the next layout.
-    pub(super) due: Option<Due>,
-    /// The last layout was one: the page is yet to hear that it scrolled.
+    /// The last layout was one it had to wait for: the page is yet to hear
+    /// that it scrolled.
     arrived: bool,
     /// The last frame that went to a fragment.
     frame: Option<usize>,
     /// How many before it did, without one between that didn't.
     in_a_row: u8,
-}
-
-#[derive(Debug)]
-pub(super) enum Due {
-    /// The current URL's fragment.
-    Fragment,
-    Kept(KeptScroll),
-}
-
-impl Place {
-    /// A script scrolled since: what that moved stays where it put it.
-    pub(super) fn overtaken_by(&mut self, write: &ScrollWrite) {
-        match (&mut self.due, write) {
-            (Some(Due::Kept(kept)), ScrollWrite::Box(id, _)) => {
-                kept.boxes.remove(id);
-            }
-            (Some(Due::Kept(kept)), write) if write.moves_page() => kept.page = None,
-            (Some(Due::Fragment), write) if write.moves_page() => self.due = None,
-            _ => {}
-        }
-    }
 }
 
 impl BrowserState {
@@ -69,7 +47,7 @@ impl BrowserState {
         self.js.navigate_to_fragment(&href);
         self.indicate_fragment();
         self.scroll_to_fragment();
-        self.js.arrive_at_fragment();
+        self.js.arrive_in_history();
         // What a handler moved on to (a step back under a fixed header).
         self.sync_scroll_from_js();
         if let Some(cached) = &self.cached_view {
@@ -96,7 +74,7 @@ impl BrowserState {
         let (width, active) = (cached.viewport_width, cached.active);
         let last = self.place.frame.replace(self.frame_index);
         if last == Some(self.frame_index) {
-            self.place.due = Some(Due::Fragment);
+            self.js.set_due_scroll(Some(Due::Fragment));
             return;
         }
         self.place.in_a_row = match last {
@@ -105,7 +83,7 @@ impl BrowserState {
             }
             _ => 0,
         };
-        self.place.due = None;
+        self.js.set_due_scroll(None);
         let height = self.window_height();
         let view = self.build_or_reuse_view(width, height, active);
         self.go_to_fragment(&view);
@@ -118,7 +96,9 @@ impl BrowserState {
     /// Where the page was to go once it is laid out, on `view`
     /// (not clamped yet). Whether it was to.
     pub(super) fn go_to_due_place(&mut self, view: &DocumentView) -> bool {
-        let due = self.place.due.take();
+        // (What scripts scrolled before it, or since, comes first.)
+        self.sync_scroll_from_js();
+        let due = self.js.take_due_scroll();
         self.place.arrived = due.is_some();
         match due {
             Some(Due::Fragment) => self.go_to_fragment(view),
@@ -136,8 +116,7 @@ impl BrowserState {
     /// Whether the page waits for a frame to go to its place, or to hear
     /// that it did (`scroll`).
     pub(super) fn place_is_due(&self) -> bool {
-        (self.place.due.is_some() || self.place.arrived)
-            && self.place.in_a_row < MAX_FRAMES_IN_A_ROW
+        (self.js.scroll_is_due() || self.place.arrived) && self.place.in_a_row < MAX_FRAMES_IN_A_ROW
     }
 
     fn go_to_fragment(&mut self, view: &DocumentView) {

@@ -456,6 +456,11 @@ fn a_page_that_never_stops_going_places_gets_no_frames_of_its_own() {
 /// An app that draws the view of each address on `hashchange`, gone to a
 /// short one from 2900px down a long one, and back.
 fn drawn_page(on_hashchange: &str) -> BrowserState {
+    drawn_page_left_after("", on_hashchange)
+}
+
+/// The same, left after `first`.
+fn drawn_page_left_after(first: &str, on_hashchange: &str) -> BrowserState {
     let mut b = frag_page(&format!(
         concat!(
             r#"<div id="box"><p id="item">1</p><div style="height: 300px"></div></div>"#,
@@ -468,6 +473,7 @@ fn drawn_page(on_hashchange: &str) -> BrowserState {
         ),
         on_hashchange
     ));
+    act_js(&mut b, first);
     b.scroll_offset = 2900.0;
     frame(&mut b);
     press_link(&mut b, "go");
@@ -543,4 +549,106 @@ fn popstate_comes_before_the_scroll() {
         ));
         assert_eq!(b.scroll_offset, y, "{script}");
     }
+}
+
+/// Back to a list that `route` draws, 2900 down it, from a view so short
+/// that the place has to wait for the next layout, or a long one.
+fn back_to_the_list(short: bool, route: &str) -> BrowserState {
+    let mut b = frag_page(&format!(
+        concat!(
+            r#"<div id="app"></div><script>var app = document.getElementById('app');"#,
+            " function draw() {{ app.innerHTML = location.hash === '#x' ? '<div style=\"height: {}px\">detail</div>' :",
+            r##" '<div style="height: 3000px"></div><a id="go" href="#x">Go</a>' +"##,
+            r#" '<div style="height: 3000px"></div>'; }}"#,
+            " function up() {{ window.scrollTo(0, 0); }}",
+            " document.addEventListener('click', function (e) {{ if (e.target.id !== 'go') return;",
+            " e.preventDefault(); history.pushState(null, '', '#x'); draw(); up(); }});",
+            " window.addEventListener('popstate', function () {{ {} }}); draw();</script>"
+        ),
+        if short { 100 } else { 5000 },
+        route
+    ));
+    b.scroll_offset = 2900.0;
+    frame(&mut b);
+    press_link(&mut b, "go");
+    frame(&mut b);
+    frame(&mut b);
+    assert_eq!(b.scroll_offset, 0.0);
+    go_back(&mut b);
+    for _ in 0..4 {
+        frame(&mut b);
+    }
+    b
+}
+
+/// What a `popstate` handler's promises do is still before the scroll
+/// (React draws there); its timers and frames come after it.
+#[test]
+fn back_returns_after_the_promises_of_popstate() {
+    for short in [true, false] {
+        for (route, y) in [
+            ("draw(); up();", 2900.0),
+            ("Promise.resolve().then(draw);", 2900.0),
+            (
+                "Promise.resolve().then(function () {}).then(function () { draw(); up(); });",
+                2900.0,
+            ),
+            // (Also where the page is at the top already.)
+            ("draw(); requestAnimationFrame(up);", 0.0),
+            ("draw(); setTimeout(up, 0);", 0.0),
+        ] {
+            let b = back_to_the_list(short, route);
+            assert_eq!(b.scroll_offset, y, "{short} {route}");
+        }
+    }
+}
+
+/// A script's `history.back()` too, and `hashchange` still follows.
+#[test]
+fn a_scripts_back_returns_after_the_promises_of_popstate() {
+    let mut b = frag_page(concat!(
+        r##"<div class="far"></div><a id="go" href="#here">Go</a><div class="far"></div>"##,
+        r#"<p id="here">T</p><div class="far"></div><script>var log = [];"#,
+        " window.addEventListener('popstate', function () { log.push('pop');",
+        " Promise.resolve().then(function () { log.push('then'); window.scrollTo(0, 0); }); });",
+        " window.addEventListener('hashchange', function () { log.push('hash'); });</script>"
+    ));
+    b.scroll_offset = 900.0;
+    frame(&mut b);
+    press_link(&mut b, "go");
+    act_js(&mut b, "log = []; history.back();");
+    frame(&mut b);
+    assert_eq!(b.scroll_offset, 900.0);
+    assert_eq!(act_js(&mut b, "log.join()"), "\"pop,then,hash\"");
+}
+
+/// `:target` has moved when `hashchange` tells of it, also on the way back.
+#[test]
+fn back_moves_the_target_before_hashchange() {
+    let mut b = pressed_for(concat!(
+        r#"<p id="here">T</p><script>var was; window.addEventListener('hashchange', function () {"#,
+        " was = String(document.querySelector(':target')); });</script>"
+    ));
+    go_back(&mut b);
+    assert_eq!(act_js(&mut b, "was"), "\"null\"");
+}
+
+/// `scrollIntoView` puts the boxes it scrolls in too, not only the page.
+#[test]
+fn an_element_a_handler_scrolls_to_keeps_its_box() {
+    for (script, at) in [
+        ("", "150"),
+        ("document.getElementById('item').scrollIntoView();", "0"),
+    ] {
+        let mut b = drawn_page_left_after("box.scrollTop = 150;", script);
+        let boxed = act_js(&mut b, "box.scrollTop");
+        assert_eq!(boxed, at, "{script}");
+    }
+}
+
+/// Naming only the other axis leaves the page's place.
+#[test]
+fn a_script_that_scrolls_sideways_leaves_the_pages_place() {
+    let b = drawn_page("window.scrollTo({ left: 0 });");
+    assert_eq!(b.scroll_offset, 2900.0);
 }

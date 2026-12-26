@@ -417,7 +417,7 @@ impl JsRuntime {
     /// (D11), which leaves the rest for the next frame (one console line)
     /// and sets `microtasks_left`. The MutationObserver delivery count
     /// starts again here.
-    fn drain_microtasks(&mut self) -> bool {
+    pub(super) fn drain_microtasks(&mut self) -> bool {
         self.mutations.borrow_mut().begin_checkpoint();
         self.microtasks_left.set(false);
         let mut progress = false;

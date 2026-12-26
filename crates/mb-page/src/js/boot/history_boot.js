@@ -70,6 +70,18 @@
         entries[index] = { state: normState(state), url: resolved };
     };
 
+    // What is left of a navigation after popstate: the host (or a promise,
+    // when a script called) does it once the promises of the handlers have
+    // run, so that a view they draw is there.
+    var arrival = null;
+    function arrive() {
+        var run = arrival;
+        arrival = null;
+        if (run) run();
+    }
+    var then = Promise.prototype.then;
+    var done = Promise.resolve();
+
     // Returns whether it moved. Traversing between entries of one address
     // up to the fragment also returns to where the page was scrolled, and
     // fires hashchange when the fragment differs (after popstate, as
@@ -78,6 +90,7 @@
     function go(delta) {
         delta = delta | 0;
         if (delta === 0) return false;
+        arrive();
         var target = index + delta;
         if (target < 0 || target >= entries.length) return false;
         bindCurrentUrl();
@@ -89,19 +102,27 @@
         var scroll = entry.scroll;
         if (entry.url != null) globalThis.__mb_loc_set(entry.url);
         var to = globalThis.location.href;
+        if (withoutHash(from) === withoutHash(to)) {
+            arrival = function () {
+                if (scroll && index === target && history.scrollRestoration !== 'manual') {
+                    returnScroll(scroll);
+                }
+                if (hashOf(from) !== hashOf(to)) {
+                    globalThis.__mb_dispatch_global('window', 'hashchange', { oldURL: from, newURL: to });
+                }
+            };
+        }
         globalThis.__mb_dispatch_global('window', 'popstate', { state: entry.state });
-        if (withoutHash(from) !== withoutHash(to)) return true;
-        if (scroll && index === target && history.scrollRestoration !== 'manual') {
-            returnScroll(scroll);
-        }
-        if (hashOf(from) !== hashOf(to)) {
-            globalThis.__mb_dispatch_global('window', 'hashchange', { oldURL: from, newURL: to });
-        }
         return true;
     }
-    history.go = function (delta) { go(delta); };
-    history.back = function () { go(-1); };
-    history.forward = function () { go(1); };
+    function goAndArrive(delta) {
+        if (!go(delta)) return;
+        var mine = arrival;
+        then.call(done, function () { if (arrival === mine) arrive(); });
+    }
+    history.go = function (delta) { goAndArrive(delta); };
+    history.back = function () { goAndArrive(-1); };
+    history.forward = function () { goAndArrive(1); };
 
     globalThis.history = history;
 
@@ -118,11 +139,10 @@
         var target = index + (delta | 0);
         return delta !== 0 && target >= 0 && target < entries.length;
     });
-    // In two steps, as browsers do: the host scrolls to the place between
-    // them, on what a popstate handler drew.
-    var hashChange = null;
+    // The host scrolls to the place before the arrival, on what a popstate
+    // handler drew.
     hostHook('__mb_fragment_navigate', function (href) {
-        hashChange = null;
+        arrive();
         bindCurrentUrl();
         var from = globalThis.location.href;
         var to = globalThis.__mb_loc_set(String(href));
@@ -132,13 +152,11 @@
             entries[index] = { state: null, url: to };
         } else {
             push(null, to);
-            hashChange = { oldURL: from, newURL: to };
+            arrival = function () {
+                globalThis.__mb_dispatch_global('window', 'hashchange', { oldURL: from, newURL: to });
+            };
         }
         globalThis.__mb_dispatch_global('window', 'popstate', { state: null });
     });
-    hostHook('__mb_fragment_arrived', function () {
-        var change = hashChange;
-        hashChange = null;
-        if (change) globalThis.__mb_dispatch_global('window', 'hashchange', change);
-    });
+    hostHook('__mb_history_arrive', arrive);
 })();

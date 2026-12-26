@@ -35,7 +35,7 @@ use crate::{
     view::{self, DocumentView, ScrollAlign},
 };
 
-use super::{BrowserState, events::clamped_scroll, place::Due};
+use super::{BrowserState, events::clamped_scroll};
 
 /// Wheel ticks → CSS px (the page's own step).
 pub(super) const PX_PER_WHEEL_TICK: f32 = 24.0;
@@ -136,16 +136,8 @@ impl BrowserState {
     /// Apply what scripts scrolled since the last call (`js/scroll.rs`).
     pub(super) fn sync_scroll_from_js(&mut self) {
         let writes = self.js.take_scroll_writes();
-        let kept = self.js.take_kept_scroll();
-        if writes.is_empty() && kept.is_none() {
+        if writes.is_empty() {
             return;
-        }
-        // (Newer than what waits for the next layout.)
-        for write in &writes {
-            self.place.overtaken_by(write);
-        }
-        if let Some(kept) = kept {
-            self.place.due = Some(Due::Kept(kept));
         }
         let view = self.cached_view.as_ref().map(|c| c.view.clone());
         for write in writes {
