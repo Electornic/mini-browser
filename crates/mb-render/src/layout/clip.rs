@@ -324,6 +324,23 @@ impl ScrollTable {
         self.frames.get(&node.into()).copied()
     }
 
+    /// Whether the boxes of `node` sit in a box fixed to the window: the
+    /// page's scroll doesn't move them.
+    pub fn is_fixed(&self, node: impl Into<BoxKey>) -> bool {
+        let mut next = self.frame(node).map(|frame| frame.link);
+        // (A malformed table can't loop: one tree walk makes it.)
+        for _ in 0..crate::dom::MAX_DOM_DEPTH {
+            let Some(link) = next else { return false };
+            if let Link::Pin(id) = link
+                && self.pin(id).is_some_and(|pin| pin.kind == PinKind::Fixed)
+            {
+                return true;
+            }
+            next = self.outer_of(link);
+        }
+        false
+    }
+
     /// The link `link` itself moves with (`None` = the page).
     pub fn outer_of(&self, link: Link) -> Option<Link> {
         match link {

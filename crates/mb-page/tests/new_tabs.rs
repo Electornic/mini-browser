@@ -1395,3 +1395,38 @@ fn what_is_typed_is_not_told_when_a_form_opens_nothing() {
     let told: Vec<_> = told.iter().map(|dialog| dialog.message.clone()).collect();
     assert_eq!(told, [format!("{}/login", site.base)]);
 }
+
+#[test]
+fn a_named_tab_goes_to_a_place_in_the_page_it_shows() {
+    let site = site(&[
+        (
+            "a",
+            "",
+            "<p><a href=/b target=help>one</a></p><p><a href=/b#x target=help>two</a></p>\
+             <p><button onclick=\"w = window.open('/b#x', 'help');\
+             setTimeout(() => { w.location = '/b#y' }, 30)\">three</button></p>",
+        ),
+        (
+            "b",
+            "",
+            "<div style=height:2000px>top</div><p id=x>x</p>\
+             <div style=height:2000px></div><p id=y>y</p><div style=height:2000px></div>",
+        ),
+    ]);
+    let mut shell = Shell::at(&site, "a");
+    shell.click("one");
+    let scrolled = |shell: &mut Shell, link| {
+        shell.key(TabKey::Nth(1));
+        shell.click(link);
+        std::thread::sleep(Duration::from_millis(40));
+        shell.key(TabKey::Nth(1));
+        shell.settle();
+        shell.key(TabKey::Nth(2));
+        shell.frame();
+        shell.js("scrollY > 3000 ? 'y' : scrollY > 1000 ? 'x' : 'top'")
+    };
+    assert_eq!(scrolled(&mut shell, "two"), "x");
+    // Sent there while it is behind.
+    assert_eq!(scrolled(&mut shell, "three"), "y");
+    assert_eq!(*site.asked.lock().unwrap(), ["/a", "/b"]);
+}

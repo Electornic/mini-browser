@@ -158,6 +158,8 @@ fn route(
         ("GET", "/scrollers") => ("200 OK", String::new(), SCROLLERS_PAGE.into()),
         ("GET", "/concealed") => ("200 OK", String::new(), CONCEALED_PAGE.into()),
         ("GET", "/covered") => ("200 OK", String::new(), COVERED_PAGE.into()),
+        ("GET", "/under-header") => ("200 OK", String::new(), under_header("html")),
+        ("GET", "/under-header/shell") => ("200 OK", String::new(), under_header("main")),
         ("GET", "/aria-names") => ("200 OK", String::new(), ARIA_NAMES_PAGE.into()),
         ("GET", "/generated-boxes") => ("200 OK", String::new(), GENERATED_BOXES_PAGE.into()),
         ("GET", "/fixed-header") => ("200 OK", String::new(), FIXED_HEADER_PAGE.into()),
@@ -608,6 +610,24 @@ body { margin: 0; }
 <div style="position: relative"><a href="javascript:void(0)" style="display: block; width: 300px; height: 40px">Run script</a><button style="position: absolute; left: 0; top: 0; width: 300px; height: 40px">Cover two</button></div>
 <p id="out">nothing pressed</p>
 </body></html>"#;
+
+/// A contents page whose header stays on top while `scroller` scrolls, and a
+/// button that covers it all.
+fn under_header(scroller: &str) -> String {
+    let far = "<div style='height: 1000px'></div>";
+    format!(
+        "<!doctype html><html><head><title>Contents</title><style>\
+         html, body {{ margin: 0; height: 100%; }} {scroller} {{ height: 100%; overflow: auto; }}\
+         header {{ position: sticky; top: 0; height: 60px; background: #fff; }}\
+         #cover {{ position: fixed; inset: 0; display: none; }}\
+         </style></head><body><main><header><a href='#one'>One</a> <a href='#two'>Two</a></header>{far}\
+         <div id='one'><button onclick=\"document.title = 'pressed'\">Next</button></div>{far}\
+         <div id='two'><label><input type='checkbox' onclick=\"document.title = 'checked'\" style='position: absolute;\
+         width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0)'><span>Yearly</span></label>\
+         <button onclick=\"document.getElementById('cover').style.display = 'block'\">Cover</button></div>\
+         {far}{far}</main><div id='cover'>Cookies</div></body></html>"
+    )
+}
 
 /// Scroll containers (compat round 5 1c): `#side` (auto) holds `#nest`
 /// (auto) with a link and a button deep inside, and a link low in `#side`;

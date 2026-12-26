@@ -17,6 +17,7 @@ use crate::{
 use super::frames::{Destination, FrameNavigation};
 use super::new_tabs::{Load, TabRequest};
 use super::policy::{ApproveMode, GatedKind, HopGuard, PolicyDecision};
+use super::typed_address::with_scheme;
 use super::{
     BrowserState, HistoryEntry, PendingKind, PendingNavigation, build_form_submit_url,
     collect_form_data, encode_form_body,
@@ -58,6 +59,7 @@ impl BrowserState {
             self.show_error_page("enter url", "enter url then press enter");
             return;
         }
+        let target = with_scheme(&target);
 
         // Unparseable input falls through to the loader, which turns it
         // into the usual error page; there's nothing to gate.
@@ -80,6 +82,8 @@ impl BrowserState {
             return;
         }
 
+        // The bar shows where it goes, as after a click on a link.
+        self.address_input = target;
         self.spawn_navigation(request, "load failed");
     }
 
@@ -379,18 +383,6 @@ impl BrowserState {
         let (target, current) = (target.to_string(), current.to_string());
         let without_fragment = |href: &str| href.split('#').next().unwrap_or("").to_string();
         target.contains('#') && without_fragment(&target) == without_fragment(&current)
-    }
-
-    pub(super) fn navigate_to_fragment(&mut self, target: net::Url) {
-        let href = target.to_string();
-        self.address_input = href.clone();
-        self.address_bar_selected = false;
-        self.address_bar_focused = false;
-        self.current_url = Some(target);
-        // `:target` moves before `hashchange` fires (HTML: scroll to the
-        // fragment, then queue the event) — compat round 4 step 4b.
-        self.indicate_fragment();
-        self.js.navigate_to_fragment(&href);
     }
 
     /// Mirror the page's `location` into `current_url` (the address bar and

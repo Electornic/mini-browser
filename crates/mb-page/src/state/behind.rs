@@ -104,6 +104,7 @@ impl BrowserState {
     /// The layout scripts read sizes from, if anything it depends on moved.
     fn lay_out_behind(&mut self, width: usize, height: usize) -> Rc<DocumentView> {
         let view = self.settled_view(width, height, false);
+        self.go_to_due_place(&view);
         self.clamp_scroll(height, view.document_height);
         self.push_scroll_to_js(&view, width, height);
         view
