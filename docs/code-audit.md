@@ -114,7 +114,7 @@ cargo clippy --workspace --lib --bins -- -W clippy::unwrap_used -W clippy::expec
 
 ### 고침이 번진 정도
 
-앞 커밋(`af8abde`)은 지난 점검의 끝, 뒤 커밋(`574a141`)은 지금 점검하는 코드다. 점검할 때마다 둘 다 바꾼다. 첫 목록은 고침이 몰린 파일, 둘째는 고침마다 바꾼 제품 파일 수다.
+앞 커밋은 마지막으로 끝난 전수 점검(지금은 5.5차의 `af8abde`)이고, 뒤 커밋은 값을 세는 코드다. 다음 점검에서는 앞을 그대로 두고 뒤만 그때의 커밋으로 바꾼다. 앞은 그 점검이 끝난 뒤에 옮긴다. 첫 목록은 고침이 몰린 파일, 둘째는 고침마다 바꾼 제품 파일 수다.
 
 ```sh
 git log --format='@%h %s' --name-only af8abde..574a141 -- 'crates/*/src/*.rs' 'crates/*/src/*.js' |
