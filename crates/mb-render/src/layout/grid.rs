@@ -875,13 +875,18 @@ pub(super) fn items_in_auto_columns(
         .collect()
 }
 
-/// Whether all that is in the grid is in one row.
-pub(super) fn has_one_row(container: &StyledNode) -> bool {
+/// Whether a row of the grid has a least height that isn't of what is in it.
+pub(super) fn has_rows_of_their_own(container: &StyledNode) -> bool {
+    use TrackBreadth as B;
     let rows = expand_axis(container.value("grid-template-rows"), None, 0.0);
-    let items = container.children.iter().filter(|child| {
-        !is_display_none(child) && !is_out_of_flow(child) && !is_layout_whitespace_text(child)
-    });
-    rows.tracks.len() < 2 && items.count() <= Columns::of(container).0.len().max(1)
+    rows.tracks.iter().any(|row| {
+        matches!(
+            row,
+            TrackSize::Length(..)
+                | TrackSize::Calc(_)
+                | TrackSize::MinMax(B::Length(..) | B::Calc(_), _)
+        )
+    })
 }
 
 pub(super) fn has_one_column(container: &StyledNode) -> bool {

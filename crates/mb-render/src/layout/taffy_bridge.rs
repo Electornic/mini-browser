@@ -680,6 +680,8 @@ struct NodeBoundary {
     containing_width: std::cell::Cell<Option<f32>>,
     /// The height that a percentage height in it is of, where that is known.
     containing_height: std::cell::Cell<Option<f32>>,
+    /// Whether what it is in says its height, not what is in there.
+    in_known_height: bool,
     /// The leaf sits in a native block container's flow (not a flex or
     /// grid item, not the root): its top margin may collapse with its first
     /// in-flow child's, as the legacy layout does it (`layout_block_box`).
@@ -741,6 +743,7 @@ impl NodeBoundary {
             cached: RefCell::new(None),
             containing_width: std::cell::Cell::new(None),
             containing_height: std::cell::Cell::new(super::containing_block_height()),
+            in_known_height: super::containing_block_height().is_some(),
             in_flow,
             flex_item: std::cell::Cell::new(false),
             row_item: std::cell::Cell::new(false),
@@ -1254,7 +1257,7 @@ fn measure_boundary(
             }
             // (A height that taffy made of what is in there is no percentage's
             // base.)
-            if boundary.containing_height.get().is_some() {
+            if boundary.in_known_height {
                 boundary.containing_height.set(containing.height);
             }
             boundary.legacy_width(w, containing_width)
@@ -2243,9 +2246,9 @@ fn keeps_a_minimum(node: &StyledNode, child: &StyledNode, style: &Style, is_fitt
     is_row_flex(node) && is_told || !shares_its_minimum(child)
 }
 
-/// Leaves `child`, a picture whose height a percentage says or limits, its
-/// natural width where the row of the grid `node` that it is in isn't known to
-/// be as tall as the grid. (Apart from [`build_taffy_node`], as [`fit_item`].)
+/// Leaves `child`, a picture with a height that a percentage limits, its
+/// natural width in the grid `node`: the row it is in is as tall as it, not as
+/// the grid. (Apart from [`build_taffy_node`], as [`fit_item`].)
 #[inline(never)]
 fn size_picture_in_a_grid(
     tree: &mut TaffyTree<NodeBoundary>,
@@ -2253,14 +2256,16 @@ fn size_picture_in_a_grid(
     child: &StyledNode,
     id: NodeId,
 ) -> Option<()> {
-    let limited = ["min-height", "max-height"]
-        .iter()
-        .any(|name| has_percent(child, name));
-    let of_row = limited || has_percent(child, "height") && !super::grid::has_one_row(node);
-    if !super::grid::is_grid_container(node)
+    // (With no height of its own it gives way to the row.)
+    let limited = length_like(child, "height").is_some_and(|height| !height.has_percent())
+        && ["min-height", "max-height"]
+            .iter()
+            .any(|name| has_percent(child, name));
+    if !limited
+        || !super::grid::is_grid_container(node)
+        || super::grid::has_rows_of_their_own(node)
         || !super::inline::is_replaced(child)
         || is_native_block(child)
-        || !of_row
         || length_like(child, "width").is_some()
     {
         return Some(());

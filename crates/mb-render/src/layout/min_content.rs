@@ -513,7 +513,14 @@ pub(super) fn flex_on_a_line_min(node: &StyledNode) -> Option<f32> {
 
 /// `node`'s min-content width around its margins, as one box.
 pub(super) fn outer_min(node: &StyledNode) -> f32 {
-    outer_min_of(node, content_min).max(0.0)
+    let width = outer_min_of(node, content_min).max(0.0);
+    if super::table::is_table_cell(node) && super::length_like(node, "width").is_some() {
+        // A cell says how wide it wants to be, not how wide it has to be (as
+        // [`super::table::table_min_width`]).
+        let (left, right) = edges(node);
+        return width.min(left + limited(node, content_min(node)) + right);
+    }
+    width
 }
 
 /// `node`'s max-content width around its margins, as one box.

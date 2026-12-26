@@ -5422,6 +5422,51 @@ fn a_picture_in_a_grid_is_not_squeezed_by_its_height() {
     }
 }
 
+/// One that gives way to its row does so in both directions: where the row says
+/// how tall it is, or the picture has no height of its own.
+#[test]
+fn a_picture_in_a_grid_keeps_its_ratio() {
+    let css = "img { display: block; max-width: 100%; max-height: 100%; } .a { width: auto; height: auto; } .w { width: auto; } .g { height: 200px; display: grid; justify-items: center; }";
+    for (rows, class) in [
+        ("minmax(0, 1fr)", "a"),
+        ("minmax(0, 1fr)", "w"),
+        ("100%", "a"),
+        ("100%", "w"),
+        ("auto", "a"),
+    ] {
+        let html = format!(
+            "<div class=g style=\"grid-template-rows: {rows}\"><img id=a class={class} width=300 height=400></div>"
+        );
+        let a = rects(&lay_out(&html, css), "a")[0];
+        let right = (a.width - 150.0).abs() < 0.5 && (a.height - 200.0).abs() < 0.5;
+        assert!(right, "{html}: {a:?}");
+    }
+}
+
+/// A picture as tall as its row is so too where the row is in a column.
+#[test]
+fn a_cover_picture_is_as_tall_as_its_row() {
+    let css = ".c { display: flex; flex-direction: column; } .r { height: 300px; display: flex; } img { flex: 1; min-width: 0; height: 100%; }";
+    let html = "<div class=c><div class=r><img id=a width=300 height=400><img id=b width=1200 height=800></div><p>Next</p></div>";
+    let layout = lay_out(html, css);
+    for id in ["a", "b"] {
+        let picture = rects(&layout, id)[0];
+        assert!((picture.height - 300.0).abs() < 0.5, "{id}: {picture:?}");
+    }
+}
+
+/// The width of a table cell is what it wants, not what it needs: it doesn't
+/// hold the column it is in that wide.
+#[test]
+fn a_wide_cell_does_not_push_the_next_column_away() {
+    let css = ".g { width: 900px; display: grid; grid-template-columns: 1fr 200px; } .m { overflow: hidden; } .l, .b { display: table-cell; } .b { width: 10000px; }";
+    let html = "<div class=g><div><div class=m><div class=l>A</div><div class=b>Post</div></div></div><div id=s>Side</div></div>";
+    for layout in both_ways(html, css) {
+        let side = rects(&layout, "s")[0];
+        assert!((side.x - 700.0).abs() < 0.5, "{side:?}");
+    }
+}
+
 /// A percentage counts once in a fitted column too, and in a fitted box whose
 /// other parts get narrower.
 #[test]
