@@ -75,8 +75,10 @@
         defineProperty(w, 'closed', { get: function () { return !isOpen(id); }, enumerable: true });
         method(w, 'close', function () { act(id, CLOSE, ''); });
         method(w, 'focus', function () { act(id, FOCUS, ''); });
-        method(w, 'blur', function () {});
-        method(w, 'postMessage', function () {});
+        // (A tab has no place or size to change; pages do it all the same.)
+        var idle = ['blur', 'postMessage', 'moveTo', 'moveBy', 'resizeTo', 'resizeBy',
+            'scrollTo', 'scrollBy', 'addEventListener', 'removeEventListener'];
+        for (var j = 0; j < idle.length; j++) method(w, idle[j], function () {});
         // (`w.opener = null` is how pages cut the tie.)
         method(w, 'opener', g);
         var self = ['window', 'self', 'top', 'parent', 'frames'];

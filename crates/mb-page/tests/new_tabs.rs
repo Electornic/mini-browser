@@ -356,7 +356,7 @@ fn a_page_can_send_on_and_close_what_it_opened() {
         "<p><button id=o>open</button></p><p><button id=c>shut</button></p><script>\
          document.getElementById('o').onclick = () => {\
            window.w = window.open('', 'pop'); w.opener = null;\
-           w.location = '/loading'; w.location.href = '/b' };\
+           w.location = '/loading'; w.moveTo(0, 0); w.location.href = '/b' };\
          document.getElementById('c').onclick = () => w.close()</script>",
     )]);
     let mut shell = Shell::at(&site, "a");
@@ -478,6 +478,13 @@ fn a_key_opens_a_tab_as_a_click_does() {
         escape_pressed: true,
         ..WindowInput::default()
     });
+    shell.settle();
+    // Nor is the window switching the input method off a key.
+    shell.input(WindowInput {
+        ime: vec![ImeEvent::Disabled],
+        ..WindowInput::default()
+    });
+    shell.js("void window.open('/d')");
     shell.settle();
     assert_eq!(shell.shown(), "[a]");
     shell.input(WindowInput {
@@ -896,16 +903,23 @@ fn a_page_can_empty_a_window_again() {
     let site = site(&[(
         "a",
         "",
-        "<p><button id=o>open</button></p><p><button id=e>empty</button></p><script>\
+        "<p><button id=o>open</button></p><p><button id=e>empty</button></p>\
+         <p><button id=t>both</button></p><script>\
          const on = (id, f) => document.getElementById(id).onclick = f;\
          on('o', () => { window.w = window.open('/b', 'pop') });\
-         on('e', () => { window.open('about:blank', 'pop') })</script>",
+         on('e', () => { window.open('about:blank', 'pop') });\
+         on('t', () => { window.open('/c', 'pop').location = 'about:blank' })</script>",
     )]);
     let mut shell = Shell::at(&site, "a");
     shell.click("open");
     shell.key(TabKey::Nth(1));
     shell.click("empty");
     assert_eq!(shell.shown(), "a [New tab]");
+    // On its way somewhere, it is empty all the same.
+    shell.key(TabKey::Nth(1));
+    shell.click("both");
+    assert_eq!(shell.shown(), "a [New tab]");
+    assert_eq!(shell.tabs.front().address_input, "");
     let page = shell.tabs.front_mut();
     page.go_back();
     shell.settle();

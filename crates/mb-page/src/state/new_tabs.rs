@@ -9,7 +9,7 @@
 use super::frames::Destination;
 use super::policy::{GatedKind, origin_of};
 use super::{BrowserState, HistoryEntry, TabOwner};
-use crate::input::WindowInput;
+use crate::input::{ImeEvent, WindowInput};
 use crate::js::windows::{MAX_WINDOWS, Promised, Windows};
 use crate::js::{self, WindowAction};
 use crate::navigation::NavigationRequest;
@@ -114,7 +114,10 @@ impl BrowserState {
         if self.pending_navigation.take().is_some() {
             self.set_status("", Tone::Muted);
         }
-        if !self.blank {
+        if self.blank {
+            // (Not where it was on its way to.)
+            self.address_input.clear();
+        } else {
             self.back_stack.push(self.snapshot());
             self.forward_stack.clear();
             self.start_blank();
@@ -124,8 +127,14 @@ impl BrowserState {
     /// Keys pressed on the page let its scripts open a tab, as a click does.
     /// (Escape doesn't: it is how people get away from a page.)
     pub(super) fn note_keys(&mut self, input: &WindowInput) {
-        let keys = !input.typed.is_empty()
-            || !input.ime.is_empty()
+        // (The input method being switched off is no key: the window does it.)
+        let composed = input.ime.iter().any(|event| match event {
+            ImeEvent::Preedit(text, _) => !text.is_empty(),
+            ImeEvent::Commit(_) => true,
+            ImeEvent::Disabled => false,
+        });
+        let keys = composed
+            || !input.typed.is_empty()
             || input.enter_pressed
             || input.backspace_pressed
             || input.tab_pressed
@@ -253,10 +262,10 @@ impl BrowserState {
                 }
             }
             WindowAction::Go { window: None, url } => self.navigate_in(&url, ""),
-            // (A frame that shows nothing loads nothing, and the page doesn't
-            // go there for it: `open` never took a page away.)
+            // (A frame that shows nothing or is gone loads nothing, and the
+            // page doesn't go there for it: `open` never took a page away.)
             WindowAction::GoInFrame { name, url } => {
-                if self.destination(&name) != Destination::Hidden {
+                if matches!(self.destination(&name), Destination::Path(_)) {
                     self.navigate_in(&url, &name);
                 }
             }
