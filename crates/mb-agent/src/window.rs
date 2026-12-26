@@ -96,6 +96,11 @@ impl AgentBrowser {
         self.state.0.shows_agent()
     }
 
+    /// How many tabs the window has, the person's too: not for the agent.
+    pub fn all_tabs(&self) -> usize {
+        self.state.0.count()
+    }
+
     /// A tab of the agent's is the one the window shows.
     pub fn has_front(&self) -> bool {
         self.state.0.agent_in_front()
@@ -182,12 +187,18 @@ impl AgentBrowser {
 
     /// Whether the engine panicked in the agent's page since the last call
     /// though no call of the agent's ran it: an error page is there now.
-    pub fn take_crash(&mut self) -> bool {
-        let crashed = self.state.0.take_agent_crash();
-        if crashed {
-            self.forget_page();
+    /// `Some(true)`: whatever waits for the person's answer is over with it.
+    pub fn take_crash(&mut self) -> Option<bool> {
+        let tab = self.state.0.take_agent_crash()?;
+        let asks = self.question_tab();
+        if asks.is_some_and(|asks| asks != tab) {
+            // (That goes on in its own tab.)
+            self.reported.remove(&tab);
+            return Some(false);
         }
-        crashed
+        self.drop_question();
+        self.forget_page();
+        Some(true)
     }
 
     /// After the frame is shown: the tabs behind get their turn.
@@ -211,13 +222,20 @@ impl AgentBrowser {
 
     /// The engine panicked on the agent's page in a call of the agent's: a new
     /// one takes its place, come from `site`, and nothing of the old is left.
-    /// The person's tabs stay as they are.
-    pub fn restart(&mut self, site: Option<Url>) {
+    /// The person's tabs stay as they are. The number of the tab, if it was
+    /// another one than the agent works in: then only that one is new, with an
+    /// error page.
+    pub fn restart(&mut self, site: Option<Url>) -> Option<u32> {
         self.end_running();
-        self.state.0.renew_agent();
+        let other = self.state.0.renew_agent();
         self.state.0.take_agent_crash();
         self.drop_question();
         self.follow();
+        if let Some(other) = other {
+            self.reported.remove(&other);
+            self.forget_told();
+            return self.number_of(other);
+        }
         self.forget_page();
         self.set_approve_mode(self.config.approve);
         self.set_allow_origins(self.config.allow_origins.clone());
@@ -231,6 +249,7 @@ impl AgentBrowser {
             // (No frame comes after which to free them.)
             self.take_closed().0.into_iter().for_each(discard);
         }
+        None
     }
 
     pub(crate) fn window_size(&self) -> (usize, usize) {

@@ -34,7 +34,7 @@ pub use frames::{FrameObservation, id_text, parse_id};
 pub use mb_page::state::policy::ApproveMode;
 pub use observation::{
     Changes, ElementObservation, ElementValue, Flag, Observation, ObserveInput, ObserveOptions,
-    Scope, TabLine, ValueChange, observe,
+    Scope, StartTab, StartTabs, TabLine, ValueChange, observe,
 };
 pub use role::Role;
 pub use window::WindowFrame;

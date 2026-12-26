@@ -155,6 +155,7 @@ pub enum AgentError {
         from: u32,
         /// `None`: it is still open.
         closed_by_person: Option<bool>,
+        call: CallWas,
         observation: Box<Observation>,
     },
     /// The agent has no tab with this number.
@@ -249,7 +250,7 @@ impl AgentError {
                 format!("The condition did not become true within {waited_ms} ms.")
             }
             AgentError::WaitInterrupted { .. } => {
-                "While you waited, the page asked to send something, and the person approved it. That ended the wait; what you waited for isn't there yet.".into()
+                "While you waited, the page asked the person to let it send something, and that is over now. It ended the wait; what you waited for isn't there yet.".into()
             }
             AgentError::ApprovalPending { action } => {
                 format!("{action} is waiting for the person watching to approve it.")
@@ -304,7 +305,11 @@ impl AgentError {
             }
             return hint;
         }
-        self.static_hint().to_string()
+        let hint = self.static_hint();
+        match self {
+            AgentError::OtherTab { call, .. } => format!("{} {hint}", call.told()),
+            _ => hint.to_string(),
+        }
     }
 
     fn static_hint(&self) -> &'static str {
@@ -332,10 +337,10 @@ impl AgentError {
                 closed_by_person: Some(true),
                 ..
             } => {
-                "Your call was not run. They may want you to leave that page alone: if you still need it, ask them before you open it again."
+                "They may want you to leave that page alone: if you still need it, ask them before you open it again."
             }
             AgentError::OtherTab { .. } => {
-                "Your call was not run, or ended there. Read the observation (earlier ids are invalid) and go on from it; `tabs` with `select` goes back to a tab that is still open."
+                "Read the observation (earlier ids are invalid) and go on from it; `tabs` with `select` goes back to a tab that is still open."
             }
             AgentError::NoSuchTab { .. } => "Call `tabs` with `list` to see your tabs.",
             AgentError::TabStays { .. } => "Leave it open; `navigate` takes it elsewhere.",
@@ -402,6 +407,28 @@ impl AgentError {
             | AgentError::OtherTab { observation, .. }
             | AgentError::WaitInterrupted { observation } => Some(observation),
             _ => None,
+        }
+    }
+}
+
+/// What became of a call when the agent's tab was another one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallWas {
+    NotRun,
+    /// A `wait_for`.
+    Waiting,
+    /// It ran, and the person was to answer or do something for it.
+    Asking,
+}
+
+impl CallWas {
+    fn told(self) -> &'static str {
+        match self {
+            Self::NotRun => "Your call was not run.",
+            Self::Waiting => "Your wait ended there.",
+            Self::Asking => {
+                "Your call did run, up to what the person was asked: only that was not sent or done, so don't simply repeat the call."
+            }
         }
     }
 }

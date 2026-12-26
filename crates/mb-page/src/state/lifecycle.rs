@@ -264,6 +264,19 @@ impl BrowserState {
         self.can_ask && from_agent && self.session.agent_policy().approve == ApproveMode::Ask
     }
 
+    fn would_pass(&self, kind: GatedKind, url: &net::Url, request: &NavigationRequest) -> bool {
+        let action = super::policy::GatedAction {
+            kind,
+            method: request.method.clone(),
+            target: url.clone(),
+        };
+        let mut policy = self.session.agent_policy().clone();
+        let site = self.site_left();
+        let decision =
+            super::policy::decide(&mut policy, self.input_from_agent, site.as_ref(), &action);
+        matches!(decision, PolicyDecision::Allowed | PolicyDecision::Approved)
+    }
+
     fn start_navigation(
         &mut self,
         to: Destination,
@@ -279,10 +292,7 @@ impl BrowserState {
         let waiting = self.waiting_form.as_ref();
         let leaves = self.pending_navigation.is_some()
             || waiting.is_some_and(|waiting| waiting.opening.form != form);
-        // (A form on its way from an agent's page doesn't go to a tab of the
-        // person's as well.)
-        let apart = matches!(to, Destination::Tab(_))
-            && !(form.is_some() && self.owner == super::TabOwner::Agent);
+        let apart = matches!(to, Destination::Tab(_));
         if leaves && !apart {
             self.drop_lost(kind, url, &request);
             return;
@@ -316,7 +326,12 @@ impl BrowserState {
         };
         let here = here && !self.is_embedded();
         // (Where there is something to ask, the gate tells which one counts.)
-        let waits = here && self.opens_tabs && form.is_some() && !asks;
+        // (One the gate refuses keeps nothing else back.)
+        let waits = here
+            && self.opens_tabs
+            && form.is_some()
+            && !asks
+            && self.would_pass(kind, &url, &request);
         if here && !waits {
             self.navigate_page(kind, url, request, error_title);
             return;
@@ -501,6 +516,7 @@ impl BrowserState {
             return;
         };
 
+        self.sent_unseen = self.is_hidden();
         let (sender, receiver) = mpsc::channel();
         let request = NavigationRequest::get(url.to_string());
         let going = request.clone();
@@ -570,6 +586,7 @@ impl BrowserState {
             LoadOutcome::Refused => {
                 self.set_status("blocked by policy", crate::palette::Tone::Stop);
                 // (A tab that was opened for it has nothing to show.)
+                self.windows().set_awaits(self.window, false);
                 self.leave_blank(self.window);
                 return;
             }

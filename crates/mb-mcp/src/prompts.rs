@@ -83,9 +83,9 @@ Rules:
    `tabs:` line lists your tabs (`t1`, `t2`, …) while you have several. Every
    other tool works in the one marked `(this one)`; `tabs` goes back to
    another, opens or closes one. `tab_switched` means you are not in the tab
-   you last saw any more, `tab_closed` that the person closed it: your call was
-   not run, and the observation shows the tab you are in now. If they closed
-   one you still need, ask them before you open it again.";
+   you last saw any more, `tab_closed` that the person closed it: the hint says
+   whether your call was run, and the observation shows the tab you are in now.
+   If they closed one you still need, ask them before you open it again.";
 
 pub const NAVIGATE: &str = "\
 Open a URL in the browser (like typing it into the address bar and pressing Enter).
@@ -153,7 +153,7 @@ pub const WAIT_FOR: &str = "\
 Wait until some text appears on the page, or an element is rendered, then return the observation.
 Use it for content that appears after a delay (loading spinners, toasts), or after an observation with `settled: false`.
 - Give `text` (substring of page text or of an element name/value) or `id` (e.g. \"e30\"), not both.
-- `timeout_ms` defaults to 5000 (max 45000). On timeout returns `wait_timeout` with the current observation. `wait_interrupted`: the person had to approve something the page did meanwhile; call it again if you still need it.";
+- `timeout_ms` defaults to 5000 (max 45000). On timeout returns `wait_timeout` with the current observation. `wait_interrupted`: the person was asked about something the page did meanwhile; call it again if you still need it.";
 
 pub const TABS: &str = "\
 Work with your browser tabs. Links and scripts that open a new tab take you there by themselves; use this to go back, or to keep a page open while you look at another.

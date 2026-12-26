@@ -267,7 +267,7 @@ pub struct Worker {
     // Window mode: a `wait_for` the frames are checking (it must not block
     // the window), and jobs that arrived meanwhile, in order.
     page_wait: Option<PageWait>,
-    deferred: VecDeque<Job>,
+    deferred: VecDeque<Queued>,
     // The person answered while no call was attached: the reply waits for
     // the agent's next identical call.
     unclaimed: Option<Unclaimed>,
@@ -287,14 +287,8 @@ pub struct Worker {
     // What the agent last received: the two observation blocks of its
     // latest result that carried them ("What the agent sees").
     seen: Option<Seen>,
-    // The document of the last result the agent got that shows one: not what
-    // waits in `unclaimed`, or went to a client that had given up.
-    shown: Option<u64>,
-    // The same for a result with ids in it (a picture has none).
-    ids_shown: Option<u64>,
-    // Which of its tabs the agent was in then (`AgentBrowser::tab`): what it
-    // calls is meant for that.
-    tab_shown: Option<u32>,
+    // What the agent has been shown.
+    shown: Shown,
     // Its tabs once the last call was over.
     tabs_left: Option<Vec<TabLine>>,
     // The person paused the agent from the window's ⋮ menu: no agent call
@@ -335,6 +329,26 @@ struct Unclaimed {
     /// The document it is about, and the tab that is in.
     document: u64,
     tab: u32,
+}
+
+/// What the last result the agent got was of: not one that waits in
+/// `unclaimed`, or went to a client that had given up.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Shown {
+    // The document of the last one that shows one.
+    page: Option<u64>,
+    // The same for one with ids in it (a picture has none).
+    ids: Option<u64>,
+    // Which of its tabs the agent was in then (`AgentBrowser::tab`): what it
+    // calls is meant for that.
+    tab: Option<u32>,
+}
+
+/// A call that came while a `wait_for` was under way.
+struct Queued {
+    job: Job,
+    // What the agent had been shown when it came.
+    shown: Shown,
 }
 
 /// An agent call that arrived while the agent was paused, or the person in a
@@ -457,9 +471,7 @@ impl Worker {
             recording_since,
             record_baseline: None,
             seen: None,
-            shown: None,
-            ids_shown: None,
-            tab_shown: None,
+            shown: Shown::default(),
             tabs_left: None,
             paused: false,
             away: false,
@@ -505,11 +517,11 @@ impl Worker {
             return;
         }
         if shows {
-            self.shown = Some(document);
-            self.tab_shown = Some(tab);
+            self.shown.page = Some(document);
+            self.shown.tab = Some(tab);
         }
         if seen.is_some() {
-            self.ids_shown = Some(document);
+            self.shown.ids = Some(document);
             self.seen = seen;
         }
     }
@@ -523,7 +535,7 @@ impl Worker {
     // one scrolls. A tab with nothing in it has nothing to go wrong in.)
     fn agent_knows_page(&self) -> bool {
         let state = self.browser.state();
-        let known = state.current_url.is_none() || self.shown == Some(self.document());
+        let known = state.current_url.is_none() || self.shown.page == Some(self.document());
         known && !state.has_pending_navigation()
     }
 
@@ -532,7 +544,7 @@ impl Worker {
     // before may be another element's here.
     fn agent_knows_ids(&self) -> bool {
         let of = self.browser.ids_document();
-        of != self.document() || self.ids_shown == Some(of)
+        of != self.document() || self.shown.ids == Some(of)
     }
 
     /// The person started recording from the ⋮ menu. Person-only: no MCP
@@ -555,8 +567,9 @@ impl Worker {
         let log = SessionLog::create(&dir, &self.options)
             .map_err(|error| format!("{}: {error}", dir.display()))?
             .starting_at(url)
-            .with_tabs(&self.browser.tabs());
+            .with_tabs(&self.browser.start_tabs());
         self.log = Some(log);
+        self.tabs_left = Some(self.browser.tabs());
         self.log_generation += 1;
         self.recording_since = Some(std::time::Instant::now());
         self.record_baseline = Some(self.page_key());
@@ -639,7 +652,7 @@ impl Worker {
         // The caller hands it to the agent.
         if let Some(seen) = Seen::of(request, &reply) {
             self.seen = Some(seen);
-            self.tab_shown = Some(self.browser.tab());
+            self.shown.tab = Some(self.browser.tab());
         }
         reply
     }
@@ -715,6 +728,7 @@ impl Worker {
         }
         // (The call that waited is the one to hear of it.)
         self.notice_crash();
+        self.notice_closed_question();
         // The allowed sites may have changed meanwhile.
         if self.browser.asks_outside_sites() {
             self.block_parked();
@@ -820,7 +834,8 @@ impl Worker {
     fn run_now(&mut self, job: Job, note: Option<&'static str>) {
         if self.page_wait.is_some() {
             // Runs once the wait ends (`tick`).
-            self.deferred.push_back(job);
+            let shown = self.shown;
+            self.deferred.push_back(Queued { job, shown });
             return;
         }
         if std::mem::take(&mut self.crashed) {
@@ -873,11 +888,14 @@ impl Worker {
         let job = if self.windowed {
             // (First what is on its way: the log says who moved the page.)
             let meant_for = MeantFor::of(&job.request);
-            match self.if_still_on(job, |now| match meant_for {
+            let job = self.if_still_on(job, |now| match meant_for {
                 MeantFor::Page => now.agent_knows_page(),
                 MeantFor::Element => now.agent_knows_ids(),
+                // (Told with the tab it is.)
                 MeantFor::Anything | MeantFor::AnyTab => true,
-            }) {
+            });
+            // (What came in may have opened a tab.)
+            match job.and_then(|job| self.if_in_its_tab(job)) {
                 Some(job) => job,
                 None => return,
             }
@@ -984,7 +1002,7 @@ impl Worker {
     // another by now: the person changed or closed it, or a script did.
     fn meant_for_other_tab(&self, request: &Request) -> Option<u32> {
         let looks = MeantFor::of(request).looks();
-        let shown = self.tab_shown.filter(|_| !looks);
+        let shown = self.shown.tab.filter(|_| !looks);
         shown.filter(|tab| *tab != self.browser.tab())
     }
 
@@ -1163,7 +1181,10 @@ impl Worker {
                     self.parked = Some(parked);
                     return;
                 }
-                let crashed = matches!(result, Err(ToolError::Crashed { .. }));
+                let crashed = matches!(
+                    result,
+                    Err(ToolError::Crashed { .. } | ToolError::TabCrashed(_))
+                );
                 match crashed || self.browser.approval_went_out() {
                     true => (result, "approved"),
                     false => (result, NOT_SENT),
@@ -1357,7 +1378,19 @@ impl Worker {
             Ok(Some(result)) => result.map(observation_reply).map_err(ToolError::from),
             Err(error) => Err(error),
         };
-        let PageWait { job, context, .. } = page_wait;
+        let PageWait {
+            job, mut context, ..
+        } = page_wait;
+        if let Err(ToolError::Agent(AgentError::OtherTab {
+            closed_by_person, ..
+        })) = &result
+        {
+            // (One that was there before: no page brought it up.)
+            let now = self.browser.tab_number();
+            let mut left = self.tabs_left.iter().flatten();
+            let before = left.any(|tab| tab.number == now);
+            context.person_moved |= closed_by_person.unwrap_or(before);
+        }
         let reply = self.conclude(&job.request, result, None);
         self.log_step(&job.request, &context, None, &reply);
         self.deliver(&job.request, job.reply, reply);
@@ -1367,7 +1400,11 @@ impl Worker {
     // The agent's page panicked the engine with no call running: whatever
     // waited on it is over, and if nothing did the next call hears of it.
     fn notice_crash(&mut self) {
-        if !self.browser.take_crash() {
+        let Some(ends_question) = self.browser.take_crash() else {
+            return;
+        };
+        if !ends_question {
+            self.crashed = true;
             return;
         }
         let crashed = || Err(ToolError::Crashed { reopened: false });
@@ -1451,7 +1488,7 @@ impl Worker {
         // in a replay.)
         let tabs = self.windowed && self.tabs_changed();
         let person_moved = match self.record_baseline.take() {
-            Some(baseline) => baseline != self.page_key(),
+            Some(baseline) => baseline != self.page_key() || tabs,
             None => self.browser.changed_by_person() || tabs,
         };
         let id = match request {
@@ -1543,7 +1580,7 @@ impl Worker {
         {
             let _ = sender.send(error_reply(&why, 1));
         }
-        self.deferred.retain(|job| !job.reply.is_closed());
+        self.deferred.retain(|queued| !queued.job.reply.is_closed());
         if self
             .page_wait
             .take_if(|w| w.job.reply.is_closed())
@@ -1558,12 +1595,18 @@ impl Worker {
     // question card each is told `approval_pending`, like any call then.)
     fn run_deferred(&mut self) {
         while self.page_wait.is_none()
-            && let Some(job) = self.deferred.pop_front()
+            && let Some(Queued { job, shown }) = self.deferred.pop_front()
         {
+            // (Meant for the page the agent had then: the result before this
+            // one may be of another.)
+            let now = std::mem::replace(&mut self.shown, shown);
             // (It came before the result that waits for the agent's next
             // call: not a sign that the agent moved on.)
             let kept = self.unclaimed.take_if(|kept| kept.request != job.request);
             self.submit(job);
+            if self.shown == shown {
+                self.shown = now;
+            }
             self.unclaimed = self.unclaimed.take().or(kept);
         }
     }
@@ -1573,7 +1616,8 @@ impl Worker {
         let parked = self.parked.take().map(|p| (p.reply, p.sent));
         let held = self.held.take().map(|h| (h.reply, false));
         let waiting = self.page_wait.take().map(|w| (Some(w.job.reply), false));
-        let deferred = self.deferred.drain(..).map(|job| (Some(job.reply), false));
+        let deferred = self.deferred.drain(..);
+        let deferred = deferred.map(|queued| (Some(queued.job.reply), false));
         for (sender, sent) in parked
             .into_iter()
             .chain(held)
@@ -1623,9 +1667,7 @@ impl Worker {
                 });
                 self.acts += 1;
                 self.parked = None;
-                // The new browser remembers no refusals: nothing to forget.
-                self.refusal = None;
-                Err(ToolError::Crashed { reopened })
+                Err(reopened)
             }
         }
     }
@@ -1635,16 +1677,19 @@ impl Worker {
     // one more page that may panic, and one more site to come from. At the
     // window's size now, so that a page that panics the engine at that size
     // does it here and not in the window's next frame. The person's tabs stay.
-    // Returns whether a page is open.
-    fn rebuild(&mut self, site: Option<Url>, reopen: impl FnOnce(&mut AgentBrowser)) -> bool {
-        self.browser.restart(site.clone());
+    // Returns what the call is told.
+    fn rebuild(&mut self, site: Option<Url>, reopen: impl FnOnce(&mut AgentBrowser)) -> ToolError {
+        if let Some(tab) = self.browser.restart(site.clone()) {
+            return ToolError::TabCrashed(tab);
+        }
         if catch_unwind(AssertUnwindSafe(|| reopen(&mut self.browser))).is_err() {
             eprintln!("[mb-mcp] the page panicked the engine again; starting on a blank page");
             self.browser.restart(site);
         }
         // What the page asked on opening has no call to answer to.
         self.browser.drop_question();
-        self.browser.state().current_url.is_some()
+        let reopened = self.browser.state().current_url.is_some();
+        ToolError::Crashed { reopened }
     }
 
     // Turn a result into the reply: error reports with repeat counting,

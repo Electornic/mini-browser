@@ -325,6 +325,9 @@ pub struct BrowserState {
     held_navigation: Option<HeldNavigation>,
     // The frame the navigation of the page being started was meant for.
     for_a_frame: Option<frames::FrameAddress>,
+    /// What a question for a tab was about that another took the place of,
+    /// until that one is noted.
+    replaced: Option<new_tabs::TabRequest>,
     // Which of the navigations of this page comes later: a higher number.
     // What the `submit` handlers of a form start comes before the form's
     // own submission, though it runs after (`drain_activation_queue`).
@@ -682,6 +685,7 @@ impl BrowserState {
             script_viewport,
             held_navigation: None,
             for_a_frame: None,
+            replaced: None,
             order: 0,
             orders: 0,
             queued: Vec::new(),
@@ -1287,6 +1291,12 @@ impl BrowserState {
                 Some(later)
             };
             match goes {
+                Some(true) if for_tab => {
+                    if let Some(held) = self.held_navigation.take() {
+                        self.drop_unasked(&held.action);
+                        self.replaced = held.tab;
+                    }
+                }
                 Some(true) => self.drop_held(),
                 Some(false) => {
                     self.drop_unasked(&action);
@@ -1465,8 +1475,17 @@ impl BrowserState {
                 return true;
             }
             if let Some(tab) = held.tab {
+                if !self.has_window(&tab) {
+                    // It was closed meanwhile: nothing goes out.
+                    self.policy_events.push(policy::PolicyEvent {
+                        action: held.action,
+                        decision: policy::PolicyDecision::Denied { remembered: false },
+                    });
+                    return true;
+                }
                 // (Whatever this page is doing.)
                 self.forget_unasked(&held.action);
+                self.expect(&tab, true);
                 self.tab_requests.push(tab);
                 self.policy_events.push(policy::PolicyEvent {
                     action: held.action,

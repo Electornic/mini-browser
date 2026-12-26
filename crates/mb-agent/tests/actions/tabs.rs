@@ -412,3 +412,212 @@ fn how_fast_the_server_is_changes_nothing() {
     assert_eq!(fast, run(150));
     assert_eq!(fast, run(0));
 }
+
+/// What the person approves goes out, to the window as it is by then: this
+/// clicks, approves the one question, and says where the agent is.
+fn approve_one(js: &str, more: &str) -> (Pages, AgentBrowser, Result<Observation, AgentError>) {
+    let home = format!("{more}<button onclick=\"{js}\">Go</button>");
+    let pages = serve(&[
+        ("/", &home),
+        ("/a", "<p>A page</p>"),
+        ("/b", "<p>B page</p>"),
+        ("/next", "<p>Next</p>"),
+        ("/order", "<p>Ordered</p>"),
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Ask);
+    let mut result = b.click(button(&seen));
+    if let Err(AgentError::ApprovalPending { .. }) = result {
+        result = b.resolve_approval(true);
+    }
+    (pages, b, result)
+}
+
+#[test]
+fn what_is_approved_goes_to_the_window_it_was_for() {
+    let form = "<form id=f action='/next'></form>";
+    let order = "<form method=post action='/order' target=pop id=f>
+        <input type=hidden name=q value=1></form>";
+    for (js, more, there, asked) in [
+        // The page that opened it goes on elsewhere meanwhile.
+        (
+            "const w = window.open(''); w.location = '$other/a'; document.getElementById('f').submit()",
+            form,
+            "A page",
+            "GET /a",
+        ),
+        // Of two addresses for one window the later one is asked for.
+        (
+            "const w = window.open('$other/a'); w.location = '$other/b'",
+            "",
+            "B page",
+            "GET /b",
+        ),
+        (
+            "window.open('$other/a', 'pop'); window.open('$other/b', 'pop')",
+            "",
+            "B page",
+            "GET /b",
+        ),
+        (
+            "const w = window.open(''); w.location = '$other/a'; w.location = '$other/b'",
+            "",
+            "B page",
+            "GET /b",
+        ),
+        // And no question is left when that one needs none.
+        (
+            "const w = window.open('$other/a'); w.location = '/next'",
+            "",
+            "Next",
+            "GET /next",
+        ),
+        // A form comes after any address.
+        (
+            "document.getElementById('f').submit(); window.open('$other/a', 'pop')",
+            order,
+            "Ordered",
+            "POST /order",
+        ),
+    ] {
+        let (pages, _, result) = approve_one(js, more);
+        let now = result.unwrap_or_else(|error| panic!("{js}: {}", error.message()));
+        assert!(now.to_text().contains(there), "{js}: {}", now.to_text());
+        assert_eq!(tabs(&now).matches(" · ").count(), 1, "{js}: {}", tabs(&now));
+        assert_eq!(pages.asked(asked), 1, "{js}");
+        assert!(there != "B page" || pages.asked("GET /a") == 0, "{js}");
+    }
+}
+
+#[test]
+fn what_is_approved_for_a_window_that_is_gone_is_not_called_sent() {
+    let js = "const w = window.open('$other/a'); setTimeout(() => w.close(), 30)";
+    let (pages, b, result) = approve_one(js, "");
+    assert_eq!(result.unwrap_err().code(), "approval_denied");
+    assert!(!b.approval_went_out());
+    assert_eq!(pages.asked("GET /a"), 0);
+}
+
+#[test]
+fn a_redirect_refused_in_the_tab_the_agent_is_in_is_told() {
+    let pages = serve(&[
+        (
+            "/",
+            "<button onclick=\"const w = window.open('/loading');
+                setTimeout(() => w.location = '$other/hop', 30)\">Go</button>",
+        ),
+        ("/loading", "<p>Loading</p>"),
+        ("/hop|>", "http://127.0.0.2:9/third"),
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Ask);
+    let asked = b.click(button(&seen)).unwrap_err();
+    assert_eq!(asked.code(), "approval_pending");
+    let result = b.resolve_approval(true).unwrap_err();
+    assert_eq!(result.code(), "approval_denied");
+}
+
+#[test]
+fn what_the_gate_refuses_keeps_nothing_else_back() {
+    // A form for the page itself: the link goes.
+    let pages = serve(&[
+        (
+            "/",
+            "<form id=f method=post action='/save'></form>
+             <a href='/next' onclick=\"document.getElementById('f').submit()\">Go</a>",
+        ),
+        ("/next", "<p>Next</p>"),
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    let result = b.click(find(&seen, Role::Link, "Go")).unwrap_err();
+    assert_eq!(result.code(), "approval_denied");
+    let now = result.observation().unwrap();
+    assert!(now.to_text().contains("Next"), "{}", now.to_text());
+    assert_eq!((pages.asked("GET /next"), pages.asked("POST")), (1, 0));
+    // And a pop-up that was opened for one goes with it.
+    let pages = serve(&[(
+        "/",
+        "<form method=post action='/order' target=pop onsubmit=\"window.open('', 'pop')\">
+             <button>Go</button></form>",
+    )]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    let result = b.click(button(&seen)).unwrap_err();
+    assert_eq!(tabs(result.observation().unwrap()), "one tab");
+    // Not one that something else is on its way to.
+    let pages = serve(&[
+        (
+            "/",
+            "<button onclick=\"const w = window.open('/next');
+                w.location = '$other/a'\">Go</button>",
+        ),
+        ("/next", "<p>Next</p>"),
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    let result = b.click(button(&seen)).unwrap_err();
+    let now = result.observation().unwrap();
+    assert!(now.to_text().contains("Next"), "{}", now.to_text());
+}
+
+#[test]
+fn a_form_for_a_new_tab_goes_though_the_page_leaves() {
+    let pages = serve(&[
+        (
+            "/",
+            "<form id=g method=post action='/order' target=_blank></form>
+             <a id=a href='/next'>x</a>
+             <button onclick=\"document.getElementById('a').click();
+                document.getElementById('g').submit()\">Go</button>",
+        ),
+        ("/next", "<p>Next</p>"),
+        ("/order", "<p>Ordered</p>"),
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Auto);
+    let now = b.click(button(&seen)).unwrap();
+    assert_eq!(tabs(&now), "tabs: t1 /next · t2 (this one)");
+    assert_eq!(pages.asked("POST /order"), 1);
+}
+
+#[test]
+fn a_tab_that_takes_long_hides_nothing_of_another() {
+    let pages = serve(&[
+        (
+            "/",
+            "<p id=p>-</p><button onclick=\"setTimeout(() =>
+                document.getElementById('p').textContent = 'done', 0)\">Go</button>",
+        ),
+        ("/slow|20000", "<p>Slow</p>"),
+    ]);
+    let config = AgentConfig {
+        settle_timeout: Duration::from_millis(300),
+        ..AgentConfig::default()
+    };
+    let mut b = AgentBrowser::new(config);
+    b.navigate(&format!("{}/", pages.base)).unwrap();
+    let slow = b.open_tab(&format!("{}/slow", pages.base)).unwrap();
+    assert_eq!(slow.settled, Some(false));
+    let back = b.select_tab(1).unwrap();
+    assert_eq!(tabs(&back), "tabs: t1 (this one) · t2 (no page)");
+    let now = b.click(button(&back)).unwrap();
+    assert_eq!(now.settled, Some(false));
+    assert!(now.to_text().contains("\"done\""), "{}", now.to_text());
+}
+
+#[test]
+fn a_wait_is_for_the_tab_it_began_in() {
+    let pages = serve(&[
+        (
+            "/",
+            "<p>Finished</p><button onclick=\"window.open('/two')\">Go</button>",
+        ),
+        (
+            "/two",
+            "<p>Two</p><script>setTimeout(() => window.close(), 9)</script>",
+        ),
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Ask);
+    b.click(button(&seen)).unwrap();
+    let wait = WaitCondition::Text("Finished".into());
+    let wait = b.begin_wait(wait, Duration::from_secs(5)).unwrap();
+    b.select_tab(1).unwrap();
+    let result = b.poll_wait(&wait).unwrap().unwrap_err();
+    assert_eq!(result.code(), "tab_switched");
+    assert!(result.hint().starts_with("Your wait ended there."));
+}

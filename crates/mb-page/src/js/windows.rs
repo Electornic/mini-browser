@@ -53,6 +53,8 @@ struct Window {
     policy: OpenerPolicy,
     /// No document has loaded in it yet.
     blank: bool,
+    /// Something is to load in it: a blank one is not there for nothing.
+    awaits: bool,
     /// A script closed it: its tab goes ([`Windows::closing`]).
     closing: bool,
 }
@@ -140,6 +142,7 @@ impl Windows {
                 origin,
                 policy,
                 blank: true,
+                awaits: false,
                 closing: false,
             },
         );
@@ -177,6 +180,19 @@ impl Windows {
 
     pub(crate) fn is_blank(&self, id: u32) -> bool {
         self.0.borrow().open.get(&id).is_some_and(|w| w.blank)
+    }
+
+    /// Nothing is in it, and nothing on its way there.
+    pub(crate) fn is_idle(&self, id: u32) -> bool {
+        let table = self.0.borrow();
+        table.open.get(&id).is_some_and(|w| w.blank && !w.awaits)
+    }
+
+    /// Something is on its way there, or no more.
+    pub(crate) fn set_awaits(&self, id: u32, awaits: bool) {
+        if let Some(window) = self.0.borrow_mut().open.get_mut(&id) {
+            window.awaits = awaits;
+        }
     }
 
     pub(crate) fn is_full(&self) -> bool {
@@ -229,7 +245,7 @@ impl Windows {
         let from = from.map(|w| (w.origin.clone(), w.policy));
         if let Some(window) = table.open.get_mut(&id) {
             (window.origin, window.policy) = from.unwrap_or_default();
-            window.blank = true;
+            (window.blank, window.awaits) = (true, false);
         }
     }
 
@@ -245,7 +261,7 @@ impl Windows {
         let parts = window.policy.parts(policy, same_origin, window.blank);
         window.origin = origin;
         window.policy = policy;
-        window.blank = false;
+        (window.blank, window.awaits) = (false, false);
         if !parts {
             return id;
         }

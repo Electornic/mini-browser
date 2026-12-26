@@ -26,7 +26,7 @@ use super::{
     new_tabs::TabRequest, policy::PolicyEvent, start_state,
 };
 use crate::{
-    chrome::ChromeExtras,
+    chrome::{ChromeExtras, TAB_STRIP_HEIGHT},
     input::{ImeEvent, TabKey, WindowInput},
     net::Url,
     palette, profile,
@@ -84,6 +84,8 @@ pub struct Tabs {
     /// Another tab came to the front since the last frame, behind the window's
     /// back ([`Self::run_behind`]). Whether the one that left was composing.
     left_unseen: Option<bool>,
+    /// The strip as the person sees it, or made it since.
+    strip_seen: StripSeen,
     hovered: Option<StripPart>,
     closed: Vec<BrowserState>,
     /// The views rebuilds behind let go of.
@@ -93,6 +95,29 @@ pub struct Tabs {
     /// The strip that was last seen to lay out: the window's width and the
     /// titles of the tabs behind.
     checked: (usize, Vec<String>),
+}
+
+/// Which tabs are on the strip and which is in front, as the window last drew
+/// it, and since when each is so.
+#[derive(Default)]
+struct StripSeen {
+    tabs: Vec<u32>,
+    front: u32,
+    tabs_since: Option<Instant>,
+    front_since: Option<Instant>,
+}
+
+impl StripSeen {
+    fn draw(&mut self, tabs: Vec<u32>, front: u32) {
+        let now = Some(Instant::now());
+        if self.tabs != tabs {
+            self.tabs_since = now;
+        }
+        if self.front != front {
+            self.front_since = now;
+        }
+        (self.tabs, self.front) = (tabs, front);
+    }
 }
 
 /// What there is to an agent's tabs. Those are the ones whose page is its
@@ -106,8 +131,8 @@ struct AgentSide {
     new_page: NewPage,
     /// The tab in which the person has something to answer.
     asks: Option<u32>,
-    /// The page the agent works in, or asks in, panicked the engine.
-    crashed: bool,
+    /// The page the agent works in, or asks in, panicked the engine: its tab.
+    crashed: Option<u32>,
     /// How many tabs it has had.
     count: u32,
     /// How often one of its became the one in use.
@@ -235,6 +260,7 @@ impl Tabs {
             strip_press: None,
             held_elsewhere: false,
             left_unseen: None,
+            strip_seen: StripSeen::default(),
             hovered: None,
             closed: Vec::new(),
             retired: Vec::new(),
@@ -260,7 +286,7 @@ impl Tabs {
             used: first.id,
             new_page: Box::new(new_page),
             asks: None,
-            crashed: false,
+            crashed: None,
             count: 1,
             turns: 1,
             events: Vec::new(),
@@ -493,6 +519,20 @@ impl Tabs {
         }
     }
 
+    /// What tab `id` of the agent's was opened from: that one's number, as long
+    /// as it is open.
+    pub fn agent_opener(&self, id: u32) -> Option<u32> {
+        let opener = self.tabs[self.agents_place(id)?].opener?;
+        Some(self.tabs[self.agents_place(opener)?].number)
+    }
+
+    /// Replay: tab `id` of the agent's was not opened from any that is there.
+    pub fn forget_agent_opener(&mut self, id: u32) {
+        if let Some(index) = self.agents_place(id) {
+            self.tabs[index].opener = None;
+        }
+    }
+
     /// Replay: the agent's next tab has this number, as when it was recorded.
     pub fn number_next_agent_tab(&mut self, number: u32) {
         if let Some(agent) = &mut self.agent {
@@ -508,25 +548,23 @@ impl Tabs {
         }
     }
 
-    /// Whether the agent's page has panicked the engine since the last call,
-    /// in a frame of the person's or behind.
-    pub fn take_agent_crash(&mut self) -> bool {
-        let agent = self.agent.as_mut();
-        agent.is_some_and(|agent| std::mem::take(&mut agent.crashed))
+    /// The tab whose page panicked the engine since the last call, in a frame
+    /// of the person's or behind, if the agent works or asks there.
+    pub fn take_agent_crash(&mut self) -> Option<u32> {
+        self.agent.as_mut()?.crashed.take()
     }
 
-    /// What is left of the agent's page is not to be used again: a new one
-    /// takes its place, on nothing. The agent's own work panicked it.
-    pub fn renew_agent(&mut self) {
-        // (It may have been another page of its that did.)
+    /// The agent's own work panicked the engine. What is left of that page is
+    /// not to be used again: a new one takes its place, on nothing. In another
+    /// tab than the one it works in that is an error page, and the answer.
+    pub fn renew_agent(&mut self) -> Option<u32> {
         let runs = self.agent.as_mut().and_then(|agent| agent.runs.take());
-        let Some(index) = self.agent_index() else {
-            return;
-        };
-        if let Some(other) = runs.and_then(|id| self.place(id))
+        let index = self.agent_index()?;
+        if let Some(other) = runs.and_then(|id| self.agents_place(id))
             && other != index
         {
             self.crash(other, true);
+            return Some(self.tabs[other].id);
         }
         if let Some(agent) = &self.agent {
             let mut page = (agent.new_page)(&self.session);
@@ -535,6 +573,7 @@ impl Tabs {
             let old = std::mem::replace(&mut self.tabs[index].page, page);
             self.closed.push(old);
         }
+        None
     }
 
     /// What the embedder adds to the chrome, from the next frame on.
@@ -598,6 +637,7 @@ impl Tabs {
         for attempt in 0..FRAME_TRIES {
             let input = if attempt == 0 { input } else { &rest };
             self.front_mut();
+            let strip = self.strip();
             let scene = self.on_front(|page| {
                 if page.is_hidden() {
                     page.come_to_front((width, height));
@@ -629,6 +669,7 @@ impl Tabs {
                 Some(_) => None,
             };
             if let Some(mut shown) = shown {
+                self.strip_seen.draw(strip.0, strip.1);
                 let front = self.tabs[self.front].id;
                 if self.serve(front, (width, height)) {
                     shown.next = Some(Duration::ZERO);
@@ -709,7 +750,9 @@ impl Tabs {
         let owner = old.owner;
         let window = old.window;
         // (The tabs it asked for go with it.)
-        old.tab_requests.clear();
+        for request in std::mem::take(&mut old.tab_requests) {
+            old.expect(&request, false);
+        }
         let size = old.script_viewport;
         let waits = !old.progressive_load;
         let _quiet = self.session.quiet_for(owner);
@@ -718,7 +761,9 @@ impl Tabs {
         let agent = self.agent.as_mut().filter(|_| owner == TabOwner::Agent);
         let new_page = match agent {
             Some(agent) => {
-                agent.crashed |= agent.used == id || agent.asks == Some(id);
+                if agent.used == id || agent.asks == Some(id) {
+                    agent.crashed = Some(id);
+                }
                 &agent.new_page
             }
             None => &self.new_page,
@@ -858,6 +903,8 @@ impl Tabs {
         if input.left_mouse_pressed {
             self.held_elsewhere = false;
         }
+        self.let_go_early(input);
+        let strip = self.strip();
         // The shortcut came first: a press in this input is the next tab's,
         // a button already down is the last one's.
         let dragging = input.left_mouse_held && !input.left_mouse_pressed;
@@ -877,6 +924,12 @@ impl Tabs {
         } else {
             self.close_what_scripts_did();
         }
+        // (What they did themselves they know, also before it is drawn.)
+        if self.strip() != strip
+            && (&self.strip_seen.tabs, self.strip_seen.front) == (&strip.0, strip.1)
+        {
+            (self.strip_seen.tabs, self.strip_seen.front) = self.strip();
+        }
         self.hovered = self.part_under(input, window_width);
         let held = input.left_mouse_held;
         if self.held_elsewhere {
@@ -886,6 +939,39 @@ impl Tabs {
         self.held_elsewhere &= held;
         routed.switched = left.is_some() || self.tabs[self.front].id != shown;
         routed
+    }
+
+    fn strip(&self) -> (Vec<u32>, u32) {
+        let ids = self.tabs.iter().map(|tab| tab.id).collect();
+        (ids, self.tabs[self.front].id)
+    }
+
+    /// A press on the strip, or a shortcut, that came before the window showed
+    /// the tabs as they are now was meant for others: a call of the agent's
+    /// opened or closed some meanwhile.
+    fn let_go_early(&mut self, input: &mut WindowInput) {
+        let Some(came) = input.came else {
+            return;
+        };
+        let (tabs, front) = self.strip();
+        let seen = &self.strip_seen;
+        let early = |since: Option<Instant>| since.is_some_and(|since| came < since);
+        let other_tabs = seen.tabs != tabs || early(seen.tabs_since);
+        let other_front = seen.front != front || early(seen.front_since);
+        let on_strip = input
+            .mouse_position
+            .is_some_and(|(_, y)| y < TAB_STRIP_HEIGHT);
+        if input.left_mouse_pressed && on_strip && other_tabs {
+            input.left_mouse_pressed = false;
+            self.strip_press = None;
+            self.held_elsewhere = true;
+        }
+        let meant = match input.tab_key {
+            Some(TabKey::New) => false,
+            Some(TabKey::Close) => other_front,
+            _ => other_tabs || other_front,
+        };
+        input.tab_key.take_if(|_| meant);
     }
 
     /// When a tab behind next has something to do, for a window that calls
@@ -1176,7 +1262,8 @@ impl Tabs {
             let there = opener.is_some_and(|page| {
                 page.document_generation() == document || page.holds_for(tab.page.window)
             });
-            tab.page.blank && !tab.page.has_pending_navigation() && !there
+            let idle = tab.page.windows().is_idle(tab.page.window);
+            tab.page.blank && idle && !tab.page.has_pending_navigation() && !there
         };
         closing.extend(self.tabs.iter().filter(left).map(|tab| tab.page.window));
         closing

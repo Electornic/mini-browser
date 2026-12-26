@@ -9,7 +9,8 @@
 use std::process::ExitCode;
 
 use mb_agent::{
-    AgentBrowser, AgentConfig, AgentError, ApproveMode, ClockMode, ObserveOptions, Scope,
+    AgentBrowser, AgentConfig, AgentError, ApproveMode, ClockMode, ObserveOptions, Scope, StartTab,
+    StartTabs,
 };
 use mb_page::dom::NodeId;
 use serde_json::Value;
@@ -297,18 +298,18 @@ fn start_browser(header: &Value, options: &ReplayOptions) -> Result<AgentBrowser
     }
     if let Some(tabs) = header["tabs"].as_array() {
         let number = |tab: &Value| tab.as_u64().and_then(|n| u32::try_from(n).ok());
-        let mut open = Vec::new();
-        for tab in tabs {
-            match (number(&tab["tab"]), tab["url"].as_str()) {
-                (Some(1), Some(url)) => {
-                    let _ = browser.open_start_page(url);
-                }
-                (Some(number), Some(url)) => open.push((number, url.to_string())),
-                // (An empty one is empty in a replay, too: nothing is lost.)
-                _ => {}
-            }
-        }
-        browser.open_start_tabs(&open, number(&header["tab"]).unwrap_or(1));
+        let open = tabs.iter().filter_map(|tab| {
+            Some(StartTab {
+                number: number(&tab["tab"])?,
+                url: tab["url"].as_str().map(String::from),
+                opener: number(&tab["opener"]),
+            })
+        });
+        browser.open_start_tabs(&StartTabs {
+            open: open.collect(),
+            used: number(&header["tab"]).unwrap_or(1),
+            last: number(&header["last_tab"]).unwrap_or(1),
+        });
     }
     Ok(browser)
 }
@@ -971,6 +972,65 @@ mod tests {
         let path = worker.recording().unwrap().file.unwrap();
         drop(worker);
         assert_eq!(replay(&options(&path)).unwrap(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_recording_opens_its_tabs_as_they_were() {
+        const HOME: &str = "<html><body><p>First</p>
+            <button onclick=\"window.open('/next')\">Two</button>
+            <button onclick=\"window.w = window.open('')\">Empty</button>
+            <button onclick=\"window.w.location = '/next'\">Fill</button></body></html>";
+        let base = server(Arc::new(Mutex::new(HOME.into())));
+        let dir = std::env::temp_dir().join(format!("mb-replay-{}-as-were/", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut worker = headless_with_log(&dir.join("x"));
+        worker.stop_recording();
+        let tab = |action| Request::Tabs(action);
+        let page = worker.process(&Request::Navigate {
+            url: format!("{base}/"),
+        });
+        let (two, empty) = (id_in(&page, "\"Two\""), id_in(&page, "\"Empty\""));
+        worker.process(&Request::Click { id: empty });
+        worker.process(&tab(TabsAction::Select { tab: 1 }));
+        worker.process(&Request::Click { id: two });
+        // (Its address with all of it: `/next` alone is another page.)
+        for action in [
+            TabsAction::Open {
+                url: format!("{base}/next?page=2"),
+            },
+            TabsAction::Open {
+                url: format!("{base}/next"),
+            },
+            // The last one is closed again; one that t1 opened is in use.
+            TabsAction::Close { tab: 5 },
+            TabsAction::Select { tab: 3 },
+        ] {
+            let reply = worker.process(&tab(action));
+            assert!(matches!(reply, Reply::Observation { .. }), "{reply:?}");
+        }
+        worker.record_into(&dir);
+        let steps = [
+            (tab(TabsAction::List), "t2 (empty)"),
+            (tab(TabsAction::Close { tab: 3 }), "t1 (this one)"),
+            (tab(TabsAction::Select { tab: 4 }), "First"),
+            (
+                tab(TabsAction::Open {
+                    url: format!("{base}/next"),
+                }),
+                "t6 (this one)",
+            ),
+        ];
+        for (request, says) in steps {
+            let Reply::Observation { browser, page } = worker.process(&request) else {
+                panic!("{request:?}");
+            };
+            let said = browser + &page;
+            assert!(said.contains(says), "{says}: {said}");
+        }
+        let path = worker.recording().unwrap().file.unwrap();
+        drop(worker);
+        assert_eq!(replay(&options(&path)).unwrap(), 4);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

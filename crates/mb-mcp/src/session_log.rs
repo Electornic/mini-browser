@@ -11,7 +11,9 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use mb_agent::{AgentBrowser, ApproveMode, ElementObservation, ElementValue, Observation, TabLine};
+use mb_agent::{
+    AgentBrowser, ApproveMode, ElementObservation, ElementValue, Observation, StartTab, StartTabs,
+};
 use mb_page::dom::NodeId;
 use serde_json::{Map, Value, json};
 
@@ -161,14 +163,16 @@ impl SessionLog {
         self
     }
 
-    /// The agent's tabs then, if it had several.
-    pub fn with_tabs(mut self, tabs: &[TabLine]) -> Self {
-        if tabs.len() > 1 {
-            let one = |tab: &TabLine| json!({"tab": tab.number, "url": tab.url});
-            self.header["tabs"] = tabs.iter().map(one).collect();
+    /// The agent's tabs then, if it has had several.
+    pub fn with_tabs(mut self, tabs: &StartTabs) -> Self {
+        if tabs.last > 1 {
+            let one =
+                |tab: &StartTab| json!({"tab": tab.number, "url": tab.url, "opener": tab.opener});
+            self.header["tabs"] = tabs.open.iter().map(one).collect();
             // (Where `start_url` is: the one in use.)
-            let used = tabs.iter().find(|tab| tab.used);
-            self.header["tab"] = json!(used.map(|tab| tab.number));
+            self.header["tab"] = json!(tabs.used);
+            // (A number is not used again.)
+            self.header["last_tab"] = json!(tabs.last);
         }
         self
     }
@@ -379,9 +383,9 @@ pub fn result_record(browser: &mut AgentBrowser, reply: &Reply) -> Value {
     record.insert("url".into(), json!(snapshot.url));
     record.insert("title".into(), json!(snapshot.title));
     if snapshot_tabs.len() > 1 {
-        let lines = snapshot_tabs.iter().map(|tab| match (&tab.url, tab.used) {
-            (_, true) => format!("t{} (in use)", tab.number),
-            (url, false) => format!("t{} {}", tab.number, url.as_deref().unwrap_or("(empty)")),
+        let lines = snapshot_tabs.iter().map(|tab| match tab.used {
+            true => format!("t{} (in use)", tab.number),
+            false => format!("t{} {}", tab.number, tab.place()),
         });
         record.insert("tabs".into(), json!(lines.collect::<Vec<_>>()));
     }

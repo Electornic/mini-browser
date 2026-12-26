@@ -161,6 +161,24 @@ pub struct Observation {
     pub notes: Vec<String>,
 }
 
+/// The agent's tabs when a recording begins, for a replay to open them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartTabs {
+    pub open: Vec<StartTab>,
+    /// The numbers of the one in use, and of the last one there was.
+    pub used: u32,
+    pub last: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartTab {
+    pub number: u32,
+    /// All of it; `None`: nothing is there.
+    pub url: Option<String>,
+    /// The tab it was opened from, if that is still there.
+    pub opener: Option<u32>,
+}
+
 /// A tab of the agent's, for the trusted block: no words of its page's (a
 /// title), and of its address what comes before the query.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,15 +187,28 @@ pub struct TabLine {
     /// The one this observation is of.
     pub used: bool,
     pub url: Option<String>,
+    /// Nothing was opened there yet.
+    pub empty: bool,
+}
+
+impl TabLine {
+    /// What is there: its address.
+    pub fn place(&self) -> &str {
+        match &self.url {
+            Some(url) => url,
+            None if self.empty => "(empty)",
+            // (It is on its way, or did not open.)
+            None => "(no page)",
+        }
+    }
 }
 
 impl fmt::Display for TabLine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "t{}", self.number)?;
-        match &self.url {
-            _ if self.used => f.write_str(" (this one)"),
-            Some(url) => write!(f, " {url}"),
-            None => f.write_str(" (empty)"),
+        match self.used {
+            true => f.write_str(" (this one)"),
+            false => write!(f, " {}", self.place()),
         }
     }
 }
