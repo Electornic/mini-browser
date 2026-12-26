@@ -116,6 +116,11 @@ impl BrowserState {
         };
         let before = fragment(&self.current_url);
         self.sync_url_from_js();
+        // (Also over what is being typed there, as for another document.)
+        if let Some(url) = &self.current_url {
+            self.address_input = url.to_string();
+        }
+        self.address_bar_selected = false;
         if fragment(&self.current_url) != before {
             self.indicate_fragment();
         }

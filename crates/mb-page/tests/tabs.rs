@@ -746,4 +746,15 @@ fn back_and_forward_show_the_pages_own_address() {
     for path in ["/a", "/b", "/c"] {
         assert_eq!(act(&mut page, forward()), at(path));
     }
+    // Within a document too, also with the keys in the address bar.
+    page.js
+        .execute("history.pushState(null, '', '/c/2')")
+        .unwrap();
+    let type_there = WindowInput {
+        focus_address_bar: true,
+        typed: "x".into(),
+        ..WindowInput::default()
+    };
+    assert_eq!(act(&mut page, type_there), "x");
+    assert_eq!(act(&mut page, back()), at("/c"));
 }
