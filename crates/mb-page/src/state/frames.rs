@@ -396,7 +396,7 @@ impl BrowserState {
                 asked = std::mem::take(&mut page.frame_navigations);
                 unopened = std::mem::take(&mut page.unopened);
                 // (A link in it went to a place in it.)
-                self.frames.repaint |= page.frames.repaint;
+                self.frames.repaint |= page.frames.repaint || page.place_is_due();
             }
             self.hear_from_frame(slot.node, asked);
             self.hear_unopened(unopened);
@@ -737,6 +737,7 @@ impl BrowserState {
             (view, href)
         } else {
             let view = self.build_or_reuse_view(width, window_height, false);
+            self.go_to_due_place(&view);
             self.clamp_scroll(window_height, view.document_height);
             self.update_frames(&view, &WindowInput::default());
             (view, None)

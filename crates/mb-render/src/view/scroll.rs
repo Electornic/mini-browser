@@ -519,6 +519,10 @@ pub enum ScrollAlign {
     End,
     /// Leave it when it fits, else the nearer edge.
     Nearest,
+    /// `Start` for a `#fragment`: of a box that a clip hides (a folded
+    /// one, a heading for screen readers) the place still counts, at the
+    /// clip's nearest edge.
+    Place,
 }
 
 /// [`scroll_plan`] from the frame's offsets (compat round 5 1c): a
@@ -533,10 +537,16 @@ pub fn scroll_plan_from(
     rect: layout::Rect,
     align: ScrollAlign,
 ) -> ScrollPlan {
+    let cut = |rect, clip| {
+        cut(rect, clip).or_else(|| match (align, rect, clip) {
+            (ScrollAlign::Place, Some(rect), Some(clip)) => Some(at_edge(rect, clip)),
+            _ => None,
+        })
+    };
     let Some(member) = scrolls.member(node) else {
         return ScrollPlan {
             steps: Vec::new(),
-            visible: clips.visible_rect(node, rect),
+            visible: cut(Some(rect), clips.clip_of(node)),
         };
     };
     let mut steps = Vec::new();
@@ -564,7 +574,7 @@ pub fn scroll_plan_from(
         let offset = match align {
             ScrollAlign::CentreIfNeeded | ScrollAlign::Nearest if fits => current,
             ScrollAlign::CentreIfNeeded | ScrollAlign::Center => centre,
-            ScrollAlign::Start => start,
+            ScrollAlign::Start | ScrollAlign::Place => start,
             ScrollAlign::End => end,
             ScrollAlign::Nearest if now_top < port.y => start,
             ScrollAlign::Nearest => end,
@@ -577,10 +587,20 @@ pub fn scroll_plan_from(
             y: shown.y - offset,
             ..shown
         };
-        visible = cut(layout::clip::intersect(moved, port), scroll_box.local_clip);
+        visible = cut(cut(Some(moved), Some(port)), scroll_box.local_clip);
         container = scroll_box.parent;
     }
     ScrollPlan { steps, visible }
+}
+
+/// The point of `clip` nearest to `rect`, a pixel in size.
+fn at_edge(rect: layout::Rect, clip: layout::Rect) -> layout::Rect {
+    layout::Rect {
+        x: rect.x.min(clip.x + clip.width).max(clip.x),
+        y: rect.y.min(clip.y + clip.height).max(clip.y),
+        width: 1.0,
+        height: 1.0,
+    }
 }
 
 fn cut(rect: Option<layout::Rect>, clip: Option<layout::Rect>) -> Option<layout::Rect> {
@@ -604,7 +624,10 @@ pub fn node_page_rect(layout_root: &layout::LayoutBox, node: NodeId) -> Option<l
     out
 }
 
-fn for_each_page_rect(layout_root: &layout::LayoutBox, mut see: impl FnMut(NodeId, layout::Rect)) {
+pub(super) fn for_each_page_rect(
+    layout_root: &layout::LayoutBox,
+    mut see: impl FnMut(NodeId, layout::Rect),
+) {
     for (layout_box, transform) in render::paint_order(layout_root) {
         // Not a generated box (compat round 5 4a — its host's id, not its
         // host's geometry).
@@ -635,7 +658,7 @@ fn for_each_page_rect(layout_root: &layout::LayoutBox, mut see: impl FnMut(NodeI
     }
 }
 
-fn union(a: layout::Rect, b: layout::Rect) -> layout::Rect {
+pub(super) fn union(a: layout::Rect, b: layout::Rect) -> layout::Rect {
     let (x, y) = (a.x.min(b.x), a.y.min(b.y));
     layout::Rect {
         x,
@@ -643,123 +666,6 @@ fn union(a: layout::Rect, b: layout::Rect) -> layout::Rect {
         width: (a.x + a.width).max(b.x + b.width) - x,
         height: (a.y + a.height).max(b.y + b.height) - y,
     }
-}
-
-/// Where the element a `#fragment` names is: the box to scroll to, and the
-/// node whose box it is (or moves with). `None` when it isn't rendered.
-///
-/// An empty anchor (`<a name="x"></a>`) has no box, or one without height at
-/// the foot of its line. Its place is what comes next beside it, else its
-/// line, else the end of what comes before.
-pub fn fragment_place(
-    layout_root: &layout::LayoutBox,
-    node: NodeId,
-) -> Option<(NodeId, layout::Rect)> {
-    let path = styled_path(layout_root.styled_node()?, node)?;
-    if path.iter().any(|n| layout::is_display_none(n)) {
-        return None;
-    }
-    let mut rects: std::collections::HashMap<NodeId, layout::Rect> = Default::default();
-    for_each_page_rect(layout_root, |id, rect| {
-        rects
-            .entry(id)
-            .and_modify(|seen| *seen = union(*seen, rect))
-            .or_insert(rect);
-    });
-    let (&target, around) = path.split_last()?;
-    let own = rects.get(&target.node_id).copied();
-    if let Some(own) = own
-        && (own.height > 0.0 || !layout::is_inline_level(target))
-    {
-        return Some((target.node_id, with_area(own)));
-    }
-    // In document order, no further than the box that holds it.
-    let mut inside = target;
-    let next = first_box(target.children.iter(), &rects);
-    let mut found = next.map(|n| (n.node_id, rects[&n.node_id]));
-    let mut before = None;
-    for &parent in around.iter().rev() {
-        let at = parent
-            .children
-            .iter()
-            .position(|c| std::ptr::eq(c, inside))?;
-        let (ahead, behind) = (&parent.children[..at], &parent.children[at + 1..]);
-        found = found
-            .or_else(|| first_box(behind.iter(), &rects).map(|n| (n.node_id, rects[&n.node_id])));
-        before = before.or_else(|| {
-            let last = ahead.iter().rev().find(|n| has_place(n, &rects))?;
-            let rect = rects[&last.node_id];
-            let foot = layout::Rect {
-                y: rect.y + rect.height,
-                height: 0.0,
-                ..rect
-            };
-            // (Text and the like: on its line.)
-            let inline = layout::is_inline_level(last);
-            Some((last.node_id, if inline { rect } else { foot }))
-        });
-        inside = parent;
-        if rects.contains_key(&parent.node_id) {
-            break;
-        }
-    }
-    found
-        .or(before)
-        .or(own.map(|own| (target.node_id, own)))
-        .or_else(|| Some((inside.node_id, *rects.get(&inside.node_id)?)))
-        .map(|(id, rect)| (id, with_area(rect)))
-}
-
-/// A box without area is cut away by the first clip.
-fn with_area(rect: layout::Rect) -> layout::Rect {
-    layout::Rect {
-        width: rect.width.max(1.0),
-        height: rect.height.max(1.0),
-        ..rect
-    }
-}
-
-/// From `root` to `node`. (No recursion: page trees can be deep.)
-fn styled_path(root: &style::StyledNode, node: NodeId) -> Option<Vec<&style::StyledNode>> {
-    let mut path: Vec<&style::StyledNode> = Vec::new();
-    let mut stack = vec![(root, 0)];
-    while let Some((at, depth)) = stack.pop() {
-        path.truncate(depth);
-        path.push(at);
-        // (A `display: contents` element: the first of what it holds.)
-        let is_it = at.node_id == node || at.contents_ancestors.contains(&node);
-        if is_it && !at.is_generated() {
-            return Some(path);
-        }
-        stack.extend(at.children.iter().rev().map(|child| (child, depth + 1)));
-    }
-    None
-}
-
-fn has_place(
-    node: &style::StyledNode,
-    rects: &std::collections::HashMap<NodeId, layout::Rect>,
-) -> bool {
-    !node.is_generated()
-        && !layout::is_out_of_flow(node)
-        && rects.get(&node.node_id).is_some_and(|r| r.height > 0.0)
-}
-
-/// The first in-flow box of `nodes` and what they hold, in document order.
-fn first_box<'a>(
-    nodes: impl DoubleEndedIterator<Item = &'a style::StyledNode>,
-    rects: &std::collections::HashMap<NodeId, layout::Rect>,
-) -> Option<&'a style::StyledNode> {
-    let mut stack: Vec<_> = nodes.rev().collect();
-    while let Some(node) = stack.pop() {
-        if has_place(node, rects) {
-            return Some(node);
-        }
-        if !layout::is_out_of_flow(node) {
-            stack.extend(node.children.iter().rev());
-        }
-    }
-    None
 }
 
 /// The frame's link targets with element scrolling applied (compat round

@@ -124,11 +124,19 @@ impl BrowserState {
     /// let go without a click — here and in its frames. None of it is the
     /// person's act: whoever changed the tab, they answered nothing here.
     pub(super) fn leave_front(&mut self) {
+        // Its handlers run here, before a frame of it: after a tab behind had
+        // its turn, that one's fonts are in.
+        self.sync_fonts();
         if let Some(node) = self.composition.as_ref().map(|c| c.node) {
             self.end_composition(node);
         }
         self.address_composing = 0;
         self.dispatch_pointer(&input::WindowInput::default(), None, None, None);
+        // Its style too: it is laid out behind, and another document may land
+        // there.
+        self.hovered_node = None;
+        // The first frame back finds it again: the next is to show it.
+        self.pointer.hover_stale = true;
         self.frame_aim = super::frames::Aim::default();
         self.frames.leave_front();
     }

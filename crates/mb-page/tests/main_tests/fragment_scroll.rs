@@ -207,13 +207,7 @@ fn back_and_forward_return_to_where_the_page_was() {
     frame(&mut b);
     let there = b.scroll_offset;
     assert_eq!(there, 1320.0);
-    act_key(
-        &mut b,
-        input::WindowInput {
-            back_pressed: true,
-            ..input::WindowInput::default()
-        },
-    );
+    go_back(&mut b);
     assert_eq!((b.scroll_offset, boxed(&mut b).as_str()), (100.0, "0"));
     act_key(
         &mut b,
@@ -231,4 +225,230 @@ fn back_and_forward_return_to_where_the_page_was() {
     frame(&mut b);
     assert_eq!(act_url(&b), ACT_BASE);
     assert_eq!(b.scroll_offset, there);
+}
+
+/// 1000px, the link, 1000px, `place` (its top at 2020), 2000px: scrolled to
+/// 900, then the link pressed.
+fn pressed_for(place: &str) -> BrowserState {
+    let far = r#"<div class="far"></div>"#;
+    let mut b = frag_page(&format!(
+        r##"{far}<a id="go" href="#here">Go</a>{far}{place}{far}{far}"##
+    ));
+    b.scroll_offset = 900.0;
+    frame(&mut b);
+    press_link(&mut b, "go");
+    b
+}
+
+/// `:target` opens many a menu and dialog. The page's scroll doesn't move
+/// what is fixed to the window.
+#[test]
+fn a_place_fixed_to_the_window_leaves_the_page() {
+    for inside in [
+        r#"<div id="here" style="position: fixed; top: 200px; height: 90px">m</div>"#,
+        r#"<div style="position: fixed; top: 200px"><p id="here">m</p></div>"#,
+    ] {
+        assert_eq!(pressed_for(inside).scroll_offset, 900.0, "{inside}");
+    }
+    // A box in it still scrolls.
+    let mut b = pressed_for(concat!(
+        r#"<div style="position: fixed; top: 200px"><div id="box"><div style="height: 300px"></div>"#,
+        r#"<div id="here" style="height: 300px">m</div></div></div>"#
+    ));
+    assert_eq!(b.scroll_offset, 900.0);
+    let boxed = act_js(&mut b, "document.getElementById('box').scrollTop");
+    assert_eq!(boxed, "300");
+}
+
+#[test]
+fn a_place_that_a_clip_hides_is_still_a_place() {
+    for place in [
+        concat!(
+            r#"<h2 id="here" style="position: absolute; width: 1px; height: 1px; margin: 0; "#,
+            r#"overflow: hidden; clip: rect(0 0 0 0)">For screen readers</h2>"#
+        ),
+        r#"<div style="max-height: 0; overflow: hidden"><h3 id="here">folded</h3></div>"#,
+        concat!(
+            r#"<div style="display: flex; overflow-x: auto; width: 300px">"#,
+            r#"<div style="flex: 0 0 300px; height: 180px">1</div>"#,
+            r#"<div id="here" style="flex: 0 0 300px; height: 180px">2</div></div>"#
+        ),
+    ] {
+        assert_eq!(pressed_for(place).scroll_offset, 2020.0, "{place}");
+    }
+}
+
+/// Anchors are put above their heading to stop short of a header that stays
+/// on top.
+#[test]
+fn an_empty_anchor_moved_up_is_where_it_was_moved_to() {
+    for place in [
+        concat!(
+            r#"<div style="position: relative"><span id="here" "#,
+            r#"style="position: absolute; top: -80px"></span><p>T</p></div>"#
+        ),
+        r#"<p><a id="here" style="position: relative; top: -80px"></a>T</p>"#,
+        r#"<p>T<a id="here" style="position: relative; top: -80px"></a></p>"#,
+    ] {
+        assert_eq!(pressed_for(place).scroll_offset, 1940.0, "{place}");
+    }
+}
+
+#[test]
+fn an_empty_anchor_in_a_long_text_is_on_its_line() {
+    // Ten lines of 20px.
+    let line = |n: usize| format!("line {n}<br>");
+    let text: String = (0..9).map(line).collect();
+    let style = "height: auto; line-height: 20px";
+    for (rest, y) in [
+        (r#"last<a id="here"></a>"#, 180.0),
+        (r#"<b>last</b><a id="here"></a> words"#, 180.0),
+        (r#"last<a id="here"></a><br>more"#, 180.0),
+        (r#"<a id="here"></a>last"#, 180.0),
+    ] {
+        let b = pressed_for(&format!(r#"<p style="{style}">{text}{rest}</p>"#));
+        assert_eq!(b.scroll_offset, 2020.0 + y, "{rest}");
+    }
+}
+
+#[test]
+fn a_box_without_a_box_of_its_own_is_what_shows_of_it() {
+    let b = pressed_for(concat!(
+        r#"<div id="here" style="display: contents"><p style="display: none">hidden</p>"#,
+        "<p>shown</p></div>"
+    ));
+    assert_eq!(b.scroll_offset, 2020.0);
+}
+
+fn go_back(b: &mut BrowserState) {
+    act_key(
+        b,
+        input::WindowInput {
+            back_pressed: true,
+            ..input::WindowInput::default()
+        },
+    );
+}
+
+#[test]
+fn the_same_link_twice_is_one_step_back() {
+    let mut b = pressed_for(r#"<p id="here">T</p>"#);
+    assert_eq!(b.scroll_offset, 2020.0);
+    act_js(
+        &mut b,
+        "var hashes = 0; window.onhashchange = function () { hashes++; }",
+    );
+    b.scroll_offset = 950.0;
+    frame(&mut b);
+    press_link(&mut b, "go");
+    assert_eq!(b.scroll_offset, 2020.0);
+    assert_eq!(act_js(&mut b, "hashes + ' ' + history.length"), "\"0 2\"");
+    go_back(&mut b);
+    assert_eq!(act_url(&b), ACT_BASE);
+    assert_eq!(b.scroll_offset, 900.0);
+}
+
+/// An entry of the same address a script made (a dialog's, say).
+#[test]
+fn back_from_an_entry_of_the_same_address_returns_too() {
+    let mut b = pressed_for(r#"<p id="here">T</p>"#);
+    act_js(
+        &mut b,
+        "history.pushState({ open: 1 }, ''); window.scrollTo(0, 100)",
+    );
+    frame(&mut b);
+    assert_eq!(b.scroll_offset, 100.0);
+    go_back(&mut b);
+    assert_eq!(b.scroll_offset, 2020.0);
+}
+
+/// An app draws the view of each address on `popstate`: the place is on
+/// what it drew, not on the short view that was left.
+#[test]
+fn back_returns_on_a_page_that_popstate_drew_again() {
+    let mut b = frag_page(concat!(
+        r#"<div id="app"></div><script>function draw() {"#,
+        " document.getElementById('app').innerHTML = location.hash === '#x' ? 'detail' :",
+        r##" '<div style="height: 3000px"></div><a id="go" href="#x">Go</a>' +"##,
+        r#" '<div style="height: 3000px"></div>'; }"#,
+        " window.addEventListener('popstate', draw); draw();</script>"
+    ));
+    b.scroll_offset = 2900.0;
+    frame(&mut b);
+    press_link(&mut b, "go");
+    frame(&mut b);
+    assert_eq!(b.scroll_offset, 0.0);
+    go_back(&mut b);
+    assert_eq!(b.scroll_offset, 2900.0);
+}
+
+#[test]
+fn a_place_near_the_end_is_measured_in_the_window_as_it_is() {
+    let mut b = frag_page(concat!(
+        r##"<a id="go" href="#one">One</a><div class="far"></div><div class="far"></div>"##,
+        r#"<div id="one" class="place">1</div><div style="height: 350px"></div>"#
+    ));
+    // (A window's fast path: a resize alone keeps the view.)
+    b.set_progressive_load(true);
+    let point = Some((10.0, CHROME_HEIGHT + 10.0));
+    let click = |b: &mut BrowserState, height: usize| {
+        for (pressed, held) in [(false, false), (true, true), (false, false)] {
+            let _ = b.display_list(
+                800,
+                height,
+                &input::WindowInput {
+                    mouse_position: point,
+                    left_mouse_pressed: pressed,
+                    left_mouse_held: held,
+                    ..input::WindowInput::default()
+                },
+            );
+        }
+    };
+    click(&mut b, 1000);
+    b.scroll_offset = 0.0;
+    click(&mut b, 300 + CHROME_HEIGHT as usize);
+    assert_eq!(b.scroll_offset, 2020.0);
+}
+
+/// Many links pressed in one frame lay the page out once more, not once
+/// each; the last one is where it goes.
+#[test]
+fn many_links_in_one_frame_are_measured_once() {
+    let mut b = frag_page(concat!(
+        r##"<a id="a" href="#one">1</a><a id="b" href="#two">2</a><div class="far"></div>"##,
+        r#"<div id="one" class="place">1</div><div class="far"></div>"#,
+        r#"<div id="two" class="place">2</div><div class="far"></div>"#
+    ));
+    act_js(
+        &mut b,
+        "['a', 'b', 'a', 'b'].forEach(function (id) { document.getElementById(id).click(); })",
+    );
+    frame(&mut b);
+    assert_eq!(b.scroll_offset, 1040.0, "the first");
+    assert_eq!(b.next_frame_delay(0), Some(std::time::Duration::ZERO));
+    frame(&mut b);
+    assert_eq!(b.scroll_offset, 2080.0, "the last");
+    frame(&mut b);
+    assert_eq!(b.next_frame_delay(0), None);
+}
+
+/// A page that goes on to the next place in each `hashchange` doesn't keep
+/// the window drawing for ever.
+#[test]
+fn a_page_that_never_stops_going_places_gets_no_frames_of_its_own() {
+    let mut b = frag_page(concat!(
+        r##"<a id="a" href="#one">1</a><a id="b" href="#two">2</a><div class="far"></div>"##,
+        r#"<div id="one" class="place">1</div><div id="two" class="place">2</div>"#,
+        r#"<div class="far"></div><script>window.addEventListener('hashchange', function () {"#,
+        " document.getElementById(location.hash === '#one' ? 'b' : 'a').click(); });</script>"
+    ));
+    act_js(&mut b, "document.getElementById('a').click()");
+    let mut frames = 0;
+    frame(&mut b);
+    while b.next_frame_delay(0) == Some(std::time::Duration::ZERO) {
+        frame(&mut b);
+        frames += 1;
+        assert!(frames < 20, "still going");
+    }
 }

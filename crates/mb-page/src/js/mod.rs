@@ -181,7 +181,7 @@ pub struct InlineHandler {
 
 pub(crate) use activation::MAX_QUEUED;
 pub use activation::{ActivationAction, QueuedAction};
-pub use scroll::{ScrollBoxModel, ScrollWrite};
+pub use scroll::{KeptScroll, ScrollBoxModel, ScrollWrite};
 
 /// A pointer / mouse event's fields (compat round 5 1b —
 /// [`JsRuntime::pointer_event`]).
@@ -805,7 +805,11 @@ impl JsRuntime {
         self.drain_pending_jobs();
     }
 
-    fn call_hook<A: for<'js> rquickjs::function::IntoArgs<'js>>(&self, name: &str, args: A) {
+    pub(super) fn call_hook<A: for<'js> rquickjs::function::IntoArgs<'js>>(
+        &self,
+        name: &str,
+        args: A,
+    ) {
         self.context.with(|ctx| {
             if let Ok(hook) = ctx.globals().get::<_, Function<'_>>(name) {
                 let _ = crate::js::survey_hooks::keep_stop(&ctx, hook.call::<_, ()>(args));
@@ -1123,6 +1127,11 @@ impl JsRuntime {
     /// The scrolls scripts asked for since the last call, in order.
     pub fn take_scroll_writes(&self) -> Vec<ScrollWrite> {
         std::mem::take(&mut self.scroll.borrow_mut().writes)
+    }
+
+    /// Where history went back to, if the last layout was too short for it.
+    pub fn take_kept_scroll(&self) -> Option<KeptScroll> {
+        self.scroll.borrow_mut().kept.take()
     }
 
     /// Returns a clone of the shared DOM handle. Mainly useful in tests

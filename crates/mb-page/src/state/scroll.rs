@@ -35,7 +35,7 @@ use crate::{
     view::{self, DocumentView, ScrollAlign},
 };
 
-use super::{BrowserState, events::clamped_scroll};
+use super::{BrowserState, events::clamped_scroll, place::Due};
 
 /// Wheel ticks → CSS px (the page's own step).
 pub(super) const PX_PER_WHEEL_TICK: f32 = 24.0;
@@ -136,9 +136,12 @@ impl BrowserState {
     /// Apply what scripts scrolled since the last call (`js/scroll.rs`).
     pub(super) fn sync_scroll_from_js(&mut self) {
         let writes = self.js.take_scroll_writes();
-        if writes.is_empty() {
+        let kept = self.js.take_kept_scroll();
+        if writes.is_empty() && kept.is_none() {
             return;
         }
+        // (Newer than what waits for the next layout.)
+        self.place.due = kept.map(Due::Kept);
         let view = self.cached_view.as_ref().map(|c| c.view.clone());
         for write in writes {
             match write {
@@ -173,7 +176,7 @@ impl BrowserState {
     }
 
     /// `rect`: a box that moves as `id`'s do.
-    fn scroll_rect_into_view(
+    pub(super) fn scroll_rect_into_view(
         &mut self,
         view: &DocumentView,
         id: NodeId,
@@ -199,59 +202,14 @@ impl BrowserState {
         let top = self.scroll_offset;
         let fits = shown.y >= top && shown.y + shown.height <= top + height;
         self.scroll_offset = match align {
-            ScrollAlign::Start => shown.y,
+            _ if view.scrolls.is_fixed(id) && align == ScrollAlign::Place => top,
+            ScrollAlign::Start | ScrollAlign::Place => shown.y,
             ScrollAlign::Center => shown.y + shown.height / 2.0 - height / 2.0,
             ScrollAlign::End => shown.y + shown.height - height,
             ScrollAlign::Nearest | ScrollAlign::CentreIfNeeded if fits => top,
             ScrollAlign::Nearest | ScrollAlign::CentreIfNeeded if shown.y < top => shown.y,
             ScrollAlign::Nearest | ScrollAlign::CentreIfNeeded => shown.y + shown.height - height,
         };
-    }
-
-    /// Scroll to the current URL's fragment (HTML "scroll to the
-    /// fragment"): its element's top to the top of every box it scrolls in,
-    /// an empty one or `#top` to the top of the page; one that names nothing
-    /// scrolls nothing. Scripts see it at once.
-    pub(super) fn scroll_to_fragment(&mut self) {
-        // What scripts scrolled before this.
-        self.sync_scroll_from_js();
-        let Some(cached) = &self.cached_view else {
-            return;
-        };
-        let place = {
-            let document = self.parsed_document.borrow();
-            let fragment = self
-                .current_url
-                .as_ref()
-                .and_then(|u| u.path.split_once('#'));
-            match document.target() {
-                Some(id) => Some(id),
-                None if fragment
-                    .is_some_and(|(_, f)| f.is_empty() || f.eq_ignore_ascii_case("top")) =>
-                {
-                    None
-                }
-                None => return,
-            }
-        };
-        // As the click left the page (a menu it closed, `:target` itself):
-        // the next frame finds this layout made.
-        let width = cached.viewport_width;
-        let height = cached.page_height + CHROME_HEIGHT as usize;
-        let active = cached.active;
-        let view = self.build_or_reuse_view(width, height, active);
-        match place {
-            Some(id) => {
-                if let Some((id, rect)) = view::fragment_place(&view.layout_root, id) {
-                    self.scroll_rect_into_view(&view, id, rect, ScrollAlign::Start);
-                }
-            }
-            None => self.scroll_offset = 0.0,
-        }
-        self.clamp_scroll(height, view.document_height);
-        self.push_scroll_to_js(&view, width, height);
-        // Shown, and told to the page, by a frame of its own.
-        self.frames.repaint = true;
     }
 
     /// The rendering step's `scroll` events (before rAF): one per

@@ -70,10 +70,11 @@
         entries[index] = { state: normState(state), url: resolved };
     };
 
-    // Returns whether it moved. Traversing between entries that differ
-    // only in the fragment also returns to where the page was scrolled and
-    // fires hashchange (after popstate, as browsers do). An app's own
-    // entries (another path) show another view, whose place only it knows.
+    // Returns whether it moved. Traversing between entries of one address
+    // up to the fragment also returns to where the page was scrolled, and
+    // fires hashchange when the fragment differs (after popstate, as
+    // browsers do). An app's own entries (another path) show another view,
+    // whose place only it knows.
     function go(delta) {
         delta = delta | 0;
         if (delta === 0) return false;
@@ -87,10 +88,11 @@
         if (entry.url != null) globalThis.__mb_loc_set(entry.url);
         var to = globalThis.location.href;
         globalThis.__mb_dispatch_global('window', 'popstate', { state: entry.state });
-        if (withoutHash(from) === withoutHash(to) && hashOf(from) !== hashOf(to)) {
-            if (entry.scroll && entries[index] === entry && history.scrollRestoration !== 'manual') {
-                returnScroll(entry.scroll);
-            }
+        if (withoutHash(from) !== withoutHash(to)) return true;
+        if (entry.scroll && entries[index] === entry && history.scrollRestoration !== 'manual') {
+            returnScroll(entry.scroll);
+        }
+        if (hashOf(from) !== hashOf(to)) {
             globalThis.__mb_dispatch_global('window', 'hashchange', { oldURL: from, newURL: to });
         }
         return true;
@@ -119,8 +121,11 @@
         var from = globalThis.location.href;
         var to = globalThis.__mb_loc_set(String(href));
         if (to === '') return;
-        push(null, to);
+        // (The same link again: the entry it made is the one it is on.)
+        var again = to === from;
+        if (again) entries[index] = { state: null, url: to };
+        else push(null, to);
         globalThis.__mb_dispatch_global('window', 'popstate', { state: null });
-        globalThis.__mb_dispatch_global('window', 'hashchange', { oldURL: from, newURL: to });
+        if (!again) globalThis.__mb_dispatch_global('window', 'hashchange', { oldURL: from, newURL: to });
     });
 })();

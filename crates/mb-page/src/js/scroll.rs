@@ -53,6 +53,17 @@ pub struct ScrollModel {
     pub link_shifts: HashMap<crate::layout::Link, (f32, f32)>,
     /// Writes since the host last took them.
     pub writes: Vec<ScrollWrite>,
+    /// Where history went back to, when the last layout is too short for
+    /// it: for the host to try on the next one. A later write takes its
+    /// place.
+    pub kept: Option<KeptScroll>,
+}
+
+/// Where the page and its scrolled containers were.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct KeptScroll {
+    pub page: f32,
+    pub boxes: BTreeMap<NodeId, (f32, f32)>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -99,8 +110,24 @@ impl ScrollModel {
         shift
     }
 
+    /// Back to `kept`, as far as the last layout goes.
+    fn go_back_to(&mut self, kept: KeptScroll) {
+        self.scroll_page(kept.page.into());
+        let unscrolled = self.offsets.keys().map(|&id| (id, (0.0, 0.0)));
+        let mut boxes: BTreeMap<_, _> = unscrolled.collect();
+        boxes.extend(&kept.boxes);
+        for (id, (x, y)) in boxes {
+            self.scroll_box(id, x.into(), y.into());
+        }
+        let there = |(id, at)| self.offsets.get(id) == Some(at);
+        if self.page.1 != kept.page || !kept.boxes.iter().all(there) {
+            self.kept = Some(kept);
+        }
+    }
+
     /// Scroll the page to `y`: seen at once, queued for the host.
     fn scroll_page(&mut self, y: f64) {
+        self.kept = None;
         let new_y = axis(y, self.page.1, self.page_max.1);
         if new_y != self.page.1 {
             self.page.1 = new_y;
@@ -110,6 +137,7 @@ impl ScrollModel {
 
     /// Scroll the container `node` to (`x`, `y`), as [`Self::scroll_page`].
     fn scroll_box(&mut self, node: NodeId, x: f64, y: f64) {
+        self.kept = None;
         let Some(info) = self.boxes.get(&node).copied() else {
             return; // not a scroll container: stays at 0
         };
@@ -162,20 +190,15 @@ pub(super) fn register_history_scroll(ctx: &Ctx<'_>, model: SharedScroll) -> Res
     globals.set(
         "__mb_scroll_return",
         Func::from(move |kept: Vec<f64>| {
-            let mut model = model.borrow_mut();
-            let Some((&page, kept)) = kept.split_first() else {
+            let Some((&page, boxes)) = kept.split_first() else {
                 return;
             };
-            model.scroll_page(page);
-            // (Unscrolled then: not among the kept.)
-            let mut offsets: BTreeMap<NodeId, (f64, f64)> =
-                model.offsets.keys().map(|id| (*id, (0.0, 0.0))).collect();
-            for &[id, x, y] in kept.as_chunks::<3>().0 {
-                offsets.insert(NodeId::from_raw(id as u32), (x, y));
-            }
-            for (id, (x, y)) in offsets {
-                model.scroll_box(id, x, y);
-            }
+            let boxes = boxes.as_chunks::<3>().0.iter();
+            let boxes = boxes
+                .map(|&[id, x, y]| (NodeId::from_raw(id as u32), (x as f32, y as f32)))
+                .collect();
+            let page = page as f32;
+            model.borrow_mut().go_back_to(KeptScroll { page, boxes });
         }),
     )
 }
@@ -255,6 +278,7 @@ pub(super) fn register_scroll(
         "__mb_scroll_into_view",
         Func::from(move |id: u32, block: u32| {
             let mut model = m.borrow_mut();
+            model.kept = None;
             if model.writes.len() < 1_000 {
                 model.writes.push(ScrollWrite::IntoView(
                     NodeId::from_raw(id),

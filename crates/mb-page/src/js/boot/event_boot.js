@@ -436,7 +436,8 @@
             currentTarget: target,
             eventPhase: 0,
             // The page's `scroll` fires at document and bubbles to window.
-            bubbles: type === 'DOMContentLoaded' || type === 'scroll',
+            bubbles: type === 'DOMContentLoaded' || type === 'scroll' ||
+                type === 'visibilitychange',
             cancelable: false,
             isTrusted: true,
             defaultPrevented: false,
@@ -602,6 +603,7 @@
         if (slot) slot.set(fn);
     };
     defineHandler(doc, 'document', 'readystatechange');
+    defineHandler(doc, 'document', 'visibilitychange');
 
     // Event.prototype: the propagation flags the dispatcher reads, and the
     // legacy initialiser (`document.createEvent` makes an uninitialized

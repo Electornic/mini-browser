@@ -5,11 +5,11 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use mb_page::chrome::CHROME_HEIGHT;
-use mb_page::input::WindowInput;
+use mb_page::input::{TabKey, WindowInput};
 use mb_page::palette::Tone;
 use mb_page::render::{DisplayCommand, rasterize};
 use mb_page::state::{
-    BrowserState, FontFile, HistoryEntry, PageFont, StartOptions, install_fonts,
+    BrowserState, FontFile, HistoryEntry, PageFont, Session, StartOptions, Tabs, install_fonts,
     shared_font_system, shared_swash_cache, start_state,
 };
 use mb_render::font_system::hold;
@@ -1281,4 +1281,34 @@ fn the_text_of_a_frame_asks_for_the_parts_of_the_page() {
         asked_for += &hold_sorted(&asked);
     }
     assert!(!asked_for.contains("a.ttf") && !asked_for.contains("c.ttf"));
+}
+
+#[test]
+fn a_page_that_goes_behind_measures_with_its_own_fonts() {
+    let _turn = turn();
+    let mut tabs = Tabs::new(browser(true), |_: &Session| browser(true));
+    let mut clock = 0;
+    let mut go = |tabs: &mut Tabs, key: Option<TabKey>| {
+        clock += 1000;
+        let mut input = WindowInput {
+            tab_key: key,
+            ..WindowInput::default()
+        };
+        tabs.route(&mut input, 800);
+        tabs.frame((800, 600), clock, &input, &mut |_| {});
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        tabs.run_behind((800, 600));
+    };
+    tabs.front_mut().commit_navigation(page(vec![font(3)]));
+    let _ = tabs.front_mut().js.execute("setInterval(() => 0, 1)");
+    go(&mut tabs, Some(TabKey::New));
+    tabs.front_mut().commit_navigation(page(vec![font(1)]));
+    let _ = tabs.front_mut().js.execute(
+        "document.onvisibilitychange = () => \
+         { early += ',' + x.measureText('\u{fbee5}').width }",
+    );
+    go(&mut tabs, None);
+    go(&mut tabs, Some(TabKey::Nth(1)));
+    go(&mut tabs, Some(TabKey::Nth(2)));
+    assert_eq!(read(tabs.front_mut(), "early"), "40,40,40");
 }
