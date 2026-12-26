@@ -330,3 +330,125 @@ fn a_wait_whose_question_the_person_closed_only_waited() {
     assert!(hint.starts_with("Your wait ended there."), "{hint}");
     assert!(!asked.lock().unwrap().contains(&"/order".to_string()));
 }
+
+#[test]
+fn a_step_of_theirs_in_a_tab_they_close_may_be_done() {
+    let sign_in = "<form method=post action='/in'>
+        <input type=password aria-label=Password><button>Sign in</button></form>";
+    let pay = "<form method=post action='/order'><button>Pay</button></form>";
+    let pages = [
+        ("/", OPENS),
+        ("/two", &*format!("{sign_in}{pay}").leak()),
+        ("/in", "<p>Done, close this window</p>"),
+        ("/order", "<p>Done, close this window</p>"),
+    ];
+    for (takes_over, sent) in [(false, "/in"), (true, "/order")] {
+        let (base, asked) = serve(Box::leak(Box::new(pages)));
+        let mut window = Window::on(&base);
+        let mut rx = window.click("Go");
+        window.reply(&mut rx);
+        let mut rx = if takes_over {
+            let rx = window.click("Pay");
+            window.frames(1_100);
+            window.worker.answer(Answer::TakeOver);
+            window.frame();
+            window.press("Pay", false);
+            rx
+        } else {
+            let id = window.id("Password");
+            let rx = window.call(Request::Type {
+                id,
+                text: "x".into(),
+                clear: false,
+                submit: false,
+            });
+            window.frame();
+            window.press("Sign in", false);
+            rx
+        };
+        window.frames(200);
+        assert!(asked.lock().unwrap().contains(&sent.to_string()));
+        window.key(TabKey::Close);
+        let (hint, said) = error(&mut window, &mut rx);
+        assert!(said.starts_with("tab_closed"), "{said}");
+        assert!(hint.contains("Whether they finished it"), "{hint}");
+        assert!(!hint.contains("not sent or done"), "{hint}");
+    }
+}
+
+#[test]
+fn a_wait_that_ends_in_a_crash_leaves_nobody_to_ask() {
+    let two = format!(
+        "<p id=p>Two</p><button onclick=\"document.getElementById('p').textContent =
+            '{}'\">Boom</button>",
+        crashing_text()
+    );
+    let pages = [
+        (
+            "/",
+            "<p>One</p><button onclick=\"window.open('/two')\">Go</button>
+             <form id=f method=post action='/order'></form>
+             <script>document.addEventListener('visibilitychange', () => {
+                if (!document.hidden) setTimeout(() => document.getElementById('f').submit(), 300)
+             })</script>",
+        ),
+        ("/two", &*two.leak()),
+    ];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::with_fonts(&base, true);
+    let mut rx = window.click("Go");
+    window.reply(&mut rx);
+    let mut wait = window.call(wait_for("Never"));
+    window.press("Boom", false);
+    window.frames(100);
+    assert!(window.reply(&mut wait).starts_with("engine_crashed"));
+    window.key(TabKey::Nth(1));
+    window.frames(700);
+    assert!(window.worker.browser().held_action().is_none());
+}
+
+#[test]
+fn what_the_page_tried_under_a_card_is_not_the_calls() {
+    let pages = [
+        (
+            "/",
+            "<form method=post action='/order'><button>Order</button></form>
+             <a id=l href='http://ads.test/x'></a>
+             <script>setTimeout(() => document.getElementById('l').click(), 600)</script>",
+        ),
+        ("/order", "<p>Ordered</p>"),
+    ];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::with(&base, |agent| agent.allow_origins = vec![base.clone()]);
+    let mut rx = window.click("Order");
+    window.frames(1_100);
+    window.worker.answer(Answer::Approve);
+    let said = window.reply(&mut rx);
+    assert!(said.starts_with("ok") && said.contains("Ordered"), "{said}");
+}
+
+#[test]
+fn a_tab_the_agent_never_heard_of_is_not_told() {
+    let home = "<input type=password aria-label=Password>
+        <button onclick=\"window.open('/two')\">Help</button>";
+    let pages = [("/", home), ("/two", "<p>Two</p>")];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let id = window.id("Password");
+    let mut rx = window.call(Request::Type {
+        id,
+        text: "x".into(),
+        clear: false,
+        submit: false,
+    });
+    window.frame();
+    window.press("Help", false);
+    window.frames(100);
+    assert_eq!(window.worker.browser().tab_count(), 2);
+    window.key(TabKey::Close);
+    window.frames(1_100);
+    window.worker.answer(Answer::HandoffDone);
+    let said = window.reply(&mut rx);
+    assert!(said.starts_with("ok"), "{said}");
+    assert!(!said.contains("closed your tab"), "{said}");
+}

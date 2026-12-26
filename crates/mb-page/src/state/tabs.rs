@@ -139,8 +139,11 @@ struct AgentSide {
     count: u32,
     /// How often one of its became the one in use.
     turns: u64,
-    /// What the gate said to the pages of the tabs that are closed.
+    /// What the gate said to the pages of the tabs that are closed, and what
+    /// was not sent from there as nobody could be asked. (True: it was still to
+    /// be asked about.)
     events: Vec<(u32, PolicyEvent)>,
+    unasked: Vec<(u32, bool, String)>,
     /// The tabs that are closed.
     gone: Vec<GoneTab>,
     /// The tab whose page is at work for the agent now.
@@ -149,8 +152,10 @@ struct AgentSide {
     /// [`Tabs::serve_agent`].
     sent: Vec<u32>,
     by_person: ByPerson,
-    /// The one it would work in if the person had not changed tabs.
+    /// The one it would work in if the person had not changed tabs, and when
+    /// each was the one in use before they did.
     meant: u32,
+    looks: Option<Vec<(u32, u64)>>,
 }
 
 /// What the person did to the agent's tabs since [`Tabs::forget_by_person`].
@@ -161,6 +166,8 @@ pub struct ByPerson {
     pub changed: bool,
     /// And the agent is in another one now for that.
     pub elsewhere: bool,
+    /// They went to another page in one, or opened one from its page.
+    pub went: bool,
 }
 
 /// A tab of an agent's that is closed.
@@ -225,18 +232,19 @@ impl Tab {
     }
 
     /// How long until it may run, and has something to: tabs whose work is
-    /// more frequent than that run together, as each second begins.
-    fn delay(&self, clock_ms: u64, rings: u64) -> Option<Duration> {
+    /// more frequent than that run `next` after they last did.
+    fn delay(&self, clock_ms: u64, rings: u64, next: fn(u64) -> u64) -> Option<Duration> {
         let work = if self.behind.left {
             Duration::ZERO
         } else {
             self.page.behind_delay(self.behind.rings != rings)?
         };
-        let may = second_after(self.behind.ran_ms).saturating_sub(clock_ms);
+        let may = next(self.behind.ran_ms).saturating_sub(clock_ms);
         Some(work.max(Duration::from_millis(may)))
     }
 }
 
+/// In a window they run together, as each second begins: it wakes up once.
 fn second_after(clock_ms: u64) -> u64 {
     (clock_ms / BEHIND_MS + 1) * BEHIND_MS
 }
@@ -316,6 +324,8 @@ impl Tabs {
             sent: Vec::new(),
             by_person: ByPerson::default(),
             meant: first.id,
+            looks: None,
+            unasked: Vec::new(),
         });
         tabs
     }
@@ -438,19 +448,33 @@ impl Tabs {
             agent.used = self.tabs[index].id;
             if by_person {
                 agent.by_person.changed |= other;
+                let turns = || self.tabs.iter().map(|tab| (tab.id, tab.turn)).collect();
+                let turns: &mut Vec<_> = agent.looks.get_or_insert_with(turns);
+                // (Back where it was: a look is no use of the others.)
+                if agent.used == agent.meant {
+                    for (id, turn) in std::mem::take(turns) {
+                        let mut tabs = self.tabs.iter_mut();
+                        if let Some(tab) = tabs.find(|tab| tab.id == id) {
+                            tab.turn = turn;
+                        }
+                    }
+                    agent.looks = None;
+                    return;
+                }
             } else {
                 agent.meant = agent.used;
+                agent.looks = None;
             }
             self.tabs[index].turn = agent.turns;
         }
     }
 
-    /// The agent comes to tab `index` from `site`. With nothing in there it is
-    /// that site it leaves by going on (`BrowserState::site_left`): what it read
-    /// there it still has.
+    /// The agent comes to tab `index` from `site`. With nothing in there, or
+    /// only what failed to load, it is that site it leaves by going on
+    /// (`BrowserState::site_left`): what it read there it still has.
     fn brings_site(&mut self, index: usize, site: Option<crate::net::Url>) {
         let page = &mut self.tabs[index].page;
-        if let Some(site) = site.filter(|_| page.is_empty_tab()) {
+        if let Some(site) = site.filter(|_| page.is_empty_tab() || page.site_left().is_none()) {
             page.continue_from(site);
         }
     }
@@ -471,9 +495,10 @@ impl Tabs {
     /// [`Self::forget_by_person`].
     pub fn by_person(&self) -> ByPerson {
         self.agent.as_ref().map_or_else(ByPerson::default, |agent| {
-            let elsewhere = agent.used != agent.meant;
+            let went = |tab: &Tab| tab.page.by_hand;
             ByPerson {
-                elsewhere,
+                elsewhere: agent.used != agent.meant,
+                went: agent.by_person.went || self.tabs.iter().any(went),
                 ..agent.by_person
             }
         })
@@ -483,6 +508,10 @@ impl Tabs {
         if let Some(agent) = &mut self.agent {
             agent.by_person = ByPerson::default();
             agent.meant = agent.used;
+            agent.looks = None;
+        }
+        for tab in &mut self.tabs {
+            tab.page.by_hand = false;
         }
     }
 
@@ -553,7 +582,10 @@ impl Tabs {
         }
         let rest = |index: &usize| !running.contains(&self.tabs[*index].id);
         let rest: Vec<usize> = (0..self.tabs.len()).filter(rest).collect();
-        self.unseen(|tabs| tabs.run_these(rest, size, None));
+        // (What the clock reads depends on how long the first page took, so not
+        // by its seconds.)
+        let next = |ran_ms| ran_ms + BEHIND_MS;
+        self.unseen(|tabs| tabs.run_these(rest, size, (None, next)));
     }
 
     /// The gate's decisions about tab `id` of the agent's since the last call,
@@ -583,6 +615,21 @@ impl Tabs {
         events
             .filter_map(|(id, event)| Some((of(id)?, event)))
             .collect()
+    }
+
+    /// What was not sent from the agent's tabs that are closed, as nobody could
+    /// be asked ([`BrowserState::take_unasked`]).
+    pub fn take_gone_unasked(&mut self) -> Vec<String> {
+        let agent = self.agent.as_mut();
+        let all = agent.map_or_else(Vec::new, |agent| std::mem::take(&mut agent.unasked));
+        all.into_iter().map(|(.., what)| what).collect()
+    }
+
+    /// The person was asked about what tab `id` held when it closed.
+    pub fn forget_gone_held(&mut self, id: u32) {
+        if let Some(agent) = &mut self.agent {
+            agent.unasked.retain(|(tab, held, _)| *tab != id || !held);
+        }
     }
 
     /// Forget those decisions, about all the agent's tabs.
@@ -1126,7 +1173,7 @@ impl Tabs {
     pub fn next_behind(&self) -> Option<Duration> {
         let rings = self.session.wake().rings();
         let delays = self.behind().filter_map(|index| {
-            let delay = self.tabs[index].delay(self.clock_ms, rings)?;
+            let delay = self.tabs[index].delay(self.clock_ms, rings, second_after)?;
             // Now is after this frame; what that leaves is for the next
             // second.
             let next = second_after(self.clock_ms) - self.clock_ms;
@@ -1144,18 +1191,18 @@ impl Tabs {
     /// is waited for. Rings the wake hook if another frame is due for it.
     pub fn run_behind(&mut self, size: (usize, usize)) {
         let behind = self.behind().collect();
-        if self.unseen(|tabs| tabs.run_these(behind, size, Some(BEHIND_BUDGET))) {
+        if self.unseen(|tabs| tabs.run_these(behind, size, (Some(BEHIND_BUDGET), second_after))) {
             self.session.wake().call();
         }
     }
 
     /// Give those of the tabs at `order` that have something to do their turn,
-    /// within `budget`. Whether another frame is due for what they did.
+    /// within `budget`, `next` after the last. Whether another frame is due for what they did.
     fn run_these(
         &mut self,
         mut order: Vec<usize>,
         size: (usize, usize),
-        budget: Option<Duration>,
+        (budget, next): (Option<Duration>, fn(u64) -> u64),
     ) -> bool {
         let started = Instant::now();
         // Whether what the window was told of this ([`Self::next_behind`],
@@ -1168,7 +1215,7 @@ impl Tabs {
         for index in order {
             let rings = self.session.wake().rings();
             let tab = &mut self.tabs[index];
-            let due = tab.delay(self.clock_ms, rings) == Some(Duration::ZERO);
+            let due = tab.delay(self.clock_ms, rings, next) == Some(Duration::ZERO);
             let loads = tab.page.has_pending_navigation();
             if !due && !loads {
                 continue;
@@ -1558,6 +1605,14 @@ impl Tabs {
         if let Some(agent) = &mut self.agent {
             let events = closed.page.take_policy_events().into_iter();
             agent.events.extend(events.map(|event| (closed.id, event)));
+            let not_sent = closed.page.take_unasked().into_iter();
+            let not_sent = not_sent.map(|what| (closed.id, false, what));
+            agent.unasked.extend(not_sent.filter(|_| agents));
+            closed.page.drop_held();
+            let held = closed.page.take_unasked().into_iter();
+            let held = held.map(|what| (closed.id, true, what));
+            agent.unasked.extend(held.filter(|_| agents));
+            agent.by_person.went |= closed.page.by_hand;
             agent.asks.take_if(|id| *id == closed.id);
             if agents {
                 agent.by_person.closed |= by_person;

@@ -297,6 +297,8 @@ pub struct BrowserState {
     // `WindowInput::from_agent` at the top of `display_list`, read by the
     // navigation entry points through `gate`.
     input_from_agent: bool,
+    // An agent's page: the person went elsewhere from it ([`Self::note_hand`]).
+    by_hand: bool,
     // The pointer between frames: what it is over, where, the open press
     // (compat round 5 1b — `pointer.rs`).
     pointer: pointer::PointerState,
@@ -709,6 +711,7 @@ impl BrowserState {
             // without a favicon naturally see `None`.
             favicon: None,
             input_from_agent: false,
+            by_hand: false,
             pointer: pointer::PointerState::default(),
             element_scroll: view::ScrollState::default(),
             scroll_seen: (0.0, view::ScrollState::default()),

@@ -470,6 +470,9 @@ impl BrowserState {
     /// ([`Load::that_counts`]) — also when the window itself is asked for after
     /// it.
     fn ask_for_tab(&mut self, mut request: TabRequest) {
+        if !matches!(&request, TabRequest::Open { owner, .. } if *owner != self.owner) {
+            self.note_hand();
+        }
         self.expect(&request, true);
         let asked = &mut self.tab_requests;
         match &mut request {

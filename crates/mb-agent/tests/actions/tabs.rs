@@ -754,17 +754,25 @@ fn pages_that_come_together_run_in_the_order_of_their_tabs() {
 
 #[test]
 fn an_empty_first_tab_is_no_way_around_the_gate() {
-    for mode in [ApproveMode::Ask, ApproveMode::Deny] {
+    for (mode, failed) in [
+        (ApproveMode::Ask, false),
+        (ApproveMode::Deny, false),
+        (ApproveMode::Deny, true),
+    ] {
         let pages = serve(&[("/", "<p>One</p>"), TERMS]);
         let other = pages.base.replace("127.0.0.1", "localhost") + "/terms?q=what+one+says";
         let refused = |result: Result<Observation, AgentError>| {
             let code = result.unwrap_err().code();
             assert!(code.starts_with("approval_"), "{code}");
         };
-        // (Nothing was opened in the first.)
+        // (Nothing was opened in the first, or it did not open.)
         let mut b = browser(mode);
+        if failed {
+            b.navigate("http://127.0.0.1:1/").unwrap();
+        }
         let one = b.open_tab(&format!("{}/", pages.base)).unwrap();
-        assert_eq!(tabs(&one), "tabs: t1 (empty) · t2 (this one)");
+        let first = if failed { "(no page)" } else { "(empty)" };
+        assert_eq!(tabs(&one), format!("tabs: t1 {first} · t2 (this one)"));
         refused(b.navigate(&other));
         if mode == ApproveMode::Ask {
             refused(b.resolve_approval(false));
@@ -859,4 +867,77 @@ fn a_named_tab_the_agent_sent_on_is_no_scripts_doing() {
     let there = b.click(find(&home, Role::Link, "Questions")).unwrap();
     assert!(there.to_text().contains("Asked"));
     assert_eq!(notes(&there), "you are in tab t2 now; t1 is still open");
+}
+
+#[test]
+fn a_refusal_from_before_is_not_the_next_actions() {
+    let pages = serve(&[
+        (
+            "/",
+            "<p id=p>One</p><a id=l href='$other/terms'></a>
+             <button onclick=\"document.getElementById('p').textContent = 'Clicked'\">Go</button>
+             <script>setTimeout(() => document.getElementById('l').click(), 1500)</script>",
+        ),
+        TERMS,
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    let never = || WaitCondition::Text("never".into());
+    b.wait_for(never(), Duration::from_millis(2500))
+        .unwrap_err();
+    let clicked = b.click(button(&seen)).unwrap();
+    assert!(clicked.to_text().contains("Clicked"));
+    // Nor that of a call that goes to another tab.
+    b.open_tab(&format!("{}/", pages.base)).unwrap();
+    b.wait_for(never(), Duration::from_millis(2500))
+        .unwrap_err();
+    b.select_tab(1).unwrap();
+}
+
+#[test]
+fn what_waited_in_a_tab_that_closed_is_told() {
+    let pay = "<form id=f method=post action='/order'></form>
+        <script>document.getElementById('f').submit()</script>";
+    let pages = serve(&[
+        (
+            "/",
+            "<p>One</p><button onclick=\"const w = window.open('/pay');
+                setTimeout(() => w.close(), 60)\">Go</button>",
+        ),
+        ("/pay", pay),
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Ask);
+    let clicked = b.click(button(&seen)).unwrap();
+    let told = clicked.dialogs.iter().map(|one| one.kind.as_str());
+    assert_eq!(told.collect::<Vec<_>>(), ["not sent"]);
+    assert!(clicked.dialogs[0].message.contains("/order"));
+    assert_eq!(pages.asked("POST"), 0);
+}
+
+#[test]
+fn a_tab_behind_runs_the_same_however_long_the_first_page_took() {
+    let run = |ms: u64| {
+        let first = format!("/|{ms}");
+        let pages = serve(&[
+            (
+                &first,
+                "<a href='/thanks'>Thanks</a><button onclick=\"window.open('/receipt');
+                    setTimeout(() => document.querySelector('a').click(), 300)\">Go</button>",
+            ),
+            (
+                "/receipt",
+                "<p id=p>-</p><script>setTimeout(() =>
+                    document.getElementById('p').textContent = 'Ready', 600)</script>",
+            ),
+            ("/thanks", "<p>Thanks</p>"),
+        ]);
+        let (mut b, seen) = pages.open(ApproveMode::Deny);
+        b.click(button(&seen)).unwrap();
+        let ready = WaitCondition::Text("Ready".into());
+        let ready = b.wait_for(ready, Duration::from_secs(5)).unwrap();
+        ready.to_text().replace(&pages.base, "")
+    };
+    let first = run(0);
+    for ms in [50, 75, 100, 200] {
+        assert_eq!(run(ms), first, "{ms}");
+    }
 }

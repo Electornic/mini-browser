@@ -61,6 +61,17 @@ impl Target {
     }
 }
 
+/// Whether a call that ended so ended with a step the person did, or was to.
+pub fn is_their_step(resolved_by: &str) -> bool {
+    let theirs = [
+        "person_filled",
+        "person_declined",
+        "person_handed_back",
+        "person_took_over",
+    ];
+    theirs.contains(&resolved_by)
+}
+
 /// How a step that waited for the person ended.
 pub fn resolved_by(outcome: &str) -> Option<&'static str> {
     Some(match outcome {

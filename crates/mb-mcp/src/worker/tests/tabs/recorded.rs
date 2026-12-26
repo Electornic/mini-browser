@@ -124,7 +124,7 @@ fn a_call_whose_question_went_with_its_tab_did_run() {
     assert!(window.reply(&mut rx).starts_with("tab_closed"));
     let (code, why) = window.replayed().unwrap_err();
     assert_eq!(code, NEEDS_PERSON, "{why}");
-    assert!(why.contains("was closed before they answered"), "{why}");
+    assert!(why.contains("was closed before they were done"), "{why}");
 }
 
 #[test]
@@ -238,4 +238,82 @@ fn an_empty_tab_waits_in_a_replay_only_if_it_did() {
         assert_eq!(window.replayed(), Ok(4), "{name}");
         window.recorded(&dir);
     }
+}
+
+#[test]
+fn where_the_person_goes_during_a_wait_is_theirs() {
+    const HOME: &str = "<p>One</p><button onclick=\"window.open('/two')\">Go</button>
+        <a href='/three'>Three</a>";
+    // (The first brings up another tab, and in the second that is there.)
+    for (name, text, ends) in [("Go", "Never", "tab_switched"), ("Three", "Other", "ok")] {
+        let (base, _) = serve(&[
+            ("/", HOME),
+            ("/two", "<p>Two</p>"),
+            ("/three", "<p>Other</p>"),
+        ]);
+        let mut window = Window::on(&base);
+        let dir = window.record("goes");
+        let mut wait = window.call(wait_for(text));
+        window.frame();
+        window.press(name, false);
+        window.frames(200);
+        let said = window.reply(&mut wait);
+        assert!(said.starts_with(ends), "{said}");
+        assert_needs_person(window.replayed());
+        window.recorded(&dir);
+    }
+}
+
+#[test]
+fn a_look_changes_nothing_of_which_tab_comes_up_next() {
+    for looks in [false, true] {
+        let (base, _) = serve(&[("/", LINKED), ("/two", "<p>Two</p>")]);
+        let mut window = Window::on(&base);
+        for page in ["two", "two?3", "two?4"] {
+            window.open(format!("{base}/{page}"));
+        }
+        window.run(Request::Tabs(TabsAction::Close { tab: 3 }));
+        let dir = window.record("looks");
+        window.run(observe());
+        if looks {
+            window.key(TabKey::Nth(1));
+            window.key(TabKey::Nth(3));
+        }
+        let said = window.run(Request::Tabs(TabsAction::Close { tab: 4 }));
+        assert!(said.contains("t2 (this one)"), "{said}");
+        assert_eq!(window.replayed(), Ok(2));
+        window.recorded(&dir);
+    }
+}
+
+#[test]
+fn both_cards_of_a_call_replay() {
+    let (base, _) = serve(&[
+        (
+            "/",
+            "<p>One</p><form id=f method=post action='/order'></form>
+             <button onclick=\"window.open('/receipt');
+                setTimeout(() => document.getElementById('f').submit(), 60)\">Go</button>",
+        ),
+        (
+            "/receipt",
+            "<form id=f method=post action='/seen'></form>
+             <script>document.getElementById('f').submit()</script>",
+        ),
+    ]);
+    let mut window = Window::on(&base);
+    window.run(observe());
+    let dir = window.record("cards");
+    let mut rx = window.click("Go");
+    for _ in 0..2 {
+        window.frame();
+        assert!(window.worker.waiting().is_some());
+        let to_it = &mut WindowInput::default();
+        window.worker.browser().show_agent_tab(to_it);
+        window.frames(1_100);
+        window.worker.answer(Answer::Approve);
+    }
+    assert!(window.reply(&mut rx).starts_with("ok"));
+    assert_eq!(window.replayed(), Ok(2));
+    window.recorded(&dir);
 }

@@ -523,6 +523,7 @@ impl AgentBrowser {
         }
         // (A tab that was opened for that navigation goes with it.)
         let gone = self.state.0.take_gone_events().into_iter();
+        self.state.0.drop_agent_events();
         let mut gone: Vec<u32> = gone
             .filter(|(_, event)| refused(event))
             .map(|(number, _)| number)
@@ -710,11 +711,13 @@ impl AgentBrowser {
         if self.nobody_sees {
             return observation;
         }
+        let gone = self.state.0.take_gone_unasked();
         let tabs = self.state.0.agent_tabs().into_iter();
         let unasked = tabs.flat_map(|tab| {
             let page = self.state.0.agents_page_mut(tab.id);
             page.map(BrowserState::take_unasked).unwrap_or_default()
         });
+        let unasked = unasked.chain(gone);
         observation.dialogs.extend(unasked.map(|what| DialogRecord {
             kind: "not sent".into(),
             message: format!("{what} — the person could not be asked about it (one question at a time, and only while a call of yours runs)"),
@@ -1701,20 +1704,26 @@ impl AgentBrowser {
     /// closed it: that is no failure of the call.
     pub fn end_closed_question(&mut self) -> Result<Observation, AgentError> {
         let by_person = self.question_closed() == Some(true);
-        let turn = self.person_turn.take().map(|turn| turn.tab);
+        let turn = self.person_turn.take();
         let pending = self.pending_approval.take();
         let tab = pending.as_ref().map(|pending| pending.tab);
-        let Some(tab) = tab.or(turn) else {
+        let Some(tab) = tab.or(turn.as_ref().map(|turn| turn.tab)) else {
             return Err(AgentError::NothingPending);
         };
         self.drop_question();
+        self.state.0.forget_gone_held(tab);
         let call = pending.map(|pending| pending.call);
-        let what_else = call.as_ref().map_or_else(Vec::new, Asking::what_else);
+        let what_else = match (&call, turn) {
+            (Some(call), _) => call.what_else(),
+            (None, Some(turn)) => turn.what_else,
+            (None, None) => Vec::new(),
+        };
         if by_person {
             let waited = call.as_ref().is_some_and(|call| call.wait.is_some());
-            let was = match waited {
-                true => CallWas::Waiting,
-                false => CallWas::Asking,
+            let was = match call {
+                Some(_) if waited => CallWas::Waiting,
+                Some(_) => CallWas::Asking,
+                None => CallWas::Theirs,
             };
             let mut error = self.left_tab(tab, was);
             if let AgentError::OtherTab { observation, .. } = &mut error {

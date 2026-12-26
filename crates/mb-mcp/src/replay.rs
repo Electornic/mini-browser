@@ -465,7 +465,7 @@ fn replay_step(
         return Err(stop(
             NEEDS_PERSON,
             format!(
-                "✗ {label}: the tab the person was asked in was closed before they answered — when isn't in the log, so it can't be replayed"
+                "✗ {label}: the tab the person was asked in, or did a step in, was closed before they were done — when isn't in the log, so it can't be replayed"
             ),
         ));
     }

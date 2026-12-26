@@ -14,11 +14,14 @@ use mb_agent::{
 };
 use mb_page::dom::NodeId;
 use mb_page::net::Url;
+use mb_page::state::ByPerson;
 use mb_page::state::policy::GatedAction;
 use tokio::sync::oneshot;
 
 use crate::cli::Options;
-use crate::session_log::{SessionLog, StepRecord, Target, resolved_by, result_record, target_of};
+use crate::session_log::{
+    SessionLog, StepRecord, Target, is_their_step, resolved_by, result_record, target_of,
+};
 
 mod tool;
 pub use tool::encode_rgb_png;
@@ -308,7 +311,9 @@ pub struct Worker {
     // after taking a step over): what was refused, with "Forget this
     // refusal". Until forgotten or replaced by the next one.
     refusal: Option<Refusal>,
-    // The agent's tabs the person closed that it has been told of, by number.
+    // The agent's tabs it knows of, and those of them it has been told the
+    // person closed, by number.
+    known_tabs: BTreeSet<u32>,
     told_closed: BTreeSet<u32>,
 }
 
@@ -484,6 +489,7 @@ impl Worker {
             held: None,
             crashed: None,
             refusal: None,
+            known_tabs: BTreeSet::new(),
             told_closed: BTreeSet::new(),
         }
     }
@@ -531,6 +537,8 @@ impl Worker {
         if seen.is_some() {
             self.shown.ids = Some(document);
             self.seen = seen;
+            let tabs = self.browser.pages().into_iter();
+            self.known_tabs.extend(tabs.map(|tab| tab.number));
         }
     }
 
@@ -1187,6 +1195,10 @@ impl Worker {
         };
         let (result, outcome) = match (&parked.waiting, answer) {
             (Waiting::Approval { .. }, Answer::Approve) => {
+                // (What the answer brings is the call's doing, not what they did
+                // until then. Where they are now is seen at the end.)
+                let by = self.browser.by_person();
+                parked.context.person_moved |= self.touched(&by, &parked.context);
                 let result = self.execute_guarded(&parked.request, |b| {
                     b.resolve_approval(true)
                         .map(observation_reply)
@@ -1202,6 +1214,7 @@ impl Worker {
                         follow_up: true,
                     };
                     parked.approved += 1;
+                    parked.context.pages = self.browser.pages();
                     parked.painted = None;
                     // (`since` stays: the call is as old as it was.)
                     parked.asked = std::time::Instant::now();
@@ -1433,6 +1446,7 @@ impl Worker {
             let crashed = self.crash_in(tab);
             self.finish_parked(parked, Err(crashed), "the page crashed");
         } else if let Some(PageWait { job, context, .. }) = self.page_wait.take() {
+            self.browser.end_wait();
             let crashed = self.crash_in(tab);
             let reply = self.conclude(&job.request, Err(crashed), None);
             self.log_step(&job.request, &context, None, &reply);
@@ -1515,6 +1529,7 @@ impl Worker {
     // Before an action: what the session log needs to know about it.
     fn begin_step(&mut self, request: &Request) -> StepContext {
         if self.log.is_none() {
+            self.browser.forget_by_person();
             return StepContext::default();
         }
         // The first step of a recording started from the menu: did the
@@ -1563,10 +1578,14 @@ impl Worker {
     }
 
     // Whether the person did something to the agent's tabs while the call ran
-    // or waited that its result shows: closed one, or went to another and left
-    // the agent there, or some other page in it. (They may look and come back.)
-    fn person_had_a_hand(&self, context: &StepContext) -> bool {
-        let by = self.browser.by_person();
+    // or waited that its result shows: closed one, opened one or another page
+    // from its page, or went to another tab and left the agent there, or some
+    // other page in it. (They may look and come back.)
+    fn person_had_a_hand(&self, by: &ByPerson, context: &StepContext) -> bool {
+        by.elsewhere || self.touched(by, context)
+    }
+
+    fn touched(&self, by: &ByPerson, context: &StepContext) -> bool {
         let other_page = || {
             let behind = self.browser.pages().into_iter().filter(|tab| !tab.used);
             let mut before = behind.filter_map(|now| {
@@ -1576,7 +1595,7 @@ impl Worker {
             });
             before.any(|other| other)
         };
-        by.closed || by.elsewhere || (by.changed && other_page())
+        by.closed || by.went || (by.changed && other_page())
     }
 
     // After a call's final result (not `still_waiting` or a busy reply).
@@ -1595,8 +1614,15 @@ impl Worker {
             return;
         }
         // (The end of a question's tab says that by itself.)
-        let closed = outcome.is_some_and(|(how, _)| how == TAB_CLOSED);
-        let person_moved = context.person_moved || (!closed && self.person_had_a_hand(context));
+        // (So does that of a step of theirs, whatever pages it went through.)
+        let how = outcome.and_then(|(how, _)| resolved_by(how));
+        let closed = how == Some("tab_closed");
+        let by = ByPerson {
+            went: self.browser.by_person().went && !how.is_some_and(is_their_step),
+            ..self.browser.by_person()
+        };
+        let person_moved =
+            context.person_moved || (!closed && self.person_had_a_hand(&by, context));
         let result = result_record(&mut self.browser, reply);
         if let Some(log) = &mut self.log {
             log.step(
@@ -1605,7 +1631,7 @@ impl Worker {
                     target: context.target.as_ref(),
                     person_moved,
                     tab: context.tab,
-                    resolved_by: outcome.and_then(|(how, _)| resolved_by(how)),
+                    resolved_by: how,
                     approved_before: outcome.map_or(0, |(_, before)| before),
                     approve: context.approve,
                     allow_origins: &context.allow_origins,
@@ -1771,7 +1797,9 @@ impl Worker {
             }
         };
         for number in self.browser.closed_by_person() {
-            if !self.told_closed.contains(&number) && !tells_of_closing(&reply, number) {
+            // (One they opened and closed in a step of theirs is no news.)
+            let known = self.known_tabs.contains(&number);
+            if known && !self.told_closed.contains(&number) && !tells_of_closing(&reply, number) {
                 let note = format!(
                     "the person closed your tab t{number}: if you still need it, ask them before you open it again"
                 );

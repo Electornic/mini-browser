@@ -456,6 +456,7 @@ impl BrowserState {
             !matches!(request, TabRequest::Go { window, load: None, .. } if *window == own)
         });
         self.sent_unseen = self.is_hidden();
+        self.note_hand();
         let (sender, receiver) = mpsc::channel();
         let wake = self.session.wake().clone();
         let options = self.load_options();
@@ -477,6 +478,12 @@ impl BrowserState {
             came: None,
         });
         self.set_status("loading…", crate::palette::Tone::Muted);
+    }
+
+    /// This page goes elsewhere, or opens a tab. Is that the person's doing, in
+    /// an agent's page?
+    pub(super) fn note_hand(&mut self) {
+        self.by_hand |= self.owner == super::TabOwner::Agent && !self.input_from_agent;
     }
 
     pub(super) fn set_status(&mut self, text: impl Into<String>, color: crate::palette::Tone) {
@@ -518,6 +525,7 @@ impl BrowserState {
         };
 
         self.sent_unseen = self.is_hidden();
+        self.note_hand();
         let (sender, receiver) = mpsc::channel();
         let request = NavigationRequest::get(url.to_string());
         let going = request.clone();

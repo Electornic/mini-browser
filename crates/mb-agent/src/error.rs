@@ -430,8 +430,10 @@ pub enum CallWas {
     NotRun,
     /// A `wait_for`.
     Waiting,
-    /// It ran, and the person was to answer or do something for it.
+    /// It ran, and the person was to answer something for it.
     Asking,
+    /// It ran, and the person was doing something for it themselves.
+    Theirs,
 }
 
 impl CallWas {
@@ -439,6 +441,9 @@ impl CallWas {
         match self {
             Self::NotRun => "Your call was not run.",
             Self::Waiting => "Your wait ended there.",
+            Self::Theirs => {
+                "Your call did run, up to a step the person was doing themselves in that tab. Whether they finished it can't be seen from here: look for what came of it, or ask them. Don't simply repeat the call."
+            }
             Self::Asking => {
                 "Your call did run, up to what the person was asked: that was not sent or done. Don't simply repeat the call."
             }
