@@ -895,8 +895,6 @@ impl BrowserState {
         self.frame_index = self.frame_index.wrapping_add(1);
         self.frame_caret_clock = self.caret_clock.take();
         self.input_from_agent = input.from_agent;
-        let taken = self.begin_typing(input);
-        let input = taken.as_ref().unwrap_or(input);
         let document_view = self.run_frame(viewport_width, viewport_height, input);
         self.end_typing();
         self.scene(viewport_width, &document_view, input)
@@ -956,7 +954,8 @@ impl BrowserState {
         }
         self.note_keys(input);
         self.js.set_person_input(!input.from_agent);
-        self.apply_input(input, viewport_width, viewport_height);
+        let taken = self.apply_input(input, viewport_width, viewport_height);
+        let input = taken.as_ref().unwrap_or(input);
         self.js.set_person_input(false);
         self.sync_scroll_from_js();
 

@@ -769,6 +769,8 @@ struct PendingInput {
     composing: bool,
     /// The composing text itself.
     preedit: String,
+    /// It was, by what the frames so far have taken.
+    composing_taken: bool,
     tab_key: Option<TabKey>,
     /// The window has tabs (`run_tabs`): input keeps its order.
     ordered: bool,
@@ -833,7 +835,11 @@ impl PendingInput {
     /// The next frame's input.
     fn next_input(&mut self, scale: f32) -> WindowInput {
         let earlier = self.earlier.pop_front();
-        earlier.unwrap_or_else(|| self.drain_for_frame(scale))
+        let input = earlier.unwrap_or_else(|| self.drain_for_frame(scale));
+        if let Some(event) = input.ime.last() {
+            self.composing_taken = matches!(event, ImeEvent::Preedit(t, _) if !t.is_empty());
+        }
+        input
     }
 
     /// The last frame took only a part of what had come: another is due.
@@ -841,10 +847,30 @@ impl PendingInput {
         !self.earlier.is_empty() || self.has_input()
     }
 
-    /// The input method did something after what the last frame took.
-    fn has_later_ime(&self) -> bool {
-        let earlier = self.earlier.iter().any(|input| !input.ime.is_empty());
-        earlier || !self.ime.is_empty()
+    /// What was composing for the last frame is not to go on
+    /// ([`Frame::restart_ime`]): what came of it since is dropped. Whether it
+    /// still is composing, and has to be stopped.
+    fn stop_composing(&mut self) -> bool {
+        if !std::mem::take(&mut self.composing_taken) {
+            return false;
+        }
+        let earlier = self.earlier.iter_mut().map(|input| &mut input.ime);
+        let mut emptied = false;
+        for events in earlier.chain([&mut self.ime]) {
+            while let Some(event) = events.first() {
+                match event {
+                    ImeEvent::Preedit(text, _) if !text.is_empty() && emptied => return false,
+                    ImeEvent::Preedit(text, _) => emptied = text.is_empty(),
+                    // (An empty preedit comes before it.)
+                    ImeEvent::Commit(_) | ImeEvent::Disabled => {
+                        events.remove(0);
+                        return false;
+                    }
+                }
+                events.remove(0);
+            }
+        }
+        self.composing
     }
 
     /// Something a frame must see is waiting: a key, a wheel step, or the
@@ -1277,7 +1303,7 @@ where
             allowed: false,
             cursor: None,
         });
-        if restart_ime && self.pending.composing && !self.pending.has_later_ime() {
+        if restart_ime && self.pending.stop_composing() {
             window.set_ime_allowed(false);
             self.pending.composing = false;
             self.stale_commit = Some(std::mem::take(&mut self.pending.preedit));
@@ -1288,6 +1314,7 @@ where
                 window.set_ime_allowed(ime.allowed);
                 if !ime.allowed {
                     self.pending.composing = false;
+                    self.pending.composing_taken = false;
                 }
                 if self.ime_trace {
                     eprintln!("[ime] allowed={}", ime.allowed);
@@ -1414,6 +1441,60 @@ mod tests {
         // Plain Tab walks the page.
         assert_eq!(tab(ModifiersState::empty()), None);
         assert_eq!(tab(shift), None);
+    }
+
+    #[test]
+    fn a_composition_that_is_not_to_go_on_takes_what_came_of_it_along() {
+        let preedit = |text: &str| ImeEvent::Preedit(text.into(), None);
+        let commit = |text: &str| ImeEvent::Commit(text.into());
+        // What came while the frame that took `하` was drawn; whether the
+        // input method is still at it; what the next frame gets.
+        type Case = (Vec<Vec<ImeEvent>>, bool, Vec<ImeEvent>);
+        let cases: Vec<Case> = vec![
+            (vec![], true, vec![]),
+            (vec![vec![preedit("한")]], true, vec![]),
+            (vec![vec![preedit("한")], vec![preedit("하")]], true, vec![]),
+            (vec![vec![preedit(""), commit("하")]], false, vec![]),
+            (
+                vec![
+                    vec![preedit("한")],
+                    vec![preedit(""), commit("한"), preedit("ㄱ")],
+                ],
+                false,
+                vec![preedit("ㄱ")],
+            ),
+            (
+                vec![vec![preedit(""), preedit("ㄱ")]],
+                false,
+                vec![preedit("ㄱ")],
+            ),
+        ];
+        for (later, composing, left) in cases {
+            let mut pending = PendingInput {
+                ordered: true,
+                ime: vec![preedit("하")],
+                composing: true,
+                ..PendingInput::default()
+            };
+            pending.next_input(1.0);
+            for events in &later {
+                pending.split_frame(1.0);
+                for event in events {
+                    pending.composing = matches!(event, ImeEvent::Preedit(t, _) if !t.is_empty());
+                    pending.ime.push(event.clone());
+                }
+            }
+            assert_eq!(pending.stop_composing(), composing, "{later:?}");
+            let rest = pending.earlier.iter().flat_map(|input| &input.ime);
+            assert!(rest.chain(&pending.ime).eq(&left), "{later:?}");
+        }
+        // Not composing for that frame: what came since is another.
+        let mut pending = PendingInput::default();
+        pending.next_input(1.0);
+        pending.ime.push(preedit("ㄱ"));
+        pending.composing = true;
+        assert!(!pending.stop_composing());
+        assert_eq!(pending.ime.len(), 1);
     }
 
     #[test]

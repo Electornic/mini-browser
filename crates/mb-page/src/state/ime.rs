@@ -66,57 +66,81 @@ pub(super) enum TypingPlace {
     Element(u64, NodeId),
 }
 
-/// What the input method has open, by its own events, between frames.
+/// What the input method has open, by its own events.
 #[derive(Debug, Default)]
 pub(super) struct TypedWith {
     /// The composing text.
     open: Option<String>,
     /// Where its events went.
     place: Option<TypingPlace>,
-    /// The address bar took another address over it.
-    bar_replaced: bool,
-    /// What was open where the text goes no more: not to be taken if the
-    /// input method still commits it.
-    left: Option<String>,
+    /// The address bar let go of it.
+    bar_left: bool,
+    /// What was open where the text goes no more.
+    left: Option<Left>,
     /// The shell is yet to start the input method over.
     restart: bool,
 }
 
+/// A composition whose place is gone: nothing more of it is to be taken.
+#[derive(Debug)]
+struct Left {
+    text: String,
+    /// The input method emptied it, as it does before it commits.
+    emptied: bool,
+}
+
 impl TypedWith {
-    /// A frame begins with `input`: how many of its first `ime` events are
-    /// only the end of what was left. (winit sends an empty preedit before
-    /// every commit.)
-    fn take_events(&mut self, input: &WindowInput) -> usize {
-        let mut late = 0;
-        if let Some(left) = &self.left {
-            let empty = |e: &&ImeEvent| matches!(e, ImeEvent::Preedit(t, _) if t.is_empty());
-            let emptied = input.ime.iter().take_while(empty).count();
-            match input.ime.get(emptied) {
-                None => {}
-                Some(event) => {
-                    if matches!(event, ImeEvent::Commit(text) if text == left) {
-                        late = emptied + 1;
-                    }
-                    self.left = None;
-                }
-            }
-        }
-        for event in &input.ime[late..] {
+    /// `events` came, and typed text goes to `now`: how many of the first are
+    /// still those of a composition that was left.
+    fn take_events(&mut self, events: &[ImeEvent], now: Option<TypingPlace>) -> usize {
+        self.leave_unless_at(now);
+        let late = self.late_events(events);
+        for event in &events[late..] {
             self.open = match event {
                 ImeEvent::Preedit(text, _) if !text.is_empty() => Some(text.clone()),
                 _ => None,
             };
+            self.place = now;
         }
         late
     }
 
-    /// A frame ends, and typed text goes to `now`.
-    fn end_frame(&mut self, now: Option<TypingPlace>) {
-        let replaced = std::mem::take(&mut self.bar_replaced);
-        if self.open.is_some() && (replaced || self.place != now) {
-            self.left = self.open.take();
+    /// What is open stays behind if typed text goes to `now` instead.
+    fn leave_unless_at(&mut self, now: Option<TypingPlace>) {
+        let bar_left = std::mem::take(&mut self.bar_left);
+        if (bar_left || self.place != now)
+            && let Some(text) = self.open.take()
+        {
+            let emptied = false;
+            self.left = Some(Left { text, emptied });
             self.restart = true;
         }
+    }
+
+    /// Until it is started over the input method goes on with what was left,
+    /// and ends it with any text. After that it may only commit what it had.
+    fn late_events(&mut self, events: &[ImeEvent]) -> usize {
+        let mut late = 0;
+        while let (Some(left), Some(event)) = (&mut self.left, events.get(late)) {
+            let still = self.restart && !left.emptied;
+            match event {
+                ImeEvent::Preedit(text, _) if text.is_empty() => left.emptied = true,
+                ImeEvent::Preedit(text, _) if still => left.text.clone_from(text),
+                ImeEvent::Disabled => {}
+                ImeEvent::Commit(text) if self.restart || *text == left.text => {
+                    self.left = None;
+                    self.restart = false;
+                }
+                // Another one.
+                _ => {
+                    self.left = None;
+                    self.restart = false;
+                    break;
+                }
+            }
+            late += 1;
+        }
+        late
     }
 }
 
@@ -129,10 +153,12 @@ pub(super) struct Composition {
 }
 
 impl BrowserState {
-    /// `input` without what its `ime` still hands over of a composition that
-    /// was left (`None`: as it is).
-    pub(super) fn begin_typing(&mut self, input: &WindowInput) -> Option<WindowInput> {
-        let late = self.typed_with.take_events(input);
+    /// The frame's `ime` events are about to go where typed text goes now:
+    /// `input` without those of a composition that was left (`None`: as it
+    /// is).
+    pub(super) fn take_typing(&mut self, input: &WindowInput) -> Option<WindowInput> {
+        let now = self.typing_place();
+        let late = self.typed_with.take_events(&input.ime, now);
         (late > 0).then(|| {
             let mut input = input.clone();
             input.ime.drain(..late);
@@ -140,23 +166,25 @@ impl BrowserState {
         })
     }
 
-    /// The frame's `ime` events go where the text goes now.
-    pub(super) fn note_typing_place(&mut self, input: &WindowInput) {
-        if !input.ime.is_empty() {
-            self.typed_with.place = self.typing_place();
-        }
-    }
-
+    /// The frame is over, and may have taken the text elsewhere.
     pub(super) fn end_typing(&mut self) {
         let now = self.typing_place();
-        self.typed_with.end_frame(now);
+        self.typed_with.leave_unless_at(now);
     }
 
-    /// The address bar holds another address now, not what was typed there:
+    /// The address bar holds another address now, or all of it is selected:
     /// a composition in it is over.
     pub(super) fn end_address_composition(&mut self) {
-        self.typed_with.bar_replaced |= self.address_composing > 0;
+        self.typed_with.bar_left |= self.address_composing > 0;
         self.address_composing = 0;
+    }
+
+    /// The address bar has what was typed in it back, the last `composing`
+    /// bytes still being composed.
+    pub(super) fn put_back_typed(&mut self, typed: String, composing: usize) {
+        self.address_input = typed;
+        self.address_composing = composing;
+        self.typed_with.bar_left = false;
     }
 
     /// The page goes behind another tab: whoever changed it sees to the

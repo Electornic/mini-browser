@@ -903,4 +903,103 @@ fn a_composition_does_not_follow_the_text_elsewhere() {
     assert!(!step(&mut page, commit("글")));
     assert_eq!(page.address_input, address);
     assert_eq!(run(&mut page, "i.value + '|' + j.value"), "\"한|글\"");
+
+    // To the bar in the very frame that commits it: from a field, and in the
+    // bar, all of which is selected now.
+    let mut page = new_page();
+    page.js.execute("i.focus()").unwrap();
+    frame(&mut page);
+    page.address_bar_focused = false;
+    let mut to_bar_late = to_bar();
+    to_bar_late.ime = commit("한").ime;
+    for typed in ["", "한"] {
+        assert!(!step(&mut page, preedit("한")));
+        let before = page.address_input.clone();
+        assert!(!step(&mut page, to_bar_late.clone()));
+        assert_eq!(page.address_input, before);
+        assert!(page.address_bar_selected);
+        assert_eq!(before.ends_with('한'), !typed.is_empty());
+    }
+
+    // The input method goes on until it is started over: `frame` here is the
+    // agent's, before the window has said so.
+    let mut page = new_page();
+    page.js.execute("i.focus()").unwrap();
+    frame(&mut page);
+    page.address_bar_focused = false;
+    for (go_on, then) in [(false, "ㄱ"), (true, "ㄴ")] {
+        page.js
+            .execute("i.focus(), i.value = j.value = ''")
+            .unwrap();
+        frame(&mut page);
+        assert!(!step(&mut page, preedit("하")));
+        page.js.execute("j.focus()").unwrap();
+        frame(&mut page);
+        if go_on {
+            assert!(step(&mut page, preedit("한")));
+            assert_eq!(run(&mut page, "j.value"), "\"\"");
+            // Started over: this is another.
+            assert!(!step(&mut page, preedit(then)));
+        } else {
+            let mut events = ime(&[ImeEvent::Preedit("한".into(), None)]);
+            events.ime.extend(commit("한").ime);
+            events.ime.extend(preedit(then).ime);
+            assert!(!step(&mut page, events));
+        }
+        assert_eq!(
+            run(&mut page, "i.value + '|' + j.value"),
+            format!("\"하|{then}\"")
+        );
+        assert!(!step(&mut page, commit(then)));
+    }
+}
+
+/// A load that fails leaves what is being composed in the address bar.
+#[test]
+fn a_failed_load_does_not_end_a_composition() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (hang_up, when) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let connection = listener.accept();
+        let _ = when.recv();
+        drop((connection, listener));
+    });
+    let mut page = tab(&Session::default(), None);
+    let mut step = |input: WindowInput| {
+        let _ = page.display_list(800, 600, &input);
+        (
+            page.has_pending_navigation(),
+            page.take_ime_request().restart,
+            page.address_input.clone(),
+        )
+    };
+    let preedit = |text: &str| WindowInput {
+        ime: vec![ImeEvent::Preedit(text.into(), None)],
+        ..WindowInput::default()
+    };
+    step(WindowInput {
+        focus_address_bar: true,
+        typed: format!("http://127.0.0.1:{port}/"),
+        enter_pressed: true,
+        ..WindowInput::default()
+    });
+    step(WindowInput {
+        focus_address_bar: true,
+        ..WindowInput::default()
+    });
+    assert_eq!(step(preedit("하")), (true, false, "하".into()));
+    hang_up.send(()).unwrap();
+    let started = std::time::Instant::now();
+    loop {
+        let (loading, restart, address) = step(WindowInput::default());
+        assert!(!restart);
+        assert_eq!(address, "하");
+        if !loading {
+            break;
+        }
+        assert!(started.elapsed().as_secs() < 20);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(step(preedit("한")), (false, false, "한".into()));
 }
