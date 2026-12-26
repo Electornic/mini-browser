@@ -141,7 +141,12 @@ impl BrowserState {
             return;
         }
         // (Newer than what waits for the next layout.)
-        self.place.due = kept.map(Due::Kept);
+        for write in &writes {
+            self.place.overtaken_by(write);
+        }
+        if let Some(kept) = kept {
+            self.place.due = Some(Due::Kept(kept));
+        }
         let view = self.cached_view.as_ref().map(|c| c.view.clone());
         for write in writes {
             match write {

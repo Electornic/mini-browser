@@ -54,17 +54,32 @@ pub struct ScrollModel {
     /// Writes since the host last took them.
     pub writes: Vec<ScrollWrite>,
     /// Where history went back to, when the last layout is too short for
-    /// it: for the host to try on the next one. A later write takes its
-    /// place.
+    /// it: for the host to try on the next one. A later write to the same
+    /// box takes its place.
     pub kept: Option<KeptScroll>,
 }
 
-/// Where the page and its scrolled containers were.
+/// Where the page (`None`: it has gone on since) and its scrolled
+/// containers were.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct KeptScroll {
-    pub page: f32,
+    pub page: Option<f32>,
     pub boxes: BTreeMap<NodeId, (f32, f32)>,
 }
+
+impl ScrollWrite {
+    /// Whether it says where the page is to be (`scrollIntoView` with
+    /// `nearest` only moves what doesn't show).
+    pub fn moves_page(&self) -> bool {
+        match self {
+            Self::Page(_) => true,
+            Self::Box(..) => false,
+            Self::IntoView(_, block) => *block != NEAREST,
+        }
+    }
+}
+
+const NEAREST: u8 = 3;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ScrollBoxModel {
@@ -112,7 +127,9 @@ impl ScrollModel {
 
     /// Back to `kept`, as far as the last layout goes.
     fn go_back_to(&mut self, kept: KeptScroll) {
-        self.scroll_page(kept.page.into());
+        self.kept = None;
+        let page = kept.page.unwrap_or(self.page.1);
+        self.scroll_page(page.into());
         let unscrolled = self.offsets.keys().map(|&id| (id, (0.0, 0.0)));
         let mut boxes: BTreeMap<_, _> = unscrolled.collect();
         boxes.extend(&kept.boxes);
@@ -120,14 +137,16 @@ impl ScrollModel {
             self.scroll_box(id, x.into(), y.into());
         }
         let there = |(id, at)| self.offsets.get(id) == Some(at);
-        if self.page.1 != kept.page || !kept.boxes.iter().all(there) {
+        if self.page.1 != page || !kept.boxes.iter().all(there) {
             self.kept = Some(kept);
         }
     }
 
     /// Scroll the page to `y`: seen at once, queued for the host.
     fn scroll_page(&mut self, y: f64) {
-        self.kept = None;
+        if let Some(kept) = &mut self.kept {
+            kept.page = None;
+        }
         let new_y = axis(y, self.page.1, self.page_max.1);
         if new_y != self.page.1 {
             self.page.1 = new_y;
@@ -137,10 +156,12 @@ impl ScrollModel {
 
     /// Scroll the container `node` to (`x`, `y`), as [`Self::scroll_page`].
     fn scroll_box(&mut self, node: NodeId, x: f64, y: f64) {
-        self.kept = None;
         let Some(info) = self.boxes.get(&node).copied() else {
             return; // not a scroll container: stays at 0
         };
+        if let Some(kept) = &mut self.kept {
+            kept.boxes.remove(&node);
+        }
         let old = self.offsets.get(&node).copied().unwrap_or((0.0, 0.0));
         let new = (axis(x, old.0, info.max.0), axis(y, old.1, info.max.1));
         if new != old {
@@ -197,7 +218,7 @@ pub(super) fn register_history_scroll(ctx: &Ctx<'_>, model: SharedScroll) -> Res
             let boxes = boxes
                 .map(|&[id, x, y]| (NodeId::from_raw(id as u32), (x as f32, y as f32)))
                 .collect();
-            let page = page as f32;
+            let page = Some(page as f32);
             model.borrow_mut().go_back_to(KeptScroll { page, boxes });
         }),
     )
@@ -278,12 +299,14 @@ pub(super) fn register_scroll(
         "__mb_scroll_into_view",
         Func::from(move |id: u32, block: u32| {
             let mut model = m.borrow_mut();
-            model.kept = None;
+            let write = ScrollWrite::IntoView(NodeId::from_raw(id), block.min(3) as u8);
+            if write.moves_page()
+                && let Some(kept) = &mut model.kept
+            {
+                kept.page = None;
+            }
             if model.writes.len() < 1_000 {
-                model.writes.push(ScrollWrite::IntoView(
-                    NodeId::from_raw(id),
-                    block.min(3) as u8,
-                ));
+                model.writes.push(write);
             }
         }),
     )?;

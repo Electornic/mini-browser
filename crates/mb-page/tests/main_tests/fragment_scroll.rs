@@ -452,3 +452,95 @@ fn a_page_that_never_stops_going_places_gets_no_frames_of_its_own() {
         assert!(frames < 20, "still going");
     }
 }
+
+/// An app that draws the view of each address on `hashchange`, gone to a
+/// short one from 2900px down a long one, and back.
+fn drawn_page(on_hashchange: &str) -> BrowserState {
+    let mut b = frag_page(&format!(
+        concat!(
+            r#"<div id="box"><p id="item">1</p><div style="height: 300px"></div></div>"#,
+            r#"<div id="app"></div><script>var app = document.getElementById('app');"#,
+            " var box = document.getElementById('box'); function draw() {{",
+            " app.innerHTML = location.hash === '#x' ? 'detail' :",
+            r##" '<div style="height: 3000px"></div><a id="go" href="#x">Go</a>' +"##,
+            r#" '<div style="height: 3000px"></div>'; }}"#,
+            " window.addEventListener('hashchange', function () {{ draw(); {} }}); draw();</script>"
+        ),
+        on_hashchange
+    ));
+    b.scroll_offset = 2900.0;
+    frame(&mut b);
+    press_link(&mut b, "go");
+    frame(&mut b);
+    go_back(&mut b);
+    b
+}
+
+/// Scrolling a side list back to its top says nothing of the page.
+#[test]
+fn a_script_that_scrolls_another_box_leaves_the_pages_place() {
+    for (script, at) in [
+        ("", "0"),
+        ("box.scrollTop = 0;", "0"),
+        ("box.scrollTop = 30;", "30"),
+        ("app.scrollTop = 0;", "0"),
+        (
+            "document.getElementById('item').scrollIntoView({ block: 'nearest' });",
+            "0",
+        ),
+    ] {
+        let mut b = drawn_page(script);
+        assert_eq!(b.scroll_offset, 2900.0, "{script}");
+        let boxed = act_js(&mut b, "document.getElementById('box').scrollTop");
+        assert_eq!(boxed, at, "{script}");
+    }
+    // One that scrolls the page has the last word.
+    assert_eq!(drawn_page("window.scrollTo(0, 0);").scroll_offset, 0.0);
+}
+
+/// It got there on a later layout than the handler saw: `scroll` is due.
+#[test]
+fn a_page_that_went_back_on_the_next_layout_hears_of_it() {
+    let mut b = drawn_page("");
+    act_js(
+        &mut b,
+        "var heard = 0; document.addEventListener('scroll', function () { heard++; })",
+    );
+    assert_eq!(b.next_frame_delay(0), Some(std::time::Duration::ZERO));
+    frame(&mut b);
+    assert_eq!(act_js(&mut b, "heard"), "1");
+    assert_eq!(b.next_frame_delay(0), None);
+}
+
+#[test]
+fn back_returns_when_popstate_replaces_the_entry() {
+    let mut b = pressed_for(concat!(
+        r#"<p id="here">T</p><script>window.addEventListener('popstate', function () {"#,
+        " history.replaceState(history.state, '', location.href); });</script>"
+    ));
+    assert_eq!(b.scroll_offset, 2020.0);
+    go_back(&mut b);
+    assert_eq!(b.scroll_offset, 900.0);
+}
+
+/// `popstate`, the scroll, `hashchange`: a router that goes to the top of
+/// each view, or draws it, in `popstate` still ends at the place.
+#[test]
+fn popstate_comes_before_the_scroll() {
+    for (script, y) in [
+        ("window.scrollTo(0, 0);", 2020.0),
+        (
+            r#"document.getElementById('app').innerHTML = '<div class="far"></div><p id="here">T</p>';"#,
+            3020.0,
+        ),
+    ] {
+        let b = pressed_for(&format!(
+            concat!(
+                r#"<div id="app"><p id="here">T</p></div><script>"#,
+                "window.addEventListener('popstate', function () {{ {} }});</script>"
+            ),
+            script
+        ));
+        assert_eq!(b.scroll_offset, y, "{script}");
+    }
+}

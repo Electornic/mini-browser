@@ -1024,32 +1024,25 @@ impl JsRuntime {
         self.location_url.borrow().clone()
     }
 
-    /// Keep where the page is scrolled with its history entry, which is
-    /// about to be left (`pushState` and traversal do it themselves).
-    pub fn keep_history_scroll(&self) {
-        self.context.with(|ctx| {
-            if let Ok(hook) = ctx
-                .globals()
-                .get::<_, Function<'_>>("__mb_history_keep_scroll")
-            {
-                let _ = hook.call::<_, ()>(());
-            }
-        });
+    /// Same-document navigation to `href` (the current URL with a new
+    /// fragment): a new history entry, then `popstate`. The host goes to
+    /// the place next, then [`Self::arrive_at_fragment`].
+    pub fn navigate_to_fragment(&mut self, href: &str) {
+        self.call_hook("__mb_fragment_navigate", (href,));
+        self.drain_pending_jobs();
     }
 
-    /// Same-document navigation to `href` (the current URL with a new
-    /// fragment): a new history entry, then `popstate` and `hashchange`.
-    pub fn navigate_to_fragment(&mut self, href: &str) {
-        let href = href.to_string();
-        self.context.with(|ctx| {
-            if let Ok(hook) = ctx
-                .globals()
-                .get::<_, Function<'_>>("__mb_fragment_navigate")
-            {
-                let _ = crate::js::survey_hooks::keep_stop(&ctx, hook.call::<_, ()>((href,)));
-            }
-        });
+    /// `hashchange`, if the last [`Self::navigate_to_fragment`] changed the
+    /// fragment.
+    pub fn arrive_at_fragment(&mut self) {
+        self.call_hook("__mb_fragment_arrived", ());
         self.drain_pending_jobs();
+    }
+
+    /// Keep where the page is scrolled with its history entry, which is
+    /// about to be left (`pushState` and traversal do it themselves).
+    pub fn keep_history_scroll(&mut self) {
+        self.call_hook("__mb_history_keep_scroll", ());
     }
 
     /// Whether `delta` steps of same-document history exist (entries made

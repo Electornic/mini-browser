@@ -85,12 +85,14 @@
         var from = globalThis.location.href;
         index = target;
         var entry = entries[index];
+        // (Now: a popstate handler may replace the entry it is on.)
+        var scroll = entry.scroll;
         if (entry.url != null) globalThis.__mb_loc_set(entry.url);
         var to = globalThis.location.href;
         globalThis.__mb_dispatch_global('window', 'popstate', { state: entry.state });
         if (withoutHash(from) !== withoutHash(to)) return true;
-        if (entry.scroll && entries[index] === entry && history.scrollRestoration !== 'manual') {
-            returnScroll(entry.scroll);
+        if (scroll && index === target && history.scrollRestoration !== 'manual') {
+            returnScroll(scroll);
         }
         if (hashOf(from) !== hashOf(to)) {
             globalThis.__mb_dispatch_global('window', 'hashchange', { oldURL: from, newURL: to });
@@ -116,16 +118,27 @@
         var target = index + (delta | 0);
         return delta !== 0 && target >= 0 && target < entries.length;
     });
+    // In two steps, as browsers do: the host scrolls to the place between
+    // them, on what a popstate handler drew.
+    var hashChange = null;
     hostHook('__mb_fragment_navigate', function (href) {
+        hashChange = null;
         bindCurrentUrl();
         var from = globalThis.location.href;
         var to = globalThis.__mb_loc_set(String(href));
         if (to === '') return;
         // (The same link again: the entry it made is the one it is on.)
-        var again = to === from;
-        if (again) entries[index] = { state: null, url: to };
-        else push(null, to);
+        if (to === from) {
+            entries[index] = { state: null, url: to };
+        } else {
+            push(null, to);
+            hashChange = { oldURL: from, newURL: to };
+        }
         globalThis.__mb_dispatch_global('window', 'popstate', { state: null });
-        if (!again) globalThis.__mb_dispatch_global('window', 'hashchange', { oldURL: from, newURL: to });
+    });
+    hostHook('__mb_fragment_arrived', function () {
+        var change = hashChange;
+        hashChange = null;
+        if (change) globalThis.__mb_dispatch_global('window', 'hashchange', change);
     });
 })();
