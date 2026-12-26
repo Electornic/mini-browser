@@ -241,12 +241,12 @@ fn history_navigation_restores_previous_entries() {
         HashMap::new(),
         Vec::new(),
         HashMap::new(),
-        None,
+        net::Url::parse("http://first.test").ok(),
         "loaded",
     );
 
     browser.commit_navigation(HistoryEntry {
-        address_input: "http://second.test".into(),
+        address_input: "http://second.test/".into(),
         document_html: "<div>second</div>".into(),
         stylesheet: String::new(),
         images: HashMap::new(),
@@ -254,7 +254,7 @@ fn history_navigation_restores_previous_entries() {
         font_files: mb_page::fonts::FontFiles::default(),
         external_scripts: HashMap::new(),
         link_sheets: HashMap::new(),
-        current_url: None,
+        current_url: net::Url::parse("http://second.test").ok(),
         status_text: "loaded".into(),
         status_color: mb_page::palette::Tone::Ink,
         content_language: None,
@@ -262,11 +262,11 @@ fn history_navigation_restores_previous_entries() {
     });
 
     browser.go_back();
-    assert_eq!(browser.address_input, "http://first.test");
+    assert_eq!(browser.address_input, "http://first.test/");
     assert_eq!(browser.document_html, "<div>first</div>");
 
     browser.go_forward();
-    assert_eq!(browser.address_input, "http://second.test");
+    assert_eq!(browser.address_input, "http://second.test/");
     assert_eq!(browser.document_html, "<div>second</div>");
 }
 

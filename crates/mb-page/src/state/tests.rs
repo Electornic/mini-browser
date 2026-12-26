@@ -843,9 +843,9 @@ fn commit_navigation_pushes_previous_snapshot_onto_back_stack() {
     // onto the back stack, then swaps in the new one. Without this
     // half of the contract `go_back` would have nothing to pop.
     let mut state = make_state("<p>first</p>");
-    state.address_input = "first".to_string();
+    state.current_url = net::Url::parse("https://first.test/").ok();
     let next = HistoryEntry {
-        address_input: "second".to_string(),
+        address_input: "https://second.test/".to_string(),
         document_html: "<p>second</p>".to_string(),
         stylesheet: String::new(),
         images: HashMap::new(),
@@ -853,7 +853,7 @@ fn commit_navigation_pushes_previous_snapshot_onto_back_stack() {
         font_files: crate::fonts::FontFiles::default(),
         external_scripts: HashMap::new(),
         link_sheets: HashMap::new(),
-        current_url: None,
+        current_url: net::Url::parse("https://second.test/").ok(),
         status_text: String::new(),
         status_color: crate::palette::Tone::Ink,
         content_language: None,
@@ -863,8 +863,8 @@ fn commit_navigation_pushes_previous_snapshot_onto_back_stack() {
     state.commit_navigation(next);
 
     assert_eq!(state.back_stack.len(), 1);
-    assert_eq!(state.back_stack[0].address_input, "first");
-    assert_eq!(state.address_input, "second");
+    assert_eq!(state.back_stack[0].address_input, "https://first.test/");
+    assert_eq!(state.address_input, "https://second.test/");
 }
 
 #[test]
@@ -918,9 +918,9 @@ fn go_back_restores_previous_and_routes_current_to_forward_stack() {
     // history. Without the forward-push half, `forward` couldn't
     // undo a back press.
     let mut state = make_state("<p>start</p>");
-    state.address_input = "start".to_string();
+    state.current_url = net::Url::parse("https://start.test/").ok();
     state.commit_navigation(HistoryEntry {
-        address_input: "next".to_string(),
+        address_input: "https://next.test/".to_string(),
         document_html: "<p>next</p>".to_string(),
         stylesheet: String::new(),
         images: HashMap::new(),
@@ -928,19 +928,19 @@ fn go_back_restores_previous_and_routes_current_to_forward_stack() {
         font_files: crate::fonts::FontFiles::default(),
         external_scripts: HashMap::new(),
         link_sheets: HashMap::new(),
-        current_url: None,
+        current_url: net::Url::parse("https://next.test/").ok(),
         status_text: String::new(),
         status_color: crate::palette::Tone::Ink,
         content_language: None,
         opener_policy: Default::default(),
     });
-    assert_eq!(state.address_input, "next");
+    assert_eq!(state.address_input, "https://next.test/");
 
     state.go_back();
 
-    assert_eq!(state.address_input, "start");
+    assert_eq!(state.address_input, "https://start.test/");
     assert_eq!(state.forward_stack.len(), 1);
-    assert_eq!(state.forward_stack[0].address_input, "next");
+    assert_eq!(state.forward_stack[0].address_input, "https://next.test/");
     assert!(state.back_stack.is_empty());
 }
 
@@ -951,9 +951,9 @@ fn go_forward_undoes_go_back() {
     // and the forward stack drained — a contract real users notice
     // when the URL bar text changes between presses.
     let mut state = make_state("<p>start</p>");
-    state.address_input = "start".to_string();
+    state.current_url = net::Url::parse("https://start.test/").ok();
     state.commit_navigation(HistoryEntry {
-        address_input: "next".to_string(),
+        address_input: "https://next.test/".to_string(),
         document_html: "<p>next</p>".to_string(),
         stylesheet: String::new(),
         images: HashMap::new(),
@@ -961,7 +961,7 @@ fn go_forward_undoes_go_back() {
         font_files: crate::fonts::FontFiles::default(),
         external_scripts: HashMap::new(),
         link_sheets: HashMap::new(),
-        current_url: None,
+        current_url: net::Url::parse("https://next.test/").ok(),
         status_text: String::new(),
         status_color: crate::palette::Tone::Ink,
         content_language: None,
@@ -971,7 +971,7 @@ fn go_forward_undoes_go_back() {
 
     state.go_forward();
 
-    assert_eq!(state.address_input, "next");
+    assert_eq!(state.address_input, "https://next.test/");
     assert!(state.forward_stack.is_empty());
     assert_eq!(state.back_stack.len(), 1);
 }
@@ -1207,9 +1207,9 @@ fn apply_input_back_pressed_pops_back_stack() {
     // chrome strip. Both paths share `go_back`, so this just
     // verifies the wiring from the input bit to the stack pop.
     let mut state = make_state("<p>start</p>");
-    state.address_input = "start".to_string();
+    state.current_url = net::Url::parse("https://start.test/").ok();
     state.commit_navigation(HistoryEntry {
-        address_input: "next".to_string(),
+        address_input: "https://next.test/".to_string(),
         document_html: "<p>next</p>".to_string(),
         stylesheet: String::new(),
         images: HashMap::new(),
@@ -1217,7 +1217,7 @@ fn apply_input_back_pressed_pops_back_stack() {
         font_files: crate::fonts::FontFiles::default(),
         external_scripts: HashMap::new(),
         link_sheets: HashMap::new(),
-        current_url: None,
+        current_url: net::Url::parse("https://next.test/").ok(),
         status_text: String::new(),
         status_color: crate::palette::Tone::Ink,
         content_language: None,
@@ -1230,7 +1230,7 @@ fn apply_input_back_pressed_pops_back_stack() {
 
     state.apply_input(&input, 800, 600);
 
-    assert_eq!(state.address_input, "start");
+    assert_eq!(state.address_input, "https://start.test/");
 }
 
 #[test]

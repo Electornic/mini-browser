@@ -135,11 +135,7 @@ impl BrowserState {
             // (Not where it was on its way to.)
             self.address_input.clear();
         } else {
-            // (To come back to: with its own address, not one it was on its
-            // way to.)
-            if let Some(url) = &self.current_url {
-                self.address_input = url.to_string();
-            }
+            // (To come back to.)
             self.back_stack.push(self.snapshot());
             self.forward_stack.clear();
             self.start_blank();

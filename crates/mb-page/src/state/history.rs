@@ -15,11 +15,13 @@ impl BrowserState {
     pub fn snapshot(&self) -> HistoryEntry {
         // History snapshots include the decoded image cache and pre-fetched
         // script bodies so back/forward feels immediate — no re-fetching.
-        // An error page has no URL: it goes by the address that failed, not by
-        // what was typed there since.
-        let address = self.failed_address.as_ref().unwrap_or(&self.address_input);
+        // The address is the page's own: the bar has what was typed or pressed
+        // to leave it by now. An error page has no URL and goes by the one that
+        // failed; the start page has none at all.
+        let url = self.current_url.as_ref().map(|url| url.to_string());
+        let address = url.or_else(|| self.failed_address.clone());
         HistoryEntry {
-            address_input: address.clone(),
+            address_input: address.unwrap_or_default(),
             document_html: self.document_html.clone(),
             stylesheet: self.base_stylesheet.clone(),
             link_sheets: self.link_sheets.clone(),
@@ -92,6 +94,7 @@ impl BrowserState {
         if let Some(previous) = self.back_stack.pop() {
             self.forward_stack.push(self.snapshot());
             self.restore_entry(previous);
+            self.take_address_bar();
         }
     }
 
@@ -103,6 +106,7 @@ impl BrowserState {
         if let Some(next) = self.forward_stack.pop() {
             self.back_stack.push(self.snapshot());
             self.restore_entry(next);
+            self.take_address_bar();
         }
     }
 
@@ -117,12 +121,28 @@ impl BrowserState {
         };
         let before = fragment(&self.current_url);
         self.sync_url_from_js();
+        if let Some(url) = &self.current_url {
+            self.address_input = url.to_string();
+        }
+        self.take_address_bar();
         if fragment(&self.current_url) != before {
             self.indicate_fragment();
         }
         self.js.arrive_in_history();
         // (Where its handlers moved on to.)
         self.sync_url_from_js();
+    }
+
+    /// The bar has the address of where back or forward went, not what was
+    /// being typed or composed there: with the keys still in it, the next
+    /// ones replace it.
+    fn take_address_bar(&mut self) {
+        self.address_composing = 0;
+        self.address_bar_selected = self.address_bar_focused;
+        // Not typed, for a load still on its way.
+        if let Some(pending) = &mut self.pending_navigation {
+            pending.bar = self.address_input.clone();
+        }
     }
 
     pub(super) fn can_go_back(&self) -> bool {
