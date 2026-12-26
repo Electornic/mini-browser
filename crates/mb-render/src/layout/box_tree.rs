@@ -46,7 +46,8 @@
 //    of white space alone makes no box, so its space goes there too.
 //
 // 7. An inline that says a width in an `<a>` or `<label>` with `display:
-//    flex` or `grid` (WPT `wpt-shrink`): it is an item, so a block.
+//    flex` or `grid` that is laid out as an inline (WPT `wpt-shrink`): it is an
+//    item, so a block.
 //
 // The tree is fixed up in place when layout owns it (the per-frame view —
 // compat round 6 3a; before, any of them meant a deep copy of the whole
@@ -163,12 +164,12 @@ fn prepare_root(root: &mut StyledNode) {
     flatten_children(root);
     map_webkit_box(root);
     trim_item_texts(root);
-    blockify_items_with_a_width(root);
     if contents {
         root.specified_values
             .insert("display".into(), Value::Keyword("block".into()));
     }
     blockify_if_holding_a_block(root);
+    blockify_items_with_a_width(root);
 }
 
 /// One walk, no recursion (page trees can be deep): a `contents` element,
@@ -305,24 +306,36 @@ fn prepare_box(node: &mut StyledNode) {
     flatten_children(node);
     map_webkit_box(node);
     trim_item_texts(node);
-    blockify_items_with_a_width(node);
     blockify_if_holding_a_block(node);
 }
 
-/// 7 on a node whose children and `display` are already fixed up.
-fn blockify_items_with_a_width(node: &mut StyledNode) {
-    for index in items_with_a_width(node) {
-        node.children[index]
-            .specified_values
-            .insert("display".into(), Value::Keyword("block".into()));
+/// 7, on the whole tree once the rest is done. A tag that is an item itself, a
+/// float or out of the flow is a flex or grid box, and its items are ones.
+fn blockify_items_with_a_width(root: &mut StyledNode) {
+    let mut stack = vec![(root, false)];
+    while let Some((node, is_box)) = stack.pop() {
+        let has_items = is_flex_container(node) || is_grid_container(node);
+        let is_a_line = !is_box && is_inline_node(node) && !super::inline::is_inline_block(node);
+        if has_items && is_a_line {
+            for index in items_with_a_width(node) {
+                node.children[index]
+                    .specified_values
+                    .insert("display".into(), Value::Keyword("block".into()));
+            }
+        }
+        let holds_boxes = has_items && !is_a_line;
+        for child in &mut node.children {
+            let is_box = holds_boxes || has_float(child) || is_out_of_flow(child);
+            stack.push((child, is_box));
+        }
     }
 }
 
-/// The inline children of an `<a>` or `<label>` with `display: flex` or `grid`
-/// that say a width. Such a tag is laid out as an inline, but what is in it are
-/// items: a width applies to them (css-flexbox §4).
+/// The inline children that say a width of an `<a>` or `<label>` with `display:
+/// flex` or `grid`. On a line such a tag is laid out as an inline, but what is
+/// in it are items: a width applies to them (css-flexbox §4).
 fn items_with_a_width(node: &StyledNode) -> Vec<usize> {
-    let has_items = super::flex::is_flex_container(node) || super::grid::is_grid_container(node);
+    let has_items = is_flex_container(node) || is_grid_container(node);
     if !has_items || !is_inline_node(node) || super::inline::is_inline_block(node) {
         return Vec::new();
     }
@@ -533,8 +546,8 @@ pub(super) mod reference {
         copy.children = flattened_children(root);
         map_webkit_box(&mut copy, root);
         super::trim_item_texts(&mut copy);
-        super::blockify_items_with_a_width(&mut copy);
         blockify_if_holding_a_block(&mut copy);
+        super::blockify_items_with_a_width(&mut copy);
         Cow::Owned(copy)
     }
 
@@ -624,7 +637,6 @@ pub(super) mod reference {
             copy.children = flattened_children(child);
             map_webkit_box(&mut copy, child);
             super::trim_item_texts(&mut copy);
-            super::blockify_items_with_a_width(&mut copy);
             blockify_if_holding_a_block(&mut copy);
             out.push(copy);
         }

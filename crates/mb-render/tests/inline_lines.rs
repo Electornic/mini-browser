@@ -6066,6 +6066,15 @@ fn an_inline_with_a_width_in_a_flex_link_has_it() {
             }
         }
     }
+    // A link that is an item itself is a flex box already: what is beside such an
+    // inline stays where `align-items` puts it.
+    let html = "<div style=\"display: flex; flex-direction: column; width: 300px\">\
+                <a style=\"display: flex; flex-direction: column; align-items: center\">\
+                <span style=\"width: 64px\"><img width=64 height=64></span><b id=n>Jane Doe</b></a><p>Bio</p></div>";
+    for layout in both_ways(html, css) {
+        let n = rects(&layout, "n")[0];
+        assert!(close(n.x + n.width / 2.0, 150.0), "{n:?}");
+    }
     // (In a plain link they are inlines, which have none.)
     let html =
         "<div class=b><a><span id=t style=\"width: 40px\">Internationalization</span></a></div>";
