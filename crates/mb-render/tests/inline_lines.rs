@@ -5270,6 +5270,13 @@ fn items_are_where_any_alignment_word_says() {
         let b = rects(&legacy(&html, ""), "b")[0];
         assert!(b.width < 50.0, "{html}: {b:?}");
     }
+    // One that is stretched for itself has the width of its column while its
+    // own items are laid out.
+    let html = "<div style=\"display: flex; flex-direction: column; width: 300px; align-items: start\"><div style=\"display: flex; align-self: stretch; justify-content: space-between\"><i>a</i><div id=b style=\"width: 25px; height: 10px\"></div></div></div>";
+    for layout in both_ways(html, "") {
+        let b = rects(&layout, "b")[0];
+        assert!((b.x - 275.0).abs() < 0.5, "{b:?}");
+    }
 }
 
 /// A reversed row or column runs backwards from its end, on both paths: only
@@ -5305,6 +5312,103 @@ fn a_reversed_container_runs_from_its_end() {
         );
         let b = rects(&legacy(&html, ""), "b")[2];
         assert!((b.y - last).abs() < 0.5, "{html}: {b:?}");
+    }
+    for word in ["end", "right"] {
+        for overflow in ["auto", "scroll", "overlay"] {
+            let html = format!(
+                "<div style=\"display: flex; flex-direction: row-reverse; justify-content: {word}; width: 100px; overflow: {overflow}\">{items}</div>"
+            );
+            for layout in both_ways(&html, "") {
+                let b = rects(&layout, "b")[2];
+                assert!(b.x.abs() < 0.5, "{html}: {b:?}");
+            }
+        }
+    }
+}
+
+/// `auto` margins along the main axis take the room that is left, before
+/// `justify-content` does (css-flexbox §8.1). The legacy path gave them none.
+#[test]
+fn auto_margins_along_the_main_axis_take_the_free_space() {
+    for (style, margins, expected) in [
+        (
+            "justify-content: end",
+            ["0 auto 0 0", "0", "0"],
+            [0.0, 220.0, 260.0],
+        ),
+        (
+            "justify-content: space-around",
+            ["0", "0", "0 0 0 auto"],
+            [0.0, 40.0, 260.0],
+        ),
+        (
+            "justify-content: center",
+            ["0 auto", "0", "0"],
+            [90.0, 220.0, 260.0],
+        ),
+        (
+            "flex-direction: row-reverse",
+            ["0", "0", "0 auto 0 0"],
+            [260.0, 220.0, 0.0],
+        ),
+        (
+            "width: 100px; justify-content: end",
+            ["0 auto 0 0", "0", "0"],
+            [-20.0, 20.0, 60.0],
+        ),
+    ] {
+        let items: String = margins
+            .iter()
+            .map(|margin| {
+                format!("<div id=b style=\"flex: none; width: 40px; height: 10px; margin: {margin}\"></div>")
+            })
+            .collect();
+        let html = format!("<div style=\"display: flex; width: 300px; {style}\">{items}</div>");
+        for layout in both_ways(&html, "") {
+            for (b, x) in rects(&layout, "b").iter().zip(expected) {
+                assert!((b.x - x).abs() < 0.5, "{html}: {b:?}");
+            }
+        }
+    }
+    let html = "<div style=\"display: flex; flex-direction: column; height: 100px\"><div id=b style=\"height: 10px; margin-top: auto\"></div></div>";
+    for layout in both_ways(html, "") {
+        let b = rects(&layout, "b")[0];
+        assert!((b.y - 90.0).abs() < 0.5, "{b:?}");
+    }
+}
+
+/// `wrap-reverse` turns the lines around, but `start` and `end` stay the sides
+/// of the container.
+#[test]
+fn lines_are_where_align_content_says() {
+    let items = "<div id=b style=\"flex: none; width: 80px; height: 20px\"></div>".repeat(3);
+    for (style, expected) in [
+        ("wrap; align-content: end", [60.0, 60.0, 80.0]),
+        ("wrap-reverse; align-content: end", [80.0, 80.0, 60.0]),
+        ("wrap-reverse; align-content: start", [20.0, 20.0, 0.0]),
+        (
+            "wrap-reverse; align-content: flex-start",
+            [80.0, 80.0, 60.0],
+        ),
+        ("wrap-reverse; align-content: flex-end", [20.0, 20.0, 0.0]),
+        // Too many lines stick out at the side they are aligned to.
+        (
+            "wrap; height: 30px; align-content: end",
+            [-10.0, -10.0, 10.0],
+        ),
+        (
+            "wrap; height: 30px; align-content: center",
+            [-5.0, -5.0, 15.0],
+        ),
+    ] {
+        let html = format!(
+            "<div style=\"display: flex; width: 200px; height: 100px; flex-wrap: {style}\">{items}</div>"
+        );
+        for layout in both_ways(&html, "") {
+            for (b, y) in rects(&layout, "b").iter().zip(expected) {
+                assert!((b.y - y).abs() < 0.5, "{html}: {b:?}");
+            }
+        }
     }
 }
 

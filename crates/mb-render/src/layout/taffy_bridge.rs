@@ -227,13 +227,22 @@ fn align_content_value(node: &StyledNode) -> Option<AlignContent> {
 
 fn justify_content_value(node: &StyledNode) -> Option<JustifyContent> {
     let is_column = super::flex::is_column_flex(node);
+    // (What sticks out at the start can't be scrolled to yet.)
+    let runs_back = matches!(
+        flex_direction_value(node),
+        FlexDirection::RowReverse | FlexDirection::ColumnReverse
+    );
+    let end = match runs_back && super::flex::scrolls(node) {
+        true => JustifyContent::SAFE_END,
+        false => JustifyContent::END,
+    };
     match keyword(node.value("justify-content"))? {
         "flex-start" => Some(JustifyContent::FLEX_START),
         "flex-end" => Some(JustifyContent::FLEX_END),
         // (A column's main axis has no left or right: both are `start`.)
-        "right" if !is_column => Some(JustifyContent::END),
+        "right" if !is_column => Some(end),
         "start" | "left" | "right" => Some(JustifyContent::START),
-        "end" => Some(JustifyContent::END),
+        "end" => Some(end),
         "center" => Some(JustifyContent::CENTER),
         "space-between" => Some(JustifyContent::SPACE_BETWEEN),
         "space-around" => Some(JustifyContent::SPACE_AROUND),

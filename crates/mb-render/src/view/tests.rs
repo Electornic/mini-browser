@@ -1835,9 +1835,9 @@ fn a_width_that_gives_way_to_its_content_holds_no_boundary() {
 fn a_boundary_under_a_legacy_ancestor_is_laid_out_by_the_legacy_paths() {
     // Inside a table cell taffy hands the subtree to the legacy paths:
     // laid out alone, the scroller must go the same way (the legacy flex
-    // reads `row-reverse` as a forward row).
-    let css = ".s { display: flex; flex-direction: row-reverse; width: 100px; height: 40px; overflow: hidden } \
-               .s div { width: 20px; height: 20px } .s .wide { width: 40px }";
+    // doesn't line up baselines).
+    let css = ".s { display: flex; align-items: baseline; width: 100px; height: 40px; overflow: hidden } \
+               .s div { width: 20px; height: 20px; padding-top: 9px } .s .wide { width: 40px; padding-top: 0 }";
     let page = |class: &str| {
         format!(
             r#"<html><body><table><tr><td><div class="s"><div class="{class}">a</div><div>b</div></div></td>

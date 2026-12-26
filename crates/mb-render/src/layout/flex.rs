@@ -113,7 +113,7 @@ pub(super) fn layout_flex_children(
         // its items are laid out at their own width and stretched later.
         let stretch_now = matches!(direction, FlexDirection::Column)
             && column_wrap_size.is_none()
-            && matches!(align, AlignItems::Stretch)
+            && matches!(align_self(child, align), AlignItems::Stretch)
             && !has_explicit_cross_size(child, direction)
             && !in_intrinsic_probe();
         boxes.push(if stretch_now {
@@ -355,21 +355,19 @@ pub(super) fn layout_flex_children(
             .unwrap_or_else(|| line_natural.first().copied().unwrap_or(0.0)),
         FlexDirection::Column => content_width,
     };
-    let (line_offsets, line_sizes) = if multi_line {
+    let reverse = flex_wrap(container) == FlexWrap::WrapReverse;
+    // (A column that could wrap is one line, as wide as its widest item.)
+    let (line_offsets, line_sizes) = if flex_wrap(container) != FlexWrap::NoWrap {
         align_lines(
             align_content(container),
             &line_natural,
             cross_gap,
             container_cross_size,
+            reverse,
         )
-    } else if flex_wrap(container) != FlexWrap::NoWrap {
-        // A column that could wrap is one line, as wide as its widest item.
-        let widest = line_natural.first().copied().unwrap_or(0.0);
-        (vec![0.0], vec![container_cross_size.max(widest)])
     } else {
         (vec![0.0], vec![container_cross_size])
     };
-    let reverse = wrap == FlexWrap::WrapReverse;
     let reversed = matches!(container.value("flex-direction"),
         Some(Value::Keyword(keyword)) if keyword.ends_with("-reverse"));
 
@@ -385,15 +383,30 @@ pub(super) fn layout_flex_children(
         // aligned to: both sides of the middle, css-align §4.4.)
         let leftover_main = container_main_size - used - gaps(line.len());
         let item_count = line.len();
+        // `auto` margins take the free space before any alignment does
+        // (css-flexbox §8.1).
+        let autos: usize = line
+            .iter()
+            .map(|&(_, child)| {
+                let (before, after) = auto_main_margins(child, direction);
+                usize::from(before) + usize::from(after)
+            })
+            .sum();
+        let auto_margin = match autos {
+            0 => 0.0,
+            _ => leftover_main.max(0.0) / autos as f32,
+        };
+        // Where backwards items start. (What sticks out at the start can't be
+        // scrolled to yet, so in a scroll box nothing does.)
+        let from_end = match reversed && scrolls(container) {
+            true => leftover_main.max(0.0),
+            false => leftover_main,
+        };
         let (start_offset, between) = match justify {
+            _ if auto_margin > 0.0 => (0.0, 0.0),
             JustifyContent::Start => (0.0, 0.0),
-            JustifyContent::End => (leftover_main, 0.0),
-            // Items that run backwards start at the end. (What sticks out at the
-            // start can't be scrolled to yet, so in a scroll box nothing does.)
-            JustifyContent::FlexStart if reversed && scrolls(container, direction) => {
-                (leftover_main.max(0.0), 0.0)
-            }
-            JustifyContent::FlexStart if reversed => (leftover_main, 0.0),
+            JustifyContent::End => (from_end, 0.0),
+            JustifyContent::FlexStart if reversed => (from_end, 0.0),
             JustifyContent::FlexStart => (0.0, 0.0),
             JustifyContent::FlexEnd if reversed => (0.0, 0.0),
             JustifyContent::FlexEnd => (leftover_main, 0.0),
@@ -430,26 +443,38 @@ pub(super) fn layout_flex_children(
             let align = align_self(child, align);
             // Stretch grows the item's content cross size to fill its line,
             // but only when the item didn't declare its own cross size —
-            // explicit sizes always win over stretch per spec.
-            if matches!(align, AlignItems::Stretch) && !has_explicit_cross_size(child, direction) {
+            // explicit sizes and `auto` margins win over stretch per spec.
+            let (cross_before, cross_after) = auto_cross_margins(child, direction);
+            let has_auto = cross_before || cross_after;
+            if matches!(align, AlignItems::Stretch)
+                && !has_explicit_cross_size(child, direction)
+                && !has_auto
+            {
                 stretch_item_to_cross(&mut boxes[i], line_size, direction);
             }
             let main_size = main_axis_outer(&boxes[i], direction);
-            let cross_size = cross_axis_outer(&boxes[i], direction);
-            // One that has an `auto` margin there isn't aligned: it sticks out
-            // at the end only (css-flexbox §8.1).
-            let room = match has_auto_cross_margin(child, direction) {
-                true => (line_size - cross_size).max(0.0),
-                false => line_size - cross_size,
-            };
+            let (auto_before, auto_after) = auto_main_margins(child, direction);
+            if auto_before {
+                cursor += auto_margin;
+            }
+            let room = line_size - cross_axis_outer(&boxes[i], direction);
             let from_start = match align {
                 AlignItems::FlexStart | AlignItems::Stretch | AlignItems::Start => 0.0,
                 AlignItems::Center => room / 2.0,
                 AlignItems::FlexEnd | AlignItems::End => room,
             };
-            // `wrap-reverse` also swaps cross-start and cross-end in a line.
             let sides = matches!(align, AlignItems::Start | AlignItems::End);
-            let cross_offset = if reverse && !sides {
+            let cross_offset = if has_auto {
+                // One that has an `auto` margin there isn't aligned: the margin
+                // takes the room, and what is too big sticks out at the end only
+                // (css-flexbox §8.1).
+                match (cross_before, cross_after) {
+                    (true, true) => room.max(0.0) / 2.0,
+                    (true, false) => room.max(0.0),
+                    _ => 0.0,
+                }
+            } else if reverse && !sides {
+                // `wrap-reverse` also swaps cross-start and cross-end in a line.
                 room - from_start
             } else {
                 from_start
@@ -463,6 +488,9 @@ pub(super) fn layout_flex_children(
                 }
             }
             cursor += main_size;
+            if auto_after {
+                cursor += auto_margin;
+            }
             if idx_in_line + 1 < item_count {
                 cursor += between + main_gap;
             }
@@ -940,8 +968,13 @@ enum AlignContent {
 }
 
 fn align_content(node: &StyledNode) -> AlignContent {
+    // `wrap-reverse` turns the lines around, but not where the container
+    // starts and ends.
+    let around = flex_wrap(node) == FlexWrap::WrapReverse;
     match node.value("align-content") {
         Some(Value::Keyword(k)) => match k.as_str() {
+            "start" if around => AlignContent::End,
+            "end" if around => AlignContent::Start,
             "flex-start" | "start" => AlignContent::Start,
             "center" => AlignContent::Center,
             "flex-end" | "end" => AlignContent::End,
@@ -962,10 +995,17 @@ fn align_lines(
     natural: &[f32],
     gap: f32,
     container: f32,
+    is_reversed: bool,
 ) -> (Vec<f32>, Vec<f32>) {
     let n = natural.len();
     let total = natural.iter().sum::<f32>() + gap * n.saturating_sub(1) as f32;
     let spare = (container - total).max(0.0);
+    // Lines that would share the spare space but need more than there is start
+    // where the container does, also when they are turned around.
+    let start = match is_reversed {
+        true => (container - total).min(0.0),
+        false => 0.0,
+    };
     let mut sizes = natural.to_vec();
     let (mut offset, between) = match align {
         AlignContent::Stretch => {
@@ -974,15 +1014,17 @@ fn align_lines(
                     *size += spare / n as f32;
                 }
             }
-            (0.0, 0.0)
+            (start, 0.0)
         }
         AlignContent::Start => (0.0, 0.0),
-        AlignContent::Center => (spare / 2.0, 0.0),
-        AlignContent::End => (spare, 0.0),
-        AlignContent::SpaceBetween if n > 1 => (0.0, spare / (n - 1) as f32),
-        AlignContent::SpaceBetween => (0.0, 0.0),
-        AlignContent::SpaceAround if n > 0 => (spare / n as f32 / 2.0, spare / n as f32),
-        AlignContent::SpaceAround => (0.0, 0.0),
+        // (Lines that need more than there is stick out where they are aligned
+        // to, as items do.)
+        AlignContent::Center => ((container - total) / 2.0, 0.0),
+        AlignContent::End => (container - total, 0.0),
+        AlignContent::SpaceBetween if n > 1 => (start, spare / (n - 1) as f32),
+        AlignContent::SpaceBetween => (start, 0.0),
+        AlignContent::SpaceAround if n > 0 => (start + spare / n as f32 / 2.0, spare / n as f32),
+        AlignContent::SpaceAround => (start, 0.0),
     };
     let mut offsets = Vec::with_capacity(n);
     for size in &sizes {
@@ -1160,14 +1202,32 @@ fn has_explicit_cross_size(node: &StyledNode, direction: FlexDirection) -> bool 
 }
 
 fn has_auto_cross_margin(node: &StyledNode, direction: FlexDirection) -> bool {
-    let sides = match direction {
-        FlexDirection::Row => ["margin-top", "margin-bottom"],
-        FlexDirection::Column => ["margin-left", "margin-right"],
+    let (before, after) = auto_cross_margins(node, direction);
+    before || after
+}
+
+/// Whether an item's margins before and after it across the main axis are
+/// `auto`.
+fn auto_cross_margins(node: &StyledNode, direction: FlexDirection) -> (bool, bool) {
+    match direction {
+        FlexDirection::Row => auto_main_margins(node, FlexDirection::Column),
+        FlexDirection::Column => auto_main_margins(node, FlexDirection::Row),
+    }
+}
+
+/// Whether an item's margins before and after it along the main axis are
+/// `auto`.
+fn auto_main_margins(node: &StyledNode, direction: FlexDirection) -> (bool, bool) {
+    let (before, after) = match direction {
+        FlexDirection::Row => ("margin-left", "margin-right"),
+        FlexDirection::Column => ("margin-top", "margin-bottom"),
     };
-    sides.iter().any(|side| {
-        let value = node.value(side).or_else(|| node.value("margin"));
-        matches!(value, Some(Value::Keyword(keyword)) if keyword == "auto")
-    })
+    (is_auto_margin(node, before), is_auto_margin(node, after))
+}
+
+fn is_auto_margin(node: &StyledNode, name: &str) -> bool {
+    let value = node.value(name).or_else(|| node.value("margin"));
+    matches!(value, Some(Value::Keyword(keyword)) if keyword == "auto")
 }
 
 pub(super) fn flex_grow(node: &StyledNode) -> f32 {
@@ -1263,13 +1323,13 @@ pub(super) fn layout_flex_item(
 }
 
 /// Whether what is too long for `node` along its main axis can be scrolled to.
-fn scrolls(node: &StyledNode, direction: FlexDirection) -> bool {
-    let axis = match direction {
+pub(super) fn scrolls(node: &StyledNode) -> bool {
+    let axis = match flex_direction(node) {
         FlexDirection::Row => "overflow-x",
         FlexDirection::Column => "overflow-y",
     };
     matches!(node.value(axis).or_else(|| node.value("overflow")),
-        Some(Value::Keyword(keyword)) if keyword == "auto" || keyword == "scroll")
+        Some(Value::Keyword(keyword)) if matches!(keyword.as_str(), "auto" | "scroll" | "overlay"))
 }
 
 /// `flex` or `inline-flex` — the legacy path read only `flex`, so an
