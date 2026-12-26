@@ -56,8 +56,14 @@
   낱말, 모두 px 한계가 있으면 그 합까지(`min_width_for`).
 - `viewBox` 만 있고 크기가 없는 `<svg>` 는 자리만큼 넓다. 최소 폭은 0 이다: 300px 로 치면 아이콘이 옆 글을 밀어낸다
   (velog 의 하트, `fills_its_room`).
-- `display: table-cell`·`flex` 라고 말한 `<strong>`·`<a>` 는 상자다: `overflow: hidden` 이 자르고(`clip.rs`), 안의 줄 제한도
-  높이에 센다(연합뉴스 영상 카드의 셋째 줄이 재생 시간을 덮었다).
+- 폭을 안 쓴 `display: table-cell` 인 `<strong>` 은 상자다: `overflow: hidden` 이 자르고(`clip.rs`), 안의 줄 제한도 높이에
+  센다(연합뉴스 영상 카드의 셋째 줄이 재생 시간을 덮었다). 블록 안의 `<a style="display: flex">` 는 아직 인라인으로 놓여
+  내용이 상자 밖에 그려지니 자르지 않는다: 자르면 카드의 이름이 사라진다.
+- 그런 `<a>`·`<label>` 안의 인라인은 항목이라 쓴 폭을 지킨다(`box_tree.rs` 7). 흐름 밖 상자와 float 의 폭도 그대로다:
+  화면 낭독기용 이름이 든 아이콘 버튼이 이름만큼 넓어졌었다(`outer_min_on_line`).
+- `fr` 열이 든 여러 열에 걸친 항목은 `fr` 열에만 자리를 묻는다(css-grid §12.5).
+- 낱말 폭의 어림은 맥·리눅스 글꼴의 것이다. 페이지 글꼴이 있으면 그 글에 있는 글자마다 재서 더한다. 없는
+  글자를 재면 안 쓰는 글꼴 조각까지 받아 온다.
 - 폭을 재 보기만 한 배치(min/max-content)의 상자는 다시 쓰지 않는다(`measure_boundary`). 최종 폭과 같아도 안의 것은 폭 0 이나 1e6 에 맞춰 놓였다.
 - **flex·grid 상자에 태그 없이 바로 든 글자**는 익명 아이템이다: `Text` 노드가 줄 상자 없이 그대로 상자 하나가 되고, 한 줄이면 높이는 `intrinsic_height` 의 **글자 줄 하나**(글자 크기의 1.2배, 줄 높이가 더 낮으면 줄 높이)라 줄 높이가 1.2보다 크면 그만큼 낮다. 여러 줄이면 줄 높이 × 줄 수다(글 끝에 남는 `pre-wrap` 줄바꿈은 줄로 안 센다, `intrinsic_height_at`, #82 — 전에는 한 줄로 세어 뒤 내용이 글자를 덮었다. 폭이 0.1px 안쪽으로 모자란 것은 한 줄로 친다). 여러 줄 글의 `baseline` 은 아직 마지막 줄에 맞는다. 한 줄까지 줄 높이로 바꾸려면 먼저 풀 것(#86 리뷰에서 해 보고 뺐다): taffy 가 상자 바닥(마지막 줄)을 기준선으로 쓰는 것, 줄보다 낮은 상자의 `center` 가 0 에서 잘리는 것 — 자르지 않으면 나중에 커지는 상자(표 칸의 `height: 1px`, `flex: 1; height: 0`)의 내용이 위로 튀어나온다.
 - 레거시 블록 경로의 **부모–자식 여백 겹침**(WPT `wpt-margins`, CSS 2.1 §8.3.1): 블록 흐름 안의 상자(`layout_block_box(…, in_flow: true)`)는 첫(마지막) 흐름 자식의 위(아래) 여백을 자기 여백에 합친다 — `margin.top`/`margin.bottom` 이 **겹친 값**이고 첫 자식의 테두리 위 끝이 부모의 것과 같다(Chrome 과 같음: `<body>` 8 위 `<p>` 16 이면 둘 다 16). 겹칠지는 스타일만 보고 미리 정한다(`collapses_top/bottom_with_children`·`first_child_top_margin`·`last_child_bottom_margin` — 레이아웃과 같은 판정을 써야 자리가 맞음). 경계 잎은 블록 부모 안일 때(`NodeBoundary::in_flow`)만 겹치고, 자식 쪽 여백 집합을 taffy 잎 출력의 `top_margin`/`bottom_margin` 으로 넘긴다(taffy 가 잎 자기 여백과 합침) — 그래서 `boundary_box` 는 세로로 **캐시 상자의 여백**만큼 올려 붙인다(taffy 가 보고하는 CSS 여백이 아님). 예측은 자식마다 **그 자식의 내용 폭**으로 `%` 를 푼다(`flow_content_width` — `layout_block_box` 와 같은 `used_content_width`), 아래쪽 `min-height` `%` 는 포함 블록 **높이**로(손자부터는 `auto` 높이라 0), 형제 겹침은 앞 상자의 아래 여백을 **집합**(`MarginSet`)으로 넘긴다. 예측은 한 레이아웃 패스 동안 메모된다(`with_margin_memo` — 깊은 사슬에서 제곱이 되지 않게). 안 하는 것: 내용 없는 상자를 통과하는 겹침(위·아래가 맞닿은 빈 블록), 클리어런스는 "앞에 float 형제가 있는 `clear` 첫 자식"으로 근사.

@@ -1059,6 +1059,20 @@ fn a_word_in_two_fonts_still_runs_right_to_left() {
 }
 
 #[test]
+fn the_longest_word_is_found_in_a_wide_page_font() {
+    let _turn = turn();
+    // Its `a` is two ems wide, more than a letter of the machine's fonts.
+    let css = "@font-face{font-family:A;src:url(a.ttf);unicode-range:U+61} body{width:1px}";
+    let page = |text: &str| text_page(css, "A, monospace", text);
+    let (site, ..) = serve(vec![
+        ("/", page("x wwwwwwww aaaaa x")),
+        ("/a.ttf", file_of('a', 2)),
+    ]);
+    let mut browser = visit(&site, false, true);
+    assert_eq!(ems(&mut browser), 10.0);
+}
+
+#[test]
 fn text_in_two_fonts_breaks_where_text_in_one_does() {
     let _turn = turn();
     // Where a line may end beside where the shaper ends one: after a hyphen,

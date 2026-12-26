@@ -1131,8 +1131,19 @@ impl Columns {
             ) => Some(*px),
             _ => None,
         };
+        // An item over an `fr` column gives its room to those alone.
+        let is_fr = |index: usize| {
+            matches!(
+                self.0.get(index),
+                Some(TrackSize::Fraction(_) | TrackSize::MinMax(_, TrackBreadth::Fraction(_)))
+            )
+        };
         let room_of = |range: &std::ops::Range<usize>, gaps: f32, item: &StyledNode| {
-            let asks = |what: TrackBreadth| range.clone().any(|index| minimum(index) == what);
+            let over_fr = range.clone().any(is_fr);
+            let asks = |what: TrackBreadth| {
+                let mut own = range.clone().filter(|&index| !over_fr || is_fr(index));
+                own.any(|index| minimum(index) == what)
+            };
             if asks(TrackBreadth::MaxContent) {
                 return wants(item);
             }
@@ -1145,7 +1156,7 @@ impl Columns {
         // Items over several of them need their room too, the gaps in it
         // included, one beside the other. (They stick out of px columns.)
         let mut columns = columns;
-        let mut spanning: Vec<_> = items
+        let spanning: Vec<_> = items
             .iter()
             .map(|(range, item)| (range.start..range.end.min(columns.len()), item))
             .filter(|(range, _)| range.len() > 1)
@@ -1164,13 +1175,16 @@ impl Columns {
                 )
             )
         };
-        room_for_spanning(
-            &mut columns,
-            &mut spanning,
-            gap,
-            |_, width| width,
-            |index| Some(!is_px(index)),
-        );
+        let (mut over_fr, mut others): (Vec<_>, Vec<_>) = spanning
+            .into_iter()
+            .partition(|(range, _)| range.clone().any(is_fr));
+        let own = |_, width| width;
+        room_for_spanning(&mut columns, &mut others, gap, own, |index| {
+            Some(!is_px(index))
+        });
+        room_for_spanning(&mut columns, &mut over_fr, gap, own, |index| {
+            Some(is_fr(index) && !is_px(index))
+        });
         columns.iter().sum()
     }
 

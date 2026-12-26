@@ -5936,6 +5936,22 @@ fn an_item_over_max_content_columns_keeps_its_width() {
             assert!(right(t) <= n.x + 0.5, "{html}: {t:?} {n:?}");
         }
     }
+    // …but not beside an `fr` column: that one takes what is left, and the title
+    // wraps in it (css-grid §12.5).
+    for columns in [
+        "max-content 1fr",
+        "max-content minmax(0, 1fr)",
+        "max-content 1fr max-content",
+    ] {
+        let html = format!(
+            "<div class=r><img width=80 height=80><div id=g style=\"display: grid; grid-template-columns: {columns}\">\
+             <div class=s>Free delivery on all orders over fifty dollars this week only</div><p>Mon</p><p>9</p></div></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let g = rects(&layout, "g")[0];
+            assert!(close(g.width, 279.0), "{html}: {g:?}");
+        }
+    }
     // A px limit holds against what is over several columns.
     let html = "<div id=g style=\"float: left; display: grid; grid-template-columns: repeat(2, minmax(0px, 100px))\">\
                 <div class=s><img width=1000 height=20></div></div>";
@@ -5990,6 +6006,71 @@ fn a_clamped_title_in_a_phrasing_tag_ends_at_its_last_line() {
                 "{html}: {w:?} {n:?}"
             );
         }
+    }
+}
+
+/// A label for screen readers in an icon button takes no room: neither one out
+/// of the flow, nor what sticks out of a float.
+#[test]
+fn a_hidden_label_makes_no_button_wider() {
+    let css = "* { margin: 0; padding: 0; box-sizing: border-box } li { list-style: none } \
+               header { display: flex; justify-content: space-between; width: 375px } ul { display: flex } \
+               .sr { position: absolute; width: 1px; height: 1px; overflow: hidden } \
+               .ir { float: left; width: 20px; height: 20px; overflow: hidden; text-indent: -9999px } \
+               .down { position: absolute; top: 100%; width: 300px }";
+    let icon = "<svg width=20 height=20></svg>";
+    for (tag, inside) in [
+        (
+            "button",
+            format!("{icon}<span class=sr>Notifications</span>"),
+        ),
+        ("a", format!("{icon}<span class=sr>Notifications</span>")),
+        (
+            "a",
+            format!("{icon}<span class=down>Notifications and messages</span>"),
+        ),
+        ("a", "<span class=ir>Notifications</span>".into()),
+    ] {
+        for display in ["flex", "inline"] {
+            let html = format!(
+                "<header><b>Logo</b><ul id=u>{}</ul></header>",
+                format!("<li><{tag} style=\"display: {display}; border: 0\">{inside}</{tag}></li>")
+                    .repeat(3)
+            );
+            for layout in both_ways(&html, css) {
+                let u = rects(&layout, "u")[0];
+                assert!(close(u.width, 60.0) && close(u.x, 315.0), "{html}: {u:?}");
+            }
+        }
+    }
+}
+
+/// What is in a link or label with `display: flex` are its items: they have the
+/// width they say, whatever their words need.
+#[test]
+fn an_inline_with_a_width_in_a_flex_link_has_it() {
+    let css = "* { margin: 0 } .b { width: 300px } .c { overflow: hidden; white-space: nowrap }";
+    for tag in ["a", "label"] {
+        for (width, px) in [
+            ("70%", 210.0),
+            ("calc(100% - 100px)", 200.0),
+            ("40px", 40.0),
+        ] {
+            let html = format!(
+                "<div class=b><{tag} style=\"display: flex\"><span id=t class=c style=\"width: {width}\">\
+                 The council approved a new budget for the harbour works</span><em id=d>11.26.</em></{tag}></div>"
+            );
+            for layout in both_ways(&html, css) {
+                let (t, d) = (rects(&layout, "t")[0], rects(&layout, "d")[0]);
+                assert!(close(t.width, px) && close(d.x, px), "{html}: {t:?} {d:?}");
+            }
+        }
+    }
+    // (In a plain link they are inlines, which have none.)
+    let html =
+        "<div class=b><a><span id=t style=\"width: 40px\">Internationalization</span></a></div>";
+    for layout in both_ways(html, css) {
+        assert!(rects(&layout, "t")[0].width > 80.0);
     }
 }
 

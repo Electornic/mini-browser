@@ -45,6 +45,9 @@
 //    (React writes `3<!-- --> items`) stays, at the end of the first. A node
 //    of white space alone makes no box, so its space goes there too.
 //
+// 7. An inline that says a width in an `<a>` or `<label>` with `display:
+//    flex` or `grid` (WPT `wpt-shrink`): it is an item, so a block.
+//
 // The tree is fixed up in place when layout owns it (the per-frame view —
 // compat round 6 3a; before, any of them meant a deep copy of the whole
 // tree, most of round 5's enwiki regression), and copied only when a caller
@@ -160,6 +163,7 @@ fn prepare_root(root: &mut StyledNode) {
     flatten_children(root);
     map_webkit_box(root);
     trim_item_texts(root);
+    blockify_items_with_a_width(root);
     if contents {
         root.specified_values
             .insert("display".into(), Value::Keyword("block".into()));
@@ -180,6 +184,7 @@ fn needs_fixups(root: &StyledNode) -> bool {
             || node.specified_values.contains_key(LINE_CLAMP)
             || (is_splittable_inline(node) && node.children.iter().any(is_block_level))
             || !trimmed_item_texts(node).is_empty()
+            || !items_with_a_width(node).is_empty()
         {
             return true;
         }
@@ -300,7 +305,37 @@ fn prepare_box(node: &mut StyledNode) {
     flatten_children(node);
     map_webkit_box(node);
     trim_item_texts(node);
+    blockify_items_with_a_width(node);
     blockify_if_holding_a_block(node);
+}
+
+/// 7 on a node whose children and `display` are already fixed up.
+fn blockify_items_with_a_width(node: &mut StyledNode) {
+    for index in items_with_a_width(node) {
+        node.children[index]
+            .specified_values
+            .insert("display".into(), Value::Keyword("block".into()));
+    }
+}
+
+/// The inline children of an `<a>` or `<label>` with `display: flex` or `grid`
+/// that say a width. Such a tag is laid out as an inline, but what is in it are
+/// items: a width applies to them (css-flexbox §4).
+fn items_with_a_width(node: &StyledNode) -> Vec<usize> {
+    let has_items = super::flex::is_flex_container(node) || super::grid::is_grid_container(node);
+    if !has_items || !is_inline_node(node) || super::inline::is_inline_block(node) {
+        return Vec::new();
+    }
+    let says_width = |child: &StyledNode| {
+        !matches!(child.value("width"), None | Some(Value::Keyword(_)))
+            && is_splittable_inline(child)
+            && !is_out_of_flow(child)
+            && !has_float(child)
+    };
+    let children = node.children.iter().enumerate();
+    children
+        .filter_map(|(index, child)| says_width(child).then_some(index))
+        .collect()
 }
 
 /// 6 on a node whose children and `display` are already fixed up.
@@ -498,6 +533,7 @@ pub(super) mod reference {
         copy.children = flattened_children(root);
         map_webkit_box(&mut copy, root);
         super::trim_item_texts(&mut copy);
+        super::blockify_items_with_a_width(&mut copy);
         blockify_if_holding_a_block(&mut copy);
         Cow::Owned(copy)
     }
@@ -515,6 +551,7 @@ pub(super) mod reference {
                 || node.specified_values.contains_key(LINE_CLAMP)
                 || (is_splittable_inline(node) && node.children.iter().any(is_block_level))
                 || !super::trimmed_item_texts(node).is_empty()
+                || !super::items_with_a_width(node).is_empty()
             {
                 return true;
             }
@@ -587,6 +624,7 @@ pub(super) mod reference {
             copy.children = flattened_children(child);
             map_webkit_box(&mut copy, child);
             super::trim_item_texts(&mut copy);
+            super::blockify_items_with_a_width(&mut copy);
             blockify_if_holding_a_block(&mut copy);
             out.push(copy);
         }

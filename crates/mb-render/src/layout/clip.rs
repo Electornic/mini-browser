@@ -814,10 +814,12 @@ fn clip_path_inset(node: &StyledNode, border: Rect) -> Option<Rect> {
 /// layout's own test (`display` or, unset, the phrasing-tag list), minus
 /// what it lays out as a block anyway: `inline-block`, replaced/form
 /// controls, out-of-flow or floated boxes (blockified), and a phrasing tag
-/// that says it is a box (`<strong style="display: table-cell">`).
+/// that is a table cell as wide as what is in it. (One with `display: flex` in
+/// a block is laid out as an inline: what is in it can be drawn beside it.)
 fn is_inline_non_replaced(node: &StyledNode) -> bool {
-    let is_box = keyword(node, "display").is_some_and(|display| display != "inline");
-    if is_box
+    let is_cell = keyword(node, "display") == Some("table-cell")
+        && matches!(node.value("width"), None | Some(Value::Keyword(_)));
+    if is_cell
         || !super::inline::is_inline_node(node)
         || super::inline::is_inline_block(node)
         || matches!(keyword(node, "position"), Some("absolute" | "fixed"))
@@ -927,10 +929,16 @@ mod tests {
         );
     }
 
-    /// A phrasing tag clips once it says it is a box, and not before.
+    /// A phrasing tag clips as a cell that is as wide as what is in it. As a flex
+    /// box in a block it is laid out as an inline, with what is in it beside it.
     #[test]
-    fn a_phrasing_tag_with_a_box_display_clips() {
-        for (display, clips_it) in [("table-cell", true), ("flex", true), ("inline", false)] {
+    fn a_phrasing_tag_that_is_a_cell_clips() {
+        for (display, clips_it) in [
+            ("table-cell", true),
+            ("table-cell; width: 20px", false),
+            ("flex", false),
+            ("inline", false),
+        ] {
             let (table, layout) = clips(
                 &format!("#c {{ display: {display}; overflow: hidden }}"),
                 "<div><strong id=c><a id=k>x</a></strong></div>",

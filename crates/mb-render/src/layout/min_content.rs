@@ -614,6 +614,10 @@ fn width_of_its_own(node: &StyledNode) -> f32 {
 /// apply there (CSS 2.1 §10.2), which an item of a flex box or a grid isn't.
 fn outer_min_on_line(node: &StyledNode) -> f32 {
     let width = outer_min(node);
+    // (A float is a block.)
+    if is_out_of_flow(node) || has_float(node) {
+        return width;
+    }
     let says_px = !has_percent(node, "width") && content_width_value(node, "width", 0.0).is_some();
     if !says_px || !is_splittable_inline(node) || !is_inline_node(node) {
         return width;
@@ -803,13 +807,32 @@ fn text_min(node: &StyledNode, raw: &str, before: f32, after: f32) -> f32 {
                 measure(last, before, after);
             }
             let size = super::inline::inline_font_size(node);
+            // A page's own fonts can have letters of any width: there each one of
+            // the text says its own. (Only those: asking for a letter can bring
+            // the file it is in.)
+            let own_fonts = crate::font_system::fonts_key() != 0;
+            let mut letters = std::collections::HashMap::new();
+            let mut at_most = |word: &str| {
+                let ems = widest_in_ems(word);
+                if !own_fonts || ems.is_infinite() {
+                    return size * ems;
+                }
+                let mut buffer = [0; 4];
+                word.chars()
+                    .map(|c| {
+                        let measured = || measure_inline_text(node, c.encode_utf8(&mut buffer));
+                        *letters.entry(c).or_insert_with(measured) + 0.1
+                    })
+                    .sum()
+            };
+            let look = |c: char| if own_fonts { c } else { like_the_others(c) };
             let mut looks = std::collections::HashSet::new();
             let mut rest: Vec<(f32, &str)> = rest
                 .into_iter()
                 .skip(1)
                 .flat_map(between_syllables)
-                .filter(|word| looks.insert(word.chars().map(like_the_others).collect::<String>()))
-                .map(|word| (size * widest_in_ems(word), word))
+                .filter(|word| looks.insert(word.chars().map(look).collect::<String>()))
+                .map(|word| (at_most(word), word))
                 .collect();
             rest.sort_by(|a, b| b.0.total_cmp(&a.0));
             let mut longest = 0.0;
@@ -895,7 +918,7 @@ fn like_the_others(c: char) -> char {
     }
 }
 
-/// How many ems `word` takes at most in the fonts that texts are in.
+/// How many ems `word` takes at most in the machine's fonts.
 fn widest_in_ems(word: &str) -> f32 {
     let ems = |c: char| match c {
         'i' | 'j' | 'l' | 't' | 'f' | 'r' | '.' | ',' | ':' | ';' | '\'' | '!' | '|' => 0.7,

@@ -2650,6 +2650,7 @@ fn build_taffy_node(
                         && matches!(child.value("width"), Some(Value::Length(_, Unit::Px)))
                         && !says("min-width")
                         && !says("max-width")
+                        && !super::min_content::clips(child)
                         && let Some(Value::Length(width, _)) = child.value("width")
                         && let Ok(mut style) = tree.style(id).cloned()
                     {
