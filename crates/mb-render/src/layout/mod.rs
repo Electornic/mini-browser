@@ -519,14 +519,26 @@ pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {
             // Only a px height here: this is also read while the taffy
             // tree is built, before the parent's height is the containing
             // block's — a percentage then resolves against the wrong one.
-            if attribute_length(element, "width").is_none()
+            // A width in CSS, here a percentage most of the time, overrides
+            // the attribute.
+            let says_width = !matches!(node.value("width"), None | Some(Value::Keyword(_)));
+            let attribute = attribute_length(element, "width");
+            let own = attribute.filter(|_| !says_width);
+            if own.is_none()
                 && length_like(node, "height").is_some_and(|height| !height.has_percent())
                 && let Some(width) = ratio_content_width(node, 0.0)
             {
                 return Some(width);
             }
-            let width = attribute_length(element, "width")
+            let from_height = || {
+                let height = attribute_length(element, "height")?;
+                node.value("height").is_none().then_some(())?;
+                Some(height * aspect_ratio(node)?)
+            };
+            let width = own
+                .or_else(from_height)
                 .or_else(|| images::natural_size(node).map(|(width, _)| width))
+                .or(attribute.filter(|width| *width > 0.0))
                 .unwrap_or(200.0);
             Some(transfer_height_limits(node, width))
         }

@@ -362,7 +362,7 @@ fn picture_min_width(child: &StyledNode) -> Option<f32> {
     let Some(Value::Length(width, Unit::Px)) = child.value("width") else {
         return None;
     };
-    if !super::inline::is_replaced(child)
+    if !(super::inline::is_replaced(child) || super::min_content::is_player(child))
         || says("min-width")
         || says("max-width")
         || super::min_content::clips(child)
@@ -1220,9 +1220,10 @@ pub(super) fn layout_via_taffy(
     mb_dom::profile::time_block("taffy::compute_layout", || {
         compute(&mut tree)?;
         // (How wide a box is up to its room in px is known last.)
+        let mut nodes = StyledNodes::of(root_id, node);
         loop {
             let changed = hold_by_container(&mut tree, &mut held, &mut fitted, false)
-                || widen_to_content(&mut tree, &mut wanted, &held, &fitted, (root_id, node))
+                || widen_to_content(&mut tree, &mut wanted, &held, &fitted, &mut nodes)
                 || hold_by_container(&mut tree, &mut held, &mut fitted, true);
             if !changed {
                 break;
@@ -1630,32 +1631,35 @@ enum Wants {
     Column(Option<f32>, f32),
 }
 
-/// The styled node of `id` in the tree of `root`.
-fn styled_node<'a>(
-    tree: &TaffyTree<NodeBoundary>,
-    root: (NodeId, &'a StyledNode),
-    id: NodeId,
-) -> Option<&'a StyledNode> {
-    let mut path = Vec::new();
-    let mut below = id;
-    while below != root.0 {
-        let above = tree.parent(below)?;
-        path.push(
-            tree.children(above)
-                .ok()?
-                .iter()
-                .position(|it| *it == below)?,
-        );
-        below = above;
+/// The styled nodes of a tree by what they are in it, each parent's children
+/// found once.
+struct StyledNodes<'a>(std::collections::HashMap<NodeId, Option<&'a StyledNode>>);
+
+impl<'a> StyledNodes<'a> {
+    fn of(root: NodeId, node: &'a StyledNode) -> Self {
+        Self([(root, Some(node))].into())
     }
-    let mut node = root.1;
-    for index in path.into_iter().rev() {
-        let BlockChild::Single(child) = native_child_slots(node).into_iter().nth(index)? else {
-            return None;
-        };
-        node = &node.children[child];
+
+    fn get(&mut self, tree: &TaffyTree<NodeBoundary>, id: NodeId) -> Option<&'a StyledNode> {
+        let mut path = Vec::new();
+        let mut below = id;
+        while !self.0.contains_key(&below) {
+            below = tree.parent(below)?;
+            path.push(below);
+        }
+        for above in path.into_iter().rev() {
+            let node = self.0.get(&above).copied().flatten()?;
+            let ids = tree.children(above).ok()?;
+            for (id, slot) in ids.into_iter().zip(native_child_slots(node)) {
+                let child = match slot {
+                    BlockChild::Single(child) => node.children.get(child),
+                    _ => None,
+                };
+                self.0.insert(id, child);
+            }
+        }
+        self.0.get(&id).copied().flatten()
     }
-    Some(node)
 }
 
 /// The side margins of `id`, those that share out what is left not counted.
@@ -1766,7 +1770,7 @@ fn widen_to_content(
     wanted: &mut Vec<(NodeId, Wants)>,
     held: &[Held],
     fitted: &Fitted,
-    root: (NodeId, &StyledNode),
+    nodes: &mut StyledNodes,
 ) -> bool {
     let mut widened = Vec::new();
     // Those that are up to a share of their container, and how wide that is:
@@ -1813,7 +1817,7 @@ fn widen_to_content(
                 if own.size.width - edges + 0.5 >= limit.min(container - beside) {
                     continue;
                 }
-                let Some(node) = styled_node(tree, root, id) else {
+                let Some(node) = nodes.get(tree, id) else {
                     continue;
                 };
                 let edges = side_edges(own) - edges;
@@ -2369,6 +2373,62 @@ fn size_cell(
     tree.set_style(id, style).ok()
 }
 
+/// Keeps a picture of so many percent, or a `<video>`, that wide in the row
+/// `node`, up to its natural width (css-flexbox §4.5): taffy sees a box with
+/// nothing in it, which shrinks to nothing where it knows no ratio either.
+fn size_picture_of_a_share(
+    tree: &mut TaffyTree<NodeBoundary>,
+    node: &StyledNode,
+    child: &StyledNode,
+    id: NodeId,
+    is_fitted: bool,
+) -> Option<()> {
+    if !is_row_flex(node)
+        || is_fitted
+        || !(super::inline::is_replaced(child) || super::min_content::is_player(child))
+        || !has_percent(child, "width")
+        || says_a_length(child, "min-width")
+        || super::min_content::clips(child)
+    {
+        return Some(());
+    }
+    let mut style = tree.style(id).cloned().ok()?;
+    let share = |raw: taffy::CompactLength| {
+        (raw.tag() == taffy::CompactLength::PERCENT_TAG).then(|| raw.value())
+    };
+    let Some(mut part) = share(style.size.width.into_raw()) else {
+        return Some(());
+    };
+    if style.aspect_ratio.is_some() {
+        return Some(());
+    }
+    let max = style.max_size.width.into_raw();
+    if let Some(max) = share(max) {
+        part = part.min(max);
+    }
+    let mut width = super::min_content::own_width_of_a_picture(child);
+    if max.tag() == taffy::CompactLength::LENGTH_TAG {
+        width = width.min(max.value());
+    }
+    // (`max-width` and the least width are of the same box.)
+    let edges = match style.box_sizing {
+        BoxSizing::BorderBox => 0.0,
+        BoxSizing::ContentBox => edges_size(child).width,
+    };
+    style.min_size.width = LengthPercentageAuto::length(width);
+    tree.set_style(id, style).ok()?;
+    let item = Held {
+        id,
+        least: width + edges,
+        limits: None,
+        fits: false,
+        widest: Some((edges, part)),
+        share: None,
+    };
+    HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
+    Some(())
+}
+
 /// Holds `child`, a button of the row `node` with a percentage for its width,
 /// as wide as its longest word or that percentage (css-flexbox §4.5). Taffy
 /// asks for the first where it doesn't say how wide the row is, and there the
@@ -2623,6 +2683,7 @@ fn build_taffy_node(
                     size_picture_in_a_grid(tree, node, child, id)?;
                     size_cell(tree, node, child, id)?;
                     size_button(tree, node, child, id)?;
+                    size_picture_of_a_share(tree, node, child, id, is_fitted_child)?;
                     // One that clips what is in it shrinks below its longest
                     // word (css-flexbox §4.5, css-grid §6.6). A table never
                     // does (CSS 2.1 §17.5.2.2).

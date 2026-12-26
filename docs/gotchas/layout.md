@@ -112,4 +112,4 @@
 
 - 원래 크기가 `width`/`height` 속성(기본 300×150, 음수·글자는 기본값)인 대체 요소다. 속성은 CSS 크기로 옮기지 않는다 — `style="width:200px"` 만 있으면 높이는 비율에서 나온다. 레이아웃 전의 `getComputedStyle` 도 이 크기를 준다.
 - 안의 내용(옛 브라우저용 대체 글)은 스타일 트리에서 빠진다. DOM 에는 그대로 있다.
-- 행에서 그림의 자동 최소 폭은 CSS 폭과 **불러온 그림의 폭** 가운데 작은 쪽이다(`min_content::width_of_the_picture`, css-flexbox §4.5). `<img>` 의 `width` 속성은 CSS 폭이 있으면 아무것도 아니다: Next.js 의 `width=0 height=0` 을 최소로 삼으면 그림이 사라진다. 아직 안 온 그림은 CSS 폭을 지킨다. taffy 쪽은 `picture_min_width` 가 같은 값을 넘긴다.
+- 행에서 그림의 자동 최소 폭은 CSS 폭과 **불러온 그림의 폭** 가운데 작은 쪽이다(`min_content::width_of_the_picture`, css-flexbox §4.5). `<img>` 의 `width` 속성은 CSS 폭이 있으면 아무것도 아니다: Next.js 의 `width=0 height=0` 을 최소로 삼으면 그림이 사라진다. `intrinsic_width` 도 CSS 가 폭을 말하면(`100%` 포함) 속성보다 그림을 먼저 본다. 아직 안 온 그림은 px 폭을 지키고, 비율 폭은 200px 까지 지킨다. `<video>`·`<object>`·`<embed>` 는 배치에서는 빈 상자지만 여기서는 300px 짜리 그림이다. taffy 쪽은 `picture_min_width`(px)와 `size_picture_of_a_share`(비율)가 같은 값을 넘긴다.

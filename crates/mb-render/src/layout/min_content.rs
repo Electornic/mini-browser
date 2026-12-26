@@ -58,7 +58,9 @@ pub(super) fn automatic_min_width_of(
         return 0.0;
     }
     let declared = content_width_value(node, "width", containing_width);
-    let width = if is_replaced(node) && has_percent(node, "width") {
+    let width = if is_player(node) {
+        declared.unwrap_or(0.0).min(PLAYER_WIDTH)
+    } else if is_replaced(node) && has_percent(node, "width") {
         // The percentage doesn't make it keep more than its own width.
         natural.unwrap_or(0.0).min(declared.unwrap_or(0.0))
     } else if is_replaced(node) {
@@ -216,6 +218,23 @@ pub(super) fn natural_width(node: &StyledNode) -> Option<f32> {
     known
         .then(|| super::ratio_content_width(node, 0.0).or_else(|| intrinsic_width(node)))
         .flatten()
+}
+
+/// How wide a `<video>` is that hasn't said.
+const PLAYER_WIDTH: f32 = 300.0;
+
+/// Whether `node` is replaced, but laid out as a box with nothing in it.
+pub(super) fn is_player(node: &StyledNode) -> bool {
+    matches!(&node.node_type, NodeType::Element(element)
+        if matches!(element.tag_name.as_str(), "video" | "object" | "embed"))
+}
+
+/// The natural width of a picture or a `<video>`, 0 where it isn't known.
+pub(super) fn own_width_of_a_picture(node: &StyledNode) -> f32 {
+    if is_player(node) {
+        return PLAYER_WIDTH;
+    }
+    natural_width(node).unwrap_or(0.0)
 }
 
 /// [`natural_width`] of a picture that says another width in CSS. That

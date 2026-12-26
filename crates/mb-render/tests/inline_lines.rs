@@ -6158,6 +6158,41 @@ fn a_picture_does_not_shrink_to_its_attribute() {
     }
 }
 
+/// Nor does one of a percentage, and a `<video>` or an `<svg>` keeps its width
+/// beside a text as well.
+#[test]
+fn a_picture_of_a_share_keeps_it_in_a_row() {
+    let css =
+        "* { margin: 0 } .r { display: flex; width: 400px } p { flex: 1; white-space: nowrap }";
+    for (picture, width) in [
+        ("<img id=t width=0 height=0 style=\"width: 40%\">", 160.0),
+        ("<img id=t style=\"width: 40%\">", 160.0),
+        ("<video id=t style=\"width: 160px\"></video>", 160.0),
+        ("<video id=t style=\"width: 40%\"></video>", 160.0),
+        ("<video id=t style=\"width: 100%\"></video>", 300.0),
+        (
+            "<svg id=t viewBox=\"0 0 400 100\" width=400 height=100 style=\"width: 40%\"></svg>",
+            160.0,
+        ),
+        (
+            "<svg id=t viewBox=\"0 0 120 30\" style=\"width: 100%; max-width: 120px\"></svg>",
+            120.0,
+        ),
+        (
+            "<svg id=t viewBox=\"0 0 120 30\" style=\"width: 20%; max-width: 120px\"></svg>",
+            80.0,
+        ),
+    ] {
+        let html = format!(
+            "<div class=r>{picture}<p>The council approved a new budget for the harbour works</p></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t")[0].width;
+            assert!(close(t, width), "{html}: {t}");
+        }
+    }
+}
+
 /// A grid in a row keeps room for the columns its items make too.
 #[test]
 fn a_grid_keeps_room_for_the_columns_its_items_make() {
