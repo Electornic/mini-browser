@@ -646,6 +646,7 @@ impl JsRuntime {
                 &ctx,
                 dom.clone(),
                 action_queue.clone(),
+                person_scope.clone(),
                 own_window.clone(),
                 clock.clone(),
             )

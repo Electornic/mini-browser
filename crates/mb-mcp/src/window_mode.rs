@@ -223,6 +223,7 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             // Where a question just was, a press meant for it (a second click on
             // a button) must not go to what shows there now, page or panel.
             let mut shown_tab = false;
+            let mut folded = false;
             let meant_for_card = meant_for_card(gone_card, input);
             let meant = |action: &overlay::PanelAction| {
                 let there = before.as_ref().filter(|(_, until)| came(input) < *until);
@@ -240,6 +241,7 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
                         }
                         overlay::PanelAction::Window(overlay::WindowAction::ToggleSheet) => {
                             sheet.open = !sheet.open;
+                            folded = true;
                         }
                         overlay::PanelAction::Window(overlay::WindowAction::ShowAgentTab) => {
                             worker.browser().show_agent_tab(&mut page_input);
@@ -353,8 +355,10 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             let shows = composed.card();
             if let Some(rect) = std::mem::replace(&mut card, shows)
                 && shows.is_none()
-                // (A folded sheet has it still.)
-                && worker.waiting().is_none()
+                && went_by_itself(
+                    folded || shown_tab || routed_tabs.switched,
+                    worker.waiting().is_some(),
+                )
             {
                 gone_card = Some((rect, Instant::now()));
             }
@@ -457,6 +461,13 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
     for job in jobs.iter() {
         let _ = job.reply.send(worker::browser_closed());
     }
+}
+
+/// The question card is not there any more: whether that was from under the
+/// person's hand. Not if they folded the sheet it is on or went to another tab,
+/// and it still asks (`asks`: its call waits, or has not heard of it yet).
+fn went_by_itself(they_did: bool, asks: bool) -> bool {
+    !(they_did && asks)
 }
 
 /// What a frame's mouse input means to the ⋮ menu.
@@ -1424,6 +1435,14 @@ pub fn preview(options: Options, path: &std::path::Path, clicks: &[String]) -> R
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn a_card_that_goes_by_itself_takes_the_next_press() {
+        // Its tab closed, or gave way to another, while it still asks.
+        assert!(went_by_itself(false, true) && went_by_itself(false, false));
+        assert!(went_by_itself(true, false));
+        assert!(!went_by_itself(true, true), "folded: it is there still");
+    }
 
     fn click_at(x: f32, y: f32) -> WindowInput {
         WindowInput {

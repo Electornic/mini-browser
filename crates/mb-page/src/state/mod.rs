@@ -32,7 +32,7 @@ mod typed_address;
 
 pub use ime::ImeRequest;
 pub use session::Session;
-pub use tabs::{AgentTabInfo, GoneTab, MAX_TABS, Routed, Shown, TabOwner, Tabs, discard};
+pub use tabs::{AgentTabInfo, ByPerson, GoneTab, MAX_TABS, Routed, Shown, TabOwner, Tabs, discard};
 
 use std::{cell::RefCell, collections::HashMap, env, rc::Rc, sync::Arc, sync::mpsc};
 
@@ -327,6 +327,8 @@ pub struct BrowserState {
     held_navigation: Option<HeldNavigation>,
     // The frame the navigation of the page being started was meant for.
     for_a_frame: Option<frames::FrameAddress>,
+    /// The window of the tab that is for, if there is one yet.
+    for_window: Option<u32>,
     /// What a question for a tab was about that another took the place of,
     /// until that one is noted.
     replaced: Option<new_tabs::TabRequest>,
@@ -387,6 +389,21 @@ struct PendingNavigation {
     /// What was in the address bar then.
     bar: String,
     receiver: mpsc::Receiver<WorkerResult>,
+    /// What came of it, until that lands.
+    came: Option<WorkerResult>,
+}
+
+impl PendingNavigation {
+    /// Whether the worker is done.
+    fn is_in(&mut self) -> bool {
+        if self.came.is_none() {
+            match self.receiver.try_recv() {
+                Ok(result) => self.came = Some(result),
+                Err(error) => return error == mpsc::TryRecvError::Disconnected,
+            }
+        }
+        true
+    }
 }
 
 // A navigation the gate parked in Ask mode, with everything needed to
@@ -406,7 +423,23 @@ struct HeldNavigation {
     document: u64,
     /// It is for a tab, a new one or another: what that is to be asked.
     for_tab: bool,
+    /// The form it sends (`Opening::form`).
+    form: Option<(u64, NodeId)>,
     tab: Option<new_tabs::TabRequest>,
+}
+
+impl HeldNavigation {
+    /// It goes to the same place: this page (or frame of it), window `goal`,
+    /// or the new tab that `form` was to open.
+    fn goes_where(&self, for_tab: bool, goal: Option<u32>, form: Option<(u64, NodeId)>) -> bool {
+        if !for_tab || !self.for_tab {
+            return for_tab == self.for_tab;
+        }
+        match goal {
+            Some(_) => self.tab.as_ref().and_then(|tab| tab.window()) == goal,
+            None => form.is_some() && form == self.form,
+        }
+    }
 }
 
 // The status line about something nobody could be asked about.
@@ -688,6 +721,7 @@ impl BrowserState {
             script_viewport,
             held_navigation: None,
             for_a_frame: None,
+            for_window: None,
             replaced: None,
             order: 0,
             orders: 0,
@@ -1244,6 +1278,7 @@ impl BrowserState {
             && held.action == action
             && held.request == *request
             && held.frame == frame
+            && held.goes_where(for_tab, self.for_window, self.opening.form)
         {
             // (The same once more — a button that calls `submit()` and lets
             // its default action run too — is that question.)
@@ -1281,7 +1316,11 @@ impl BrowserState {
                 (Some(held), Some(frame)) => frame.holds(held),
                 _ => false,
             };
-            let goes = if rank != held_rank && !(allowed && frame.is_some()) {
+            let form = self.opening.form;
+            let goes = if form.is_some() && held.form == form {
+                // (A form is on its way to one place, wherever that is.)
+                Some(later)
+            } else if rank != held_rank && !(allowed && frame.is_some()) {
                 Some(rank > held_rank)
             } else if allowed && rank == 0 && !same_frame {
                 // (For want of its frame the page would go.)
@@ -1295,23 +1334,27 @@ impl BrowserState {
             } else {
                 Some(later)
             };
+            // (The one that goes says nothing of the other then.)
+            let twice = held.action == action && (held.form.is_none() || held.form != form);
             match goes {
-                Some(true) if for_tab => {
-                    if let Some(held) = self.held_navigation.take() {
-                        self.drop_unasked(&held.action);
-                        self.replaced = held.tab;
+                Some(true) => {
+                    let (what, aside) = (held.action.clone(), held.for_tab);
+                    let tab = self.held_navigation.take().and_then(|held| held.tab);
+                    self.drop_unasked(&what, twice && aside);
+                    match for_tab {
+                        true => self.replaced = tab,
+                        false => self.drop_tab(tab),
                     }
                 }
-                Some(true) => self.drop_held(),
                 Some(false) => {
-                    self.drop_unasked(&action);
+                    self.drop_unasked(&action, twice && for_tab);
                     return false;
                 }
                 None => {}
             }
         }
         if decision == policy::PolicyDecision::Held && (!asks || self.held_navigation.is_some()) {
-            self.drop_unasked(&action);
+            self.drop_unasked(&action, false);
             return false;
         }
         if decision != policy::PolicyDecision::Allowed {
@@ -1340,6 +1383,7 @@ impl BrowserState {
                     order: self.order,
                     document: self.document_generation,
                     for_tab,
+                    form: self.opening.form,
                     tab: None,
                 });
             }
@@ -1356,9 +1400,13 @@ impl BrowserState {
 
     // Ask mode, and no question can be put for `action`: it isn't sent. The
     // person and the agent are both told, once however often a page tries.
-    fn drop_unasked(&mut self, action: &policy::GatedAction) {
+    // `other_tab`: it says that it was for one.
+    fn drop_unasked(&mut self, action: &policy::GatedAction, other_tab: bool) {
         const MAX: usize = 20;
-        let what = policy::loggable(action);
+        let mut what = policy::loggable(action);
+        if other_tab {
+            what.push_str(" (in another tab)");
+        }
         self.set_status(not_sent(&what), crate::palette::Tone::Stop);
         if self.unasked.len() >= MAX || self.unasked.contains(&what) {
             return;
@@ -1386,7 +1434,7 @@ impl BrowserState {
     /// call ended some other way): dropped, not refused.
     pub fn drop_held(&mut self) {
         if let Some(held) = self.held_navigation.take() {
-            self.drop_unasked(&held.action);
+            self.drop_unasked(&held.action, false);
             self.drop_tab(held.tab);
         }
     }
@@ -1452,7 +1500,7 @@ impl BrowserState {
             policy::decide(&mut policy, agent, leaving.as_ref(), &action)
         };
         if decision == policy::PolicyDecision::Held {
-            self.drop_unasked(&action);
+            self.drop_unasked(&action, false);
         }
     }
 

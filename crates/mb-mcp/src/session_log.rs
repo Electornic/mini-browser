@@ -173,6 +173,8 @@ impl SessionLog {
             self.header["tab"] = json!(tabs.used);
             // (A number is not used again.)
             self.header["last_tab"] = json!(tabs.last);
+            // (Which comes up when one closes.)
+            self.header["tab_order"] = json!(tabs.order);
         }
         self
     }

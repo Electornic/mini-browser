@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use mb_agent::{
     AgentBrowser, AgentError, ApproveMode, Observation, ObserveOptions, PendingWait, Scope,
-    Screenshot, TabLine, WaitCondition,
+    Screenshot, TabPage, WaitCondition,
 };
 use mb_page::dom::NodeId;
 use mb_page::net::Url;
@@ -290,7 +290,7 @@ pub struct Worker {
     // What the agent has been shown.
     shown: Shown,
     // Its tabs once the last call was over.
-    tabs_left: Option<Vec<TabLine>>,
+    tabs_left: Option<Vec<TabPage>>,
     // The person paused the agent from the window's ⋮ menu: no agent call
     // runs until they resume. The one call holding meanwhile (parked like
     // an approval: `paused` after `park_reply_after`, re-attach by
@@ -303,7 +303,7 @@ pub struct Worker {
     windowed: bool,
     held: Option<Held>,
     // The engine panicked in the agent's page while no call ran.
-    crashed: bool,
+    crashed: Option<u32>,
     // The receipt the last refusal card left (Deny, or "I won't do it"
     // after taking a step over): what was refused, with "Forget this
     // refusal". Until forgotten or replaced by the next one.
@@ -358,7 +358,7 @@ struct Held {
     // None once it answered `paused` or `person_away` (or its client gave up).
     reply: Option<oneshot::Sender<Reply>>,
     since: std::time::Instant,
-    // The document when it came.
+    // The document when it came, of the tab it is meant for.
     document: u64,
     // The person was in another tab for some of the time.
     away: bool,
@@ -394,6 +394,8 @@ struct StepContext {
     log: Option<u64>,
     target: Option<Target>,
     person_moved: bool,
+    /// What was in the agent's tabs.
+    pages: Vec<TabPage>,
     /// The agent's tab it ran in, if it had several.
     tab: Option<u32>,
     approve: ApproveMode,
@@ -478,7 +480,7 @@ impl Worker {
             acts: 0,
             windowed: false,
             held: None,
-            crashed: false,
+            crashed: None,
             refusal: None,
         }
     }
@@ -569,7 +571,7 @@ impl Worker {
             .starting_at(url)
             .with_tabs(&self.browser.start_tabs());
         self.log = Some(log);
-        self.tabs_left = Some(self.browser.tabs());
+        self.tabs_left = Some(self.browser.pages());
         self.log_generation += 1;
         self.recording_since = Some(std::time::Instant::now());
         self.record_baseline = Some(self.page_key());
@@ -647,7 +649,8 @@ impl Worker {
             Some(tab) => Err(browser.other_tab(tab).into()),
             None => execute(browser, request),
         });
-        let reply = self.conclude(request, result, None);
+        let mut reply = self.conclude(request, result, None);
+        self.tell_tab_left(request, &mut reply);
         self.log_step(request, &context, None, &reply);
         // The caller hands it to the agent.
         if let Some(seen) = Seen::of(request, &reply) {
@@ -673,7 +676,7 @@ impl Worker {
         if let Some(kept) = self.unclaimed.take()
             && kept.request == job.request
         {
-            self.crashed &= !kept.reply.is_crash();
+            self.crashed.take_if(|_| kept.reply.is_crash());
             let of = (kept.document, kept.tab);
             self.deliver_of(of, &kept.request, job.reply, kept.reply);
             return;
@@ -804,7 +807,10 @@ impl Worker {
     // call while one is still attached is told why right away.
     fn hold(&mut self, job: Job) {
         let now = std::time::Instant::now();
-        let document = self.document();
+        // (Of the tab it is meant for, wherever the person was on their way.)
+        let meant = self.meant_for_other_tab(&job.request);
+        let document = meant.and_then(|tab| self.browser.document_in(tab));
+        let document = document.unwrap_or_else(|| self.document());
         let away = self.away;
         let why = self.stopped().unwrap_or(ToolError::Paused);
         let attached = |held: &Held| held.reply.as_ref().is_some_and(|r| !r.is_closed());
@@ -838,13 +844,16 @@ impl Worker {
             self.deferred.push_back(Queued { job, shown });
             return;
         }
-        if std::mem::take(&mut self.crashed) {
+        // (Under a question it hears of that.)
+        if self.parked.is_none()
+            && let Some(tab) = self.crashed.take()
+        {
             // (A replay can't do this: as when the person moved.)
             let context = StepContext {
                 person_moved: true,
                 ..self.begin_step(&job.request)
             };
-            let crashed = ToolError::Crashed { reopened: false };
+            let crashed = self.crash_in(tab);
             let reply = self.conclude(&job.request, Err(crashed), None);
             self.log_step(&job.request, &context, None, &reply);
             self.deliver(&job.request, job.reply, reply);
@@ -931,6 +940,7 @@ impl Worker {
                 if let Some(note) = note {
                     add_note(&mut reply, note);
                 }
+                self.tell_tab_left(&job.request, &mut reply);
                 self.log_step(&job.request, &context, None, &reply);
                 self.deliver(&job.request, job.reply, reply);
             }
@@ -989,7 +999,7 @@ impl Worker {
             return;
         };
         let looks = MeantFor::of(&job.request).looks();
-        if held.away && !looks && !self.crashed && self.parked.is_none() {
+        if held.away && !looks && self.crashed.is_none() && self.parked.is_none() {
             if let Some(job) = self.if_still_on(job, |now| now.document() == held.document) {
                 self.run_now(job, Some(note));
             }
@@ -1006,12 +1016,23 @@ impl Worker {
         shown.filter(|tab| *tab != self.browser.tab())
     }
 
+    // `observe` looks at whatever tab it is, and says so if that is another one
+    // than the agent knows of. (`tabs` tells of them all.)
+    fn tell_tab_left(&self, request: &Request, reply: &mut Reply) {
+        let looks = matches!(request, Request::Observe { .. });
+        let shown = self.shown.tab.filter(|_| looks);
+        let left = shown.filter(|tab| *tab != self.browser.tab());
+        if let Some(note) = left.and_then(|tab| self.browser.tab_left(tab)) {
+            add_note(reply, &note);
+        }
+    }
+
     // Hands `job` back if that is not so. Else it is answered with the page of
     // the tab the agent is in now, and not run. (Not under a question: there it
     // hears of that.)
     fn if_in_its_tab(&mut self, job: Job) -> Option<Job> {
         let from = self.meant_for_other_tab(&job.request);
-        let Some(from) = from.filter(|_| self.parked.is_none() && !self.crashed) else {
+        let Some(from) = from.filter(|_| self.parked.is_none() && self.crashed.is_none()) else {
             return Some(job);
         };
         let context = StepContext {
@@ -1378,19 +1399,7 @@ impl Worker {
             Ok(Some(result)) => result.map(observation_reply).map_err(ToolError::from),
             Err(error) => Err(error),
         };
-        let PageWait {
-            job, mut context, ..
-        } = page_wait;
-        if let Err(ToolError::Agent(AgentError::OtherTab {
-            closed_by_person, ..
-        })) = &result
-        {
-            // (One that was there before: no page brought it up.)
-            let now = self.browser.tab_number();
-            let mut left = self.tabs_left.iter().flatten();
-            let before = left.any(|tab| tab.number == now);
-            context.person_moved |= closed_by_person.unwrap_or(before);
-        }
+        let PageWait { job, context, .. } = page_wait;
         let reply = self.conclude(&job.request, result, None);
         self.log_step(&job.request, &context, None, &reply);
         self.deliver(&job.request, job.reply, reply);
@@ -1400,29 +1409,50 @@ impl Worker {
     // The agent's page panicked the engine with no call running: whatever
     // waited on it is over, and if nothing did the next call hears of it.
     fn notice_crash(&mut self) {
-        let Some(ends_question) = self.browser.take_crash() else {
+        let Some((tab, ends_question)) = self.browser.take_crash() else {
             return;
         };
         if !ends_question {
-            self.crashed = true;
+            self.crashed = Some(tab);
             return;
         }
-        let crashed = || Err(ToolError::Crashed { reopened: false });
         if let Some(parked) = self.parked.take() {
             // (With its call gone, whatever the agent calls next hears of it.)
-            self.crashed = parked.reply.as_ref().is_none_or(|reply| reply.is_closed());
+            let gone = parked.reply.as_ref().is_none_or(|reply| reply.is_closed());
+            self.crashed = gone.then_some(tab);
             // (Taken over is not refused: it may be asked again.)
             if let Some(gated) = &parked.taken {
                 self.browser.forget_refusal(gated);
             }
-            self.finish_parked(parked, crashed(), "the page crashed");
+            let crashed = self.crash_in(tab);
+            self.finish_parked(parked, Err(crashed), "the page crashed");
         } else if let Some(PageWait { job, context, .. }) = self.page_wait.take() {
-            let reply = self.conclude(&job.request, crashed(), None);
+            let crashed = self.crash_in(tab);
+            let reply = self.conclude(&job.request, Err(crashed), None);
             self.log_step(&job.request, &context, None, &reply);
             self.deliver(&job.request, job.reply, reply);
             self.run_deferred();
         } else {
-            self.crashed = true;
+            self.crashed = Some(tab);
+        }
+    }
+
+    // What the agent is told of a crash in its tab `tab`: an error page is
+    // there now.
+    fn crash_in(&mut self, tab: u32) -> ToolError {
+        if tab == self.browser.tab() {
+            return self.crashed_here(false);
+        }
+        ToolError::TabCrashed(self.browser.number(tab).unwrap_or_default())
+    }
+
+    // The same for the tab it is in, which it knows then.
+    fn crashed_here(&mut self, reopened: bool) -> ToolError {
+        self.shown.tab = Some(self.browser.tab());
+        let several = self.browser.tab_count() > 1;
+        ToolError::Crashed {
+            reopened,
+            tab: several.then(|| self.browser.tab_number()),
         }
     }
 
@@ -1487,6 +1517,7 @@ impl Worker {
         // (And any tab that came or went between two calls: nothing runs there
         // in a replay.)
         let tabs = self.windowed && self.tabs_changed();
+        self.browser.forget_by_person();
         let person_moved = match self.record_baseline.take() {
             Some(baseline) => baseline != self.page_key() || tabs,
             None => self.browser.changed_by_person() || tabs,
@@ -1504,6 +1535,7 @@ impl Worker {
                 .and_then(|id| parse_id(id).ok())
                 .and_then(|id| target_of(&mut self.browser, id)),
             person_moved,
+            pages: self.browser.pages(),
             tab: (self.browser.tab_count() > 1).then(|| self.browser.tab_number()),
             approve: self.options.agent.approve,
             allow_origins: self.options.agent.allow_origins.clone(),
@@ -1511,14 +1543,34 @@ impl Worker {
         }
     }
 
-    // Whether the agent has other tabs, or is in another, than when its last
-    // call was over.
+    // Whether the agent has other tabs, or is in another, or another page is in
+    // one, than when its last call was over. (With one tab there is only its
+    // page to look at: `changed_by_person`.)
     fn tabs_changed(&self) -> bool {
-        let numbers = |tabs: &[TabLine]| -> Vec<(u32, bool)> {
-            tabs.iter().map(|tab| (tab.number, tab.used)).collect()
+        let Some(left) = &self.tabs_left else {
+            return false;
         };
-        let left = self.tabs_left.as_ref();
-        left.is_some_and(|left| numbers(left) != numbers(&self.browser.tabs()))
+        let now = self.browser.pages();
+        let same = now.len() == left.len()
+            && (now.len() == 1 || now.iter().zip(left).all(|(now, left)| now.is_as(left)));
+        !same || now[0].number != left[0].number
+    }
+
+    // Whether the person did something to the agent's tabs while the call ran
+    // or waited that its result shows: closed one, or went to another and left
+    // the agent there, or some other page in it. (They may look and come back.)
+    fn person_had_a_hand(&self, context: &StepContext) -> bool {
+        let by = self.browser.by_person();
+        let other_page = || {
+            let behind = self.browser.pages().into_iter().filter(|tab| !tab.used);
+            let mut before = behind.filter_map(|now| {
+                let mut then = context.pages.iter();
+                let then = then.find(|then| then.number == now.number)?;
+                Some((now.document, now.address) != (then.document, then.address.clone()))
+            });
+            before.any(|other| other)
+        };
+        by.closed || by.elsewhere || (by.changed && other_page())
     }
 
     // After a call's final result (not `still_waiting` or a busy reply).
@@ -1530,19 +1582,22 @@ impl Worker {
         outcome: Option<(&str, u32)>,
         reply: &Reply,
     ) {
-        self.tabs_left = self.log.is_some().then(|| self.browser.tabs());
+        self.tabs_left = self.log.is_some().then(|| self.browser.pages());
         // Not recording, or the step began before this recording started
         // (its target / mode weren't captured for it).
         if self.log.is_none() || context.log != Some(self.log_generation) {
             return;
         }
+        // (The end of a question's tab says that by itself.)
+        let closed = outcome.is_some_and(|(how, _)| how == TAB_CLOSED);
+        let person_moved = context.person_moved || (!closed && self.person_had_a_hand(context));
         let result = result_record(&mut self.browser, reply);
         if let Some(log) = &mut self.log {
             log.step(
                 request,
                 StepRecord {
                     target: context.target.as_ref(),
-                    person_moved: context.person_moved,
+                    person_moved,
                     tab: context.tab,
                     resolved_by: outcome.and_then(|(how, _)| resolved_by(how)),
                     approved_before: outcome.map_or(0, |(_, before)| before),
@@ -1688,8 +1743,7 @@ impl Worker {
         }
         // What the page asked on opening has no call to answer to.
         self.browser.drop_question();
-        let reopened = self.browser.state().current_url.is_some();
-        ToolError::Crashed { reopened }
+        self.crashed_here(self.browser.state().current_url.is_some())
     }
 
     // Turn a result into the reply: error reports with repeat counting,

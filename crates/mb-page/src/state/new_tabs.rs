@@ -67,7 +67,7 @@ pub(super) enum TabRequest {
 }
 
 impl TabRequest {
-    fn window(&self) -> Option<u32> {
+    pub(super) fn window(&self) -> Option<u32> {
         match self {
             Self::Open { window, .. } => Some(window.id()),
             Self::Go { window, .. } => Some(*window),
@@ -277,7 +277,8 @@ impl BrowserState {
                 return;
             }
         }
-        let gate = self.gate_for_tab(&load);
+        let goal = opening.window.as_ref().map(Promised::id).or(found);
+        let gate = self.gate_for_tab(&load, goal);
         if gate == Gate::Shut {
             if let Some(window) = found {
                 self.leave_blank(window);
@@ -347,7 +348,7 @@ impl BrowserState {
             form: None,
             from_agent: None,
         };
-        let gate = self.gate_for_tab(&load);
+        let gate = self.gate_for_tab(&load, None);
         if gate != Gate::Shut {
             let request = TabRequest::Open {
                 owner: self.owner,
@@ -415,7 +416,7 @@ impl BrowserState {
             if let Some(held) = self.held_navigation.take()
                 && let Some(earlier) = held.tab
             {
-                self.drop_unasked(&held.action);
+                self.drop_unasked(&held.action, false);
                 request = self.instead_of(earlier, request);
             }
         }
@@ -537,6 +538,8 @@ impl BrowserState {
             && self.session.windows(self.owner).is_named(window.id())
         {
             *load = None;
+            let window = window.id();
+            self.windows().set_awaits(window, false);
             return None;
         }
         match self.tab_requests.remove(at) {
@@ -602,7 +605,7 @@ impl BrowserState {
                     (None, Gate::Open)
                 } else {
                     // (One that doesn't open: the page's stand-in is closed.)
-                    let Some((load, gate)) = self.load_for(&url, TITLE) else {
+                    let Some((load, gate)) = self.load_for(&url, TITLE, window.id()) else {
                         return;
                     };
                     (Some(load), gate)
@@ -627,7 +630,7 @@ impl BrowserState {
                 url,
             } => {
                 let blank = is_about_blank(&url);
-                let load = (!blank).then(|| self.load_for(&url, TITLE));
+                let load = (!blank).then(|| self.load_for(&url, TITLE, window));
                 if load.as_ref().is_none_or(Option::is_some) {
                     let (load, gate) = load.flatten().unzip();
                     let request = TabRequest::Go {
@@ -657,7 +660,13 @@ impl BrowserState {
         }
     }
 
-    fn load_for(&mut self, href: &str, error_title: &'static str) -> Option<(Load, Gate)> {
+    /// What window `goal` is to load.
+    fn load_for(
+        &mut self,
+        href: &str,
+        error_title: &'static str,
+        goal: u32,
+    ) -> Option<(Load, Gate)> {
         let url = self.resolve_or_report(href, error_title)?;
         let load = Load {
             kind: GatedKind::Navigate,
@@ -667,16 +676,18 @@ impl BrowserState {
             form: None,
             from_agent: None,
         };
-        let gate = self.gate_for_tab(&load);
+        let gate = self.gate_for_tab(&load, Some(goal));
         (gate != Gate::Shut).then_some((load, gate))
     }
 
     /// The policy gate, asked as the page that opens or sends the tab. (A
-    /// person's page passes it.)
-    fn gate_for_tab(&mut self, load: &Load) -> Gate {
+    /// person's page passes it.) `goal`: its window, if there is one.
+    fn gate_for_tab(&mut self, load: &Load, goal: Option<u32>) -> Gate {
         self.for_a_frame = Some(self.new_tab_address());
+        self.for_window = goal;
         let open = self.gate(load.kind, &load.url, &load.request, load.error_title, None);
         self.for_a_frame = None;
+        self.for_window = None;
         if open {
             Gate::Open
         } else if self.waits_for_tab() {

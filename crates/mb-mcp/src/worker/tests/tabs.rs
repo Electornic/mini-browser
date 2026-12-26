@@ -11,6 +11,9 @@ use mb_page::state::Shown;
 
 use super::*;
 
+mod recorded;
+mod told;
+
 /// The window around a worker, a frame at a time as `window_mode` runs it.
 struct Window {
     worker: Worker,

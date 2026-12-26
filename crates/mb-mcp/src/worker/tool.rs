@@ -16,6 +16,8 @@ pub(crate) enum ToolError {
     /// The engine panicked; the browser was rebuilt, on the same page if
     /// that one opened again.
     Crashed {
+        /// The number of the tab it was, if the agent has several.
+        tab: Option<u32>,
         reopened: bool,
     },
     /// The same in another tab of the agent's (its number) than the one it
@@ -69,11 +71,17 @@ impl ToolError {
             ToolError::HandoffDeclined => {
                 "The person watching declined to fill in that field.".into()
             }
-            ToolError::Crashed { reopened: true } => {
-                "The browser engine crashed and was restarted on the same URL.".into()
-            }
-            ToolError::Crashed { reopened: false } => {
-                "The browser engine crashed and was restarted without a page.".into()
+            ToolError::Crashed { reopened, tab } => {
+                let how = match reopened {
+                    true => "on the same URL",
+                    false => "without a page",
+                };
+                match tab {
+                    Some(tab) => format!(
+                        "The browser engine crashed on the page of your tab t{tab}, which was restarted {how}. You are in that tab; your others are as they were."
+                    ),
+                    None => format!("The browser engine crashed and was restarted {how}."),
+                }
             }
             ToolError::TabCrashed(tab) => format!(
                 "The browser engine crashed on the page of your tab t{tab}, which is gone. The tab you are in is as it was."
@@ -126,13 +134,21 @@ impl ToolError {
                 "Do not retry or look for a workaround; report this to the user."
             }
             ToolError::HandoffDeclined => "Ask the user how they want to proceed.",
-            ToolError::Crashed { reopened: true } => {
+            ToolError::Crashed { reopened: true, .. } => {
                 "Call `observe` to see the reloaded page; form input was lost."
             }
             ToolError::TabCrashed(_) => {
                 "Part of what your call was to do may be done: `observe`, and check before you do it again. The page of the other tab may crash the engine again."
             }
-            ToolError::Crashed { reopened: false } => {
+            ToolError::Crashed {
+                reopened: false,
+                tab: Some(_),
+            } => {
+                "No page is open in it now. The page you asked for may crash the engine again: navigate to a different one, go to another of your tabs (`tabs`), or tell the user."
+            }
+            ToolError::Crashed {
+                reopened: false, ..
+            } => {
                 "No page is open now. The page you asked for may crash the engine again: navigate to a different one, or tell the user."
             }
             ToolError::Busy(_) => {
@@ -270,7 +286,7 @@ pub(super) fn tell_approval(reply: &mut Reply, sent: bool, just_now: bool) {
     add_note(reply, what);
 }
 
-pub(super) fn add_note(reply: &mut Reply, note: &'static str) {
+pub(super) fn add_note(reply: &mut Reply, note: &str) {
     let browser = match reply {
         Reply::Observation { browser, .. } => browser,
         Reply::Error(ErrorReport {

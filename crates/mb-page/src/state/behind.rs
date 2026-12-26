@@ -52,6 +52,12 @@ impl BrowserState {
         self.begin_going_behind();
     }
 
+    /// Whether the load it waits for is in, if it waits for one.
+    pub(super) fn load_is_in(&mut self) -> bool {
+        let pending = self.pending_navigation.as_mut();
+        pending.is_none_or(super::PendingNavigation::is_in)
+    }
+
     /// Take in the load it was waiting for, if that is in: the new document
     /// gets the window's size, not the one its tab was last seen at.
     /// Whether one landed.

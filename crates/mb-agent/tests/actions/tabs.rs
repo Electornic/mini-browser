@@ -621,3 +621,131 @@ fn a_wait_is_for_the_tab_it_began_in() {
     assert_eq!(result.code(), "tab_switched");
     assert!(result.hint().starts_with("Your wait ended there."));
 }
+
+#[test]
+fn a_redirect_refused_in_a_tab_the_agent_sent_is_told() {
+    let pages = serve(&[
+        (
+            "/",
+            "<button onclick=\"window.w = window.open('/loading')\">Open</button>
+             <a href='#x' onclick=\"window.w.location = '/hop'\">Pay</a>",
+        ),
+        ("/loading", "<p>Loading</p>"),
+        ("/hop|>", "http://127.0.0.2:9/third"),
+    ]);
+    for mode in [ApproveMode::Deny, ApproveMode::Ask] {
+        let (mut b, seen) = pages.open(mode);
+        b.click(find(&seen, Role::Button, "Open")).unwrap();
+        let home = b.select_tab(1).unwrap();
+        let result = b.click(find(&home, Role::Link, "Pay")).unwrap_err();
+        assert_eq!(result.code(), "approval_denied");
+        assert!(tabs(result.observation().unwrap()).contains("t1 (this one)"));
+    }
+}
+
+#[test]
+fn a_form_for_two_places_goes_to_the_last() {
+    let send = |targets: [&str; 2]| {
+        let [first, last] = targets;
+        format!(
+            "const f = document.getElementById('f');
+             f.target = '{first}'; f.submit(); f.target = '{last}'; f.submit()"
+        )
+    };
+    let form = "<form id=f method=post action='/order'></form>";
+    for (targets, tab) in [
+        (["_blank", ""], "t1"),
+        (["", "_blank"], "t2"),
+        (["pop", "_blank"], "t"),
+        (["", "pop"], "t2"),
+    ] {
+        let (pages, _, result) = approve_one(&send(targets), form);
+        let now = result.unwrap();
+        assert!(now.to_text().contains("Ordered"), "{}", now.to_text());
+        if tab == "t1" {
+            assert!(!now.to_text().contains("tabs:"), "{}", now.to_text());
+        } else {
+            assert!(tabs(&now).contains(tab), "{}", tabs(&now));
+        }
+        assert_eq!(pages.asked("POST /order"), 1);
+        assert!(!now.to_text().contains("not sent"), "{}", now.to_text());
+    }
+}
+
+#[test]
+fn one_address_for_two_places_tells_of_the_one_that_did_not_go() {
+    let more = "<a id=l href='$other/a' onclick='window.open(this.href)'>Link</a>";
+    let click = "document.getElementById('l').click()";
+    let (pages, _, result) = approve_one(click, more);
+    let now = result.unwrap().to_text();
+    assert!(
+        now.contains("A page") && now.contains("in another tab"),
+        "{now}"
+    );
+    assert_eq!(pages.asked("GET /a"), 1);
+}
+
+#[test]
+fn an_empty_tab_is_not_gone_to_for_its_focus() {
+    let pages = serve(&[
+        (
+            "/",
+            "<p>One</p><button onclick=\"const w = window.open('', 'pop'); w.focus();
+                setTimeout(() => w.location = '/a', 1500)\">Go</button>",
+        ),
+        ("/a", "<p>A page</p>"),
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    let now = b.click(button(&seen)).unwrap();
+    assert!(now.to_text().contains("One"), "{}", now.to_text());
+    assert!(tabs(&now).contains("t2 (empty)"), "{}", tabs(&now));
+    let ended = b.wait_for(WaitCondition::Text("A page".into()), Duration::from_secs(3));
+    assert_eq!(ended.unwrap_err().code(), "tab_switched");
+    let now = b.observe(&ObserveOptions::default()).to_text();
+    assert!(now.contains("A page"), "{now}");
+}
+
+#[test]
+fn an_empty_tab_whose_form_went_elsewhere_closes() {
+    let pages = serve(&[
+        (
+            "/",
+            "<form id=f action='/order'></form><button onclick=\"
+                const f = document.getElementById('f');
+                f.target = 'pop'; f.submit(); f.target = ''; f.submit()\">Go</button>",
+        ),
+        ("/order", "<p>Ordered</p>"),
+        ("/next", "<p>Next</p>"),
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Auto);
+    b.click(button(&seen)).unwrap();
+    b.navigate(&format!("{}/next", pages.base)).unwrap();
+    assert_eq!(b.tab_count(), 1);
+}
+
+#[test]
+fn pages_that_come_together_run_in_the_order_of_their_tabs() {
+    let sets = |v: &str| format!("<script>document.cookie = 'v={v}; path=/'</script>");
+    let (a, b) = (sets("a"), sets("b"));
+    let home = "<button onclick=\"window.w = window.open('/loading')\">Open</button>
+        <a href='/a' onclick=\"window.w.location = '/b'\">Go</a>";
+    let shows = "<p id=p></p><script>
+        document.getElementById('p').textContent = document.cookie</script>";
+    let said = [("/a|10", "/b|300"), ("/a|300", "/b|10")].map(|(at_a, at_b)| {
+        let pages = serve(&[
+            ("/", home),
+            ("/loading", "<p>Loading</p>"),
+            (at_a, &a),
+            (at_b, &b),
+            ("/shows", shows),
+        ]);
+        let (mut b, seen) = pages.open(ApproveMode::Deny);
+        b.click(find(&seen, Role::Button, "Open")).unwrap();
+        let home = b.select_tab(1).unwrap();
+        b.click(find(&home, Role::Link, "Go")).unwrap();
+        let now = b.navigate(&format!("{}/shows", pages.base)).unwrap();
+        now.text.join(" ")
+    });
+    assert_eq!(said[0], said[1]);
+    assert!(said[0].contains("v="), "{}", said[0]);
+}

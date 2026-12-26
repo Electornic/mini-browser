@@ -305,10 +305,13 @@ fn start_browser(header: &Value, options: &ReplayOptions) -> Result<AgentBrowser
                 opener: number(&tab["opener"]),
             })
         });
+        let order = header["tab_order"].as_array();
+        let order = order.map_or(&[][..], |order| order).iter();
         browser.open_start_tabs(&StartTabs {
             open: open.collect(),
             used: number(&header["tab"]).unwrap_or(1),
             last: number(&header["last_tab"]).unwrap_or(1),
+            order: order.filter_map(number).collect(),
         });
     }
     Ok(browser)
@@ -457,6 +460,15 @@ fn replay_step(
         *text = secret(&target)?;
     }
 
+    if resolved_by == Some("tab_closed") {
+        return Err(stop(
+            NEEDS_PERSON,
+            format!(
+                "✗ {label}: the tab the person was asked in was closed before they answered — when isn't in the log, so it can't be replayed"
+            ),
+        ));
+    }
+
     // `stale_element` says what the agent had *observed*, which replay
     // doesn't reproduce (it observes the whole page every step): compare
     // the page without re-running the step.
@@ -520,14 +532,6 @@ fn replay_step(
                 ));
             }
             Some("person_denied") => outcome(browser.resolve_approval(false)),
-            Some("tab_closed") => {
-                return Err(stop(
-                    NEEDS_PERSON,
-                    format!(
-                        "✗ {label}: the tab with the question was closed before the person answered — when isn't in the log, so it can't be replayed"
-                    ),
-                ));
-            }
             // The person took the site off the allowed sites while the
             // card was up (the next step carries the new list).
             Some("person_changed_sites") => outcome(browser.block_pending_approval()),
@@ -671,7 +675,20 @@ pub fn difference(recorded: &Value, got: &Value) -> Option<String> {
             .unwrap_or_default()
     };
     for (key, prefix) in [("elements", ""), ("text", "text "), ("tabs", "tab ")] {
-        let (before, after) = (list(recorded, key), list(got, key));
+        let (before, mut after) = (list(recorded, key), list(got, key));
+        if key == "tabs" {
+            // (The window did not wait for what loaded behind: whatever came is
+            // what the recording had on its way.)
+            for line in before.iter().filter(|line| line.ends_with("(no page)")) {
+                let number = line.split(' ').next().unwrap_or_default();
+                let its = |one: &&mut String| one.split(' ').next() == Some(number);
+                if let Some(one) = after.iter_mut().find(its)
+                    && !one.ends_with("(in use)")
+                {
+                    one.clone_from(line);
+                }
+            }
+        }
         if before != after {
             let mut remaining = after.clone();
             let mut lines = Vec::new();

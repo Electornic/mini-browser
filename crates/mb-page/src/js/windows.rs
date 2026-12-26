@@ -504,6 +504,7 @@ pub(super) fn register_windows(
     ctx: &Ctx<'_>,
     dom: Rc<RefCell<Document>>,
     queue: ActionQueue,
+    person: Rc<Cell<bool>>,
     own: SharedOwnWindow,
     clock: ClockSource,
 ) -> Result<()> {
@@ -513,7 +514,7 @@ pub(super) fn register_windows(
         if queue.len() < MAX_QUEUED {
             queue.push(QueuedAction {
                 action: ActivationAction::Window(action),
-                from_person: false,
+                from_person: person.get(),
                 opening: Opening {
                     live,
                     ..Opening::default()
@@ -523,6 +524,7 @@ pub(super) fn register_windows(
     };
 
     let (own_g, queue_g, clock_g) = (own.clone(), queue.clone(), clock.clone());
+    let push_g = push.clone();
     globals.set(
         "__mb_window_open",
         Func::from(move |url: String, name: String, apart: bool| -> i64 {
@@ -532,7 +534,7 @@ pub(super) fn register_windows(
             }
             let now = clock_g.now_ms();
             let live = own_g.is_live(now);
-            let push = |action| push(&queue_g, action, live);
+            let push = |action| push_g(&queue_g, action, live);
             let (windows, name) = (own_g.windows.borrow(), name.as_str());
             let found = windows.find(id, name);
             if (names_this_page(name) && !name.is_empty()) || found == Some(id) {

@@ -474,6 +474,7 @@ impl BrowserState {
             request: going,
             bar: self.address_input.clone(),
             receiver,
+            came: None,
         });
         self.set_status("loading…", crate::palette::Tone::Muted);
     }
@@ -537,6 +538,7 @@ impl BrowserState {
             request: going,
             bar: self.address_input.clone(),
             receiver,
+            came: None,
         });
         self.set_status("loading…", crate::palette::Tone::Muted);
     }
@@ -548,7 +550,7 @@ impl BrowserState {
     // inside the spawn_blocking closure: the slot clears and the user gets
     // an error page rather than a permanently stuck "loading…" indicator.
     pub(super) fn poll_pending_navigation(&mut self) {
-        let Some(pending) = self.pending_navigation.as_ref() else {
+        let Some(pending) = self.pending_navigation.as_mut() else {
             return;
         };
         let address = pending.request.url.clone();
@@ -558,7 +560,8 @@ impl BrowserState {
         let typed = Some(self.address_input.clone())
             .filter(|bar| *bar != pending.bar && Some(bar) != own.as_ref());
         let composing = self.address_composing;
-        let result = match pending.receiver.try_recv() {
+        let came = pending.came.take().map(Ok);
+        let result = match came.unwrap_or_else(|| pending.receiver.try_recv()) {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {

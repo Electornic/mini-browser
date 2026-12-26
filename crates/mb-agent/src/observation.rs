@@ -168,6 +168,30 @@ pub struct StartTabs {
     /// The numbers of the one in use, and of the last one there was.
     pub used: u32,
     pub last: u32,
+    /// The numbers of those it was ever in, the last one at the end: which
+    /// comes up when one closes.
+    pub order: Vec<u32>,
+}
+
+/// What one of the agent's tabs has in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabPage {
+    pub number: u32,
+    pub used: bool,
+    /// Where it is or is on its way to.
+    pub address: Option<String>,
+    /// `None`: another one is on its way.
+    pub document: Option<u64>,
+}
+
+impl TabPage {
+    /// Whether nothing happened here since `before`.
+    pub fn is_as(&self, before: &Self) -> bool {
+        let one = self.document.zip(before.document);
+        let same = one.is_none_or(|(now, then)| now == then);
+        same && (self.number, self.used, &self.address)
+            == (before.number, before.used, &before.address)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

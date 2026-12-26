@@ -777,7 +777,15 @@ fn a_person_who_moves_under_a_waits_card_is_told_of() {
 
 #[test]
 fn a_crash_right_after_an_approval_says_it_may_have_run() {
-    let crashed = || error_reply(&ToolError::Crashed { reopened: true }, 1);
+    let crashed = || {
+        error_reply(
+            &ToolError::Crashed {
+                reopened: true,
+                tab: None,
+            },
+            1,
+        )
+    };
     let mut reply = crashed();
     tell_approval(&mut reply, false, true);
     assert!(text(reply).contains("may already have gone out"));

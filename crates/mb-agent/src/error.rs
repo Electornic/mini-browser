@@ -427,7 +427,7 @@ impl CallWas {
             Self::NotRun => "Your call was not run.",
             Self::Waiting => "Your wait ended there.",
             Self::Asking => {
-                "Your call did run, up to what the person was asked: only that was not sent or done, so don't simply repeat the call."
+                "Your call did run, up to what the person was asked: that was not sent or done. Don't simply repeat the call."
             }
         }
     }

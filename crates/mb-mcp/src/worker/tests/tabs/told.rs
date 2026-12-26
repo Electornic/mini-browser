@@ -1,0 +1,225 @@
+// What the agent is told of its tabs, and which of what the person does there
+// counts, in the odd cases. (`Window`.)
+
+use super::*;
+
+/// The error's hint and the rest of it.
+fn error(window: &mut Window, rx: &mut oneshot::Receiver<Reply>) -> (String, String) {
+    for _ in 0..8 {
+        if let Ok(Reply::Error(report)) = rx.try_recv() {
+            let hint = report.hint.clone();
+            return (hint, text(Reply::Error(report)));
+        }
+        window.frame();
+    }
+    panic!("no error");
+}
+
+fn booms() -> String {
+    format!(
+        "<p id=p>One</p><button onclick=\"window.open('/two')\">Go</button>
+         <button onclick=\"document.getElementById('p').textContent = '{}'\">Boom</button>",
+        crashing_text()
+    )
+}
+
+#[test]
+fn a_crash_in_a_tab_the_agent_has_left_is_of_that_tab() {
+    let home = booms();
+    let pages = [("/", &*home.leak()), ("/two", "<p>Two</p>")];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::with_fonts(&base, true);
+    let mut rx = window.click("Go");
+    window.reply(&mut rx);
+    window.key(TabKey::Nth(1));
+    window.press("Boom", false);
+    window.frames(100);
+    window.key(TabKey::Nth(2));
+    window.frame();
+    let mut rx = window.call(observe());
+    let (hint, said) = error(&mut window, &mut rx);
+    assert!(said.starts_with("engine_crashed"), "{said}");
+    assert!(said.contains("tab t1"), "{said}");
+    assert!(!hint.contains("No page is open"), "{hint}");
+    let mut rx = window.call(observe());
+    assert!(window.reply(&mut rx).contains("Two"));
+}
+
+#[test]
+fn a_call_under_a_question_hears_of_that_first() {
+    let home = booms();
+    let two = "<p>Two</p><form id=f method=post action='/order'></form>
+        <script>document.getElementById('f').submit()</script>";
+    let pages = [("/", &*home.leak()), ("/two", two)];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::with_fonts(&base, true);
+    let _asks = window.click("Go");
+    window.frame();
+    window.key(TabKey::Nth(1));
+    window.press("Boom", false);
+    window.frames(100);
+    let mut rx = window.call(press("Tab"));
+    let said = window.reply(&mut rx);
+    assert!(said.starts_with("approval_pending"), "{said}");
+}
+
+#[test]
+fn a_page_that_panics_in_a_new_tab_leaves_the_agent_there() {
+    let bad = format!("<p>{}</p>", crashing_text());
+    let pages = [("/", OPENS), ("/two", &*bad.leak()), ("/ok", "<p>Fine</p>")];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let (template, ..) = worker_on(&serve_page(), mb_agent::ApproveMode::Deny);
+    let mut options = template.options().clone();
+    options.agent.system_fonts = true;
+    let mut worker = Worker::new(options);
+    let go = |path: &str| Request::Navigate {
+        url: format!("{base}{path}"),
+    };
+    let home = text(worker.process(&go("/")));
+    let line = home.lines().find(|line| line.contains("\"Go\"")).unwrap();
+    let id = line[1..line.find(']').unwrap()].to_string();
+    let Reply::Error(crash) = worker.process(&Request::Click { id }) else {
+        panic!("no crash");
+    };
+    assert!(crash.message.contains("your tab t2"), "{}", crash.message);
+    assert!(
+        crash.hint.contains("another of your tabs"),
+        "{}",
+        crash.hint
+    );
+    // What it is told to do works.
+    let said = text(worker.process(&go("/ok")));
+    assert!(said.starts_with("ok") && said.contains("Fine"), "{said}");
+}
+
+#[test]
+fn a_page_the_agent_saw_is_not_called_another() {
+    let (mut window, _, _) = in_a_second_tab(OPENS);
+    let mut rx = window.call(Request::Tabs(TabsAction::Select { tab: 1 }));
+    window.reply(&mut rx);
+    // The person passes through its other tab on the way to one of theirs.
+    window.key(TabKey::Nth(2));
+    window.frame();
+    window.key(TabKey::New);
+    let mut rx = window.call(press("Tab"));
+    window.frames(30);
+    window.key(TabKey::Nth(1));
+    let said = window.reply(&mut rx);
+    assert!(said.starts_with("ok"), "{said}");
+}
+
+#[test]
+fn what_was_not_typed_is_told_however_its_question_ends() {
+    for how in ["taken over", "closed", "closed itself", "refused"] {
+        let ms = if how == "closed itself" {
+            1_500
+        } else {
+            60_000
+        };
+        let home = format!(
+            "<p>One</p><input id=q onfocus=\"if (!window.w) {{ window.w = window.open('/two');
+                setTimeout(() => window.w.close(), {ms}) }}\">"
+        );
+        let two = "<form id=f method=post action='/order'></form>
+            <script>document.getElementById('f').submit()</script>";
+        let pages = [("/", &*home.leak()), ("/two", two)];
+        let (base, _) = serve(Box::leak(Box::new(pages)));
+        let mut window = Window::on(&base);
+        let id = window.id("textbox");
+        let mut rx = window.call(Request::Type {
+            id,
+            text: "hello".into(),
+            clear: false,
+            submit: false,
+        });
+        window.frames(1_050);
+        match how {
+            "taken over" => {
+                window.worker.answer(Answer::TakeOver);
+                window.frames(1_050);
+                window.worker.answer(Answer::HandBack);
+            }
+            "closed" => window.key(TabKey::Close),
+            "refused" => window.worker.answer(Answer::Deny),
+            _ => window.frames(1_200),
+        }
+        let said = window.reply(&mut rx);
+        assert!(said.contains("nothing was typed"), "{how}: {said}");
+    }
+}
+
+#[test]
+fn a_look_after_the_person_closed_the_tab_says_so() {
+    let (mut window, _, _) = in_a_second_tab(OPENS);
+    let mut rx = window.call(observe());
+    window.reply(&mut rx);
+    window.key(TabKey::Close);
+    let mut rx = window.call(observe());
+    let said = window.reply(&mut rx);
+    assert!(said.contains("the person closed your tab t2"), "{said}");
+    let mut rx = window.call(observe());
+    let said = window.reply(&mut rx);
+    assert!(!said.contains("closed your tab"), "{said}");
+}
+
+#[test]
+fn a_press_on_a_narrow_tab_is_not_on_its_close_button() {
+    use mb_page::tab_strip::{StripPart, part_at};
+    let (base, _) = serve(&[("/", "<p>One</p>")]);
+    let mut window = Window::with(&base, |agent| agent.viewport_width = 700);
+    for _ in 0..5 {
+        let url = format!("{base}/");
+        let mut rx = window.call(Request::Tabs(TabsAction::Open { url }));
+        window.reply(&mut rx);
+    }
+    window.key(TabKey::New);
+    window.key(TabKey::New);
+    window.key(TabKey::Nth(1));
+    window.frame();
+    let mut rx = window.call(observe());
+    window.reply(&mut rx);
+    // Its icon, where the `x` is once it is in front.
+    let part = |front, at| part_at(700.0, 8, front, at);
+    let mut spots = (0..700).map(|x| (x as f32, 20.0));
+    let on_it = |at: &(f32, f32)| {
+        (part(0, *at), part(2, *at)) == (Some(StripPart::Tab(2)), Some(StripPart::Close(2)))
+    };
+    let (x, y) = spots.find(on_it).unwrap();
+    let came = Instant::now();
+    let mut rx = window.call(Request::Tabs(TabsAction::Select { tab: 3 }));
+    window.reply(&mut rx);
+    for down in [true, false] {
+        window.input(WindowInput {
+            mouse_position: Some((x + 1.0, y)),
+            left_mouse_pressed: down,
+            left_mouse_held: down,
+            came: Some(came),
+            ..WindowInput::default()
+        });
+    }
+    assert_eq!(window.tab_count(), 8);
+}
+
+#[test]
+fn what_the_person_presses_in_the_agents_tab_opens_as_theirs() {
+    // (By a script of the page, during a step they have.)
+    let (other, _) = serve(&[("/login", "<p>Other</p>")]);
+    let home = format!(
+        "<p>One</p><label for=p>Password</label><input type=password id=p>
+         <button onclick=\"window.open('{other}/login', 'pop')\">With</button>"
+    );
+    let (base, _) = serve(Box::leak(Box::new([("/", &*home.leak())])));
+    let mut window = Window::on(&base);
+    let id = window.id("textbox");
+    let _handed = window.call(Request::Type {
+        id,
+        text: "x".into(),
+        clear: false,
+        submit: false,
+    });
+    window.frame();
+    window.press("With", false);
+    window.frames(300);
+    assert_eq!(window.tab_count(), 2);
+    assert!(window.agents_page().contains("/login"));
+}

@@ -187,18 +187,19 @@ impl AgentBrowser {
 
     /// Whether the engine panicked in the agent's page since the last call
     /// though no call of the agent's ran it: an error page is there now.
-    /// `Some(true)`: whatever waits for the person's answer is over with it.
-    pub fn take_crash(&mut self) -> Option<bool> {
+    /// In which tab ([`Self::tab`]), and whether what waits for the person's
+    /// answer is over with it.
+    pub fn take_crash(&mut self) -> Option<(u32, bool)> {
         let tab = self.state.0.take_agent_crash()?;
         let asks = self.question_tab();
         if asks.is_some_and(|asks| asks != tab) {
             // (That goes on in its own tab.)
             self.reported.remove(&tab);
-            return Some(false);
+            return Some((tab, false));
         }
         self.drop_question();
         self.forget_page();
-        Some(true)
+        Some((tab, true))
     }
 
     /// After the frame is shown: the tabs behind get their turn.
