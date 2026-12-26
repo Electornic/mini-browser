@@ -1511,7 +1511,13 @@ impl BrowserState {
                 let started = self.js.take_queued_actions().into_iter();
                 self.queued.extend(started.map(|item| (Some(next), item)));
                 // (As many as script can queue at once.)
-                self.queued.truncate(js::MAX_QUEUED);
+                // A window said to be closed closes all the same.
+                let mut room = js::MAX_QUEUED;
+                self.queued.retain(|(_, item)| {
+                    let fits = room > 0;
+                    room = room.saturating_sub(1);
+                    fits || item.action.closes_a_window()
+                });
             }
         }
     }

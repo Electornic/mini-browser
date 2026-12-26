@@ -8,7 +8,8 @@
     var act = take('__mb_window_act');
     // Records the address for the console and answers `null`.
     var refuse = g.open;
-    var StringCtor = String;
+    var StringCtor = String, ErrorCtor = Error, number = parseInt;
+    var getAttribute = g.__mb_elem_get_attribute;
     var create = Object.create, defineProperty = Object.defineProperty;
     var apply = Reflect.apply;
     var split = StringCtor.prototype.split, lower = StringCtor.prototype.toLowerCase;
@@ -30,14 +31,14 @@
             var key = at < 0 ? part : apply(slice, part, [0, at]);
             if (key !== name) continue;
             var value = at < 0 ? '' : apply(slice, part, [at + 1]);
-            return value === '' || value === 'yes' || value === 'true' || parseInt(value, 10) > 0 ||
-                parseInt(value, 10) < 0;
+            return value === '' || value === 'yes' || value === 'true' || number(value, 10) > 0 ||
+                number(value, 10) < 0;
         }
         return false;
     }
 
     function securityError() {
-        var err = new Error('SecurityError: Blocked a page from reading the address of another window.');
+        var err = new ErrorCtor('SecurityError: Blocked a page from reading the address of another window.');
         err.name = 'SecurityError';
         err.code = 18;
         return err;
@@ -114,7 +115,7 @@
         if (answer === A_FRAME) {
             var frames = apply(getElements, g.document, ['iframe']);
             for (var i = 0; i < frames.length; i++) {
-                if (frames[i].getAttribute('name') === name) {
+                if (getAttribute(frames[i]._nodeId, 'name') === name) {
                     return apply(frameWindow, frames[i], []);
                 }
             }

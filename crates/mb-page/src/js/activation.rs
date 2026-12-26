@@ -77,6 +77,12 @@ pub enum ActivationAction {
     Window(WindowAction),
 }
 
+impl ActivationAction {
+    pub(crate) fn closes_a_window(&self) -> bool {
+        matches!(self, Self::Window(WindowAction::Close(_)))
+    }
+}
+
 /// How a queued action may open a tab (docs/tabs.md "살아 있는 누름").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Opening {

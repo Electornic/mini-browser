@@ -441,7 +441,8 @@ pub(super) fn register_windows(
     let globals = ctx.globals();
     let push = move |queue: &ActionQueue, action: WindowAction, live: bool| {
         let mut queue = queue.borrow_mut();
-        if queue.len() < MAX_QUEUED {
+        // (A window said to be closed has to close: there is always room.)
+        if queue.len() < MAX_QUEUED || matches!(action, WindowAction::Close(_)) {
             queue.push(QueuedAction {
                 action: ActivationAction::Window(action),
                 from_person: false,

@@ -357,7 +357,8 @@ fn a_page_can_send_on_and_close_what_it_opened() {
          document.getElementById('o').onclick = () => {\
            window.w = window.open('', 'pop'); w.opener = null;\
            w.location = '/loading'; w.moveTo(0, 0); w.location.href = '/b' };\
-         document.getElementById('c').onclick = () => w.close()</script>",
+         document.getElementById('c').onclick = () => {\
+           for (let i = 0; i < 99; i++) w.focus(); w.close() }</script>",
     )]);
     let mut shell = Shell::at(&site, "a");
     shell.click("open");
@@ -926,6 +927,32 @@ fn a_page_can_empty_a_window_again() {
     assert_eq!(shell.shown(), "a [b]");
     shell.key(TabKey::Nth(1));
     assert_eq!(shell.js("[w.closed, (() => { try { return w.location.href } catch (e) { return e.name } })()].join()"), "false,SecurityError");
+}
+
+#[test]
+fn a_window_can_empty_itself() {
+    let site = site(&[
+        (
+            "a",
+            "",
+            "<p><button id=o>open</button></p><script>window.parseInt = () => 0;\
+             document.getElementById('o').onclick = () => {\
+               window.w = window.open('/b', 'pop', 'width=1,noopener=1') }</script>",
+        ),
+        (
+            "b",
+            "",
+            "<p>b</p><script>setTimeout(() => window.open('about:blank', '_self'), 1)</script>",
+        ),
+    ]);
+    let mut shell = Shell::at(&site, "a");
+    shell.click("open");
+    shell.settle();
+    assert_eq!(shell.shown(), "a [New tab]");
+    assert_eq!(shell.tabs.front().address_input, "");
+    // (What a page makes of `parseInt` doesn't decide what it asked for.)
+    shell.key(TabKey::Nth(1));
+    assert_eq!(shell.js("'' + w"), "null");
 }
 
 #[test]

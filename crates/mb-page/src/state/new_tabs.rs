@@ -118,6 +118,11 @@ impl BrowserState {
             // (Not where it was on its way to.)
             self.address_input.clear();
         } else {
+            // (To come back to: with its own address, not one it was on its
+            // way to.)
+            if let Some(url) = &self.current_url {
+                self.address_input = url.to_string();
+            }
             self.back_stack.push(self.snapshot());
             self.forward_stack.clear();
             self.start_blank();
@@ -247,11 +252,18 @@ impl BrowserState {
                     front,
                 });
             }
+            WindowAction::Go { window: None, url } if is_about_blank(&url) => {
+                self.tab_requests.push(TabRequest::Go {
+                    window: self.window,
+                    load: None,
+                    front: false,
+                });
+            }
             WindowAction::Go {
                 window: Some(window),
                 url,
             } => {
-                let blank = !url.trim().is_empty() && is_blank(&url);
+                let blank = is_about_blank(&url);
                 let load = (!blank).then(|| self.load_for(&url, TITLE));
                 if load.as_ref().is_none_or(Option::is_some) {
                     self.tab_requests.push(TabRequest::Go {
@@ -330,9 +342,13 @@ impl BrowserState {
 
 /// `url` of a window that opens empty.
 fn is_blank(url: &str) -> bool {
+    url.trim().is_empty() || is_about_blank(url)
+}
+
+fn is_about_blank(url: &str) -> bool {
     let url = url.trim();
     let blank = url
         .get(..11)
         .is_some_and(|u| u.eq_ignore_ascii_case("about:blank"));
-    url.is_empty() || (blank && matches!(url.as_bytes().get(11), None | Some(b'#' | b'?')))
+    blank && matches!(url.as_bytes().get(11), None | Some(b'#' | b'?'))
 }
