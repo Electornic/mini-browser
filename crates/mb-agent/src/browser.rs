@@ -1459,8 +1459,69 @@ impl AgentBrowser {
         self.scroll_into_view(id);
         let rect = self.agent_target_rect(id)?;
         let point = self.click_point(id, rect)?;
+        self.uncovered_point(id, point)
+    }
+
+    /// `point`, where a click on `id` lands, or where it does once `id` is
+    /// scrolled out from under what covers it there.
+    fn uncovered_point(&mut self, id: NodeId, point: (f32, f32)) -> Result<(f32, f32), AgentError> {
+        let Err(refused) = self.refuse_if_intercepted(id, point) else {
+            return Ok(point);
+        };
+        if !self.scroll_clear(id) {
+            return Err(refused);
+        }
+        let rect = self
+            .reach_rect(id, true)
+            .map_err(|why| self.not_interactable(id, why))?;
+        let point = self.click_point(id, rect)?;
         self.refuse_if_intercepted(id, point)?;
         Ok(point)
+    }
+
+    /// Scroll the page's `id` to the middle, out from under a header that
+    /// stays on top — where a link to a place in the page leaves what comes
+    /// next. Only if it can be pressed there: under a dialog nothing moves.
+    fn scroll_clear(&mut self, id: NodeId) -> bool {
+        let (serial, node) = split_id(id);
+        if serial != 0 {
+            return false;
+        }
+        let scope = &self.state;
+        let viewport = self.reach_viewport(serial);
+        let Some(view) = scope.current_view() else {
+            return false;
+        };
+        let Some(scrolled) = reach::click_scroll(
+            &view.layout_root,
+            &view.scrolls,
+            &view.clips,
+            &scope.frame_scroll(),
+            node,
+            scope.scroll_offset,
+            viewport,
+            view.document_height,
+            view::ScrollAlign::Center,
+        ) else {
+            return false;
+        };
+        let at = scrolled
+            .state
+            .with_page(scrolled.page, Some((viewport.width, viewport.height)));
+        let clear = reach::in_view_centre(scrolled.visible, scrolled.page, viewport)
+            .is_some_and(|point| self.interceptor(scope, serial, node, point, &at).is_none());
+        if clear {
+            let page = (ScrollMoveTarget::Viewport, scrolled.page);
+            let boxes = scrolled.steps.into_iter();
+            let boxes = boxes.map(|(container, y)| (ScrollMoveTarget::Box(container), y));
+            let moves = boxes.chain([page]).map(|(target, y)| ScrollMove {
+                frame: serial,
+                target,
+                y,
+            });
+            self.send_scroll(moves.collect());
+        }
+        clear
     }
 
     /// Step 1c′ (docs/compat-round4.md, inserted part ②): the labels of a
@@ -1495,7 +1556,7 @@ impl AgentBrowser {
             let Ok(point) = self.click_point(label, rect) else {
                 continue;
             };
-            if self.refuse_if_intercepted(label, point).is_ok() {
+            if let Ok(point) = self.uncovered_point(label, point) {
                 self.last_target = Some((self.state.document_generation(), id));
                 return Some(point);
             }
@@ -1660,6 +1721,7 @@ impl AgentBrowser {
                     scope.scroll_offset,
                     viewport,
                     view.document_height,
+                    view::ScrollAlign::CentreIfNeeded,
                 ) {
                     Some(scrolled) => Some(Ok(scrolled.visible)),
                     None => Some(Err(())),
@@ -1737,7 +1799,8 @@ impl AgentBrowser {
             let Some((scope, _)) = self.scope(id_in_frame(serial, target)) else {
                 return Ok(());
             };
-            if let Some(by) = self.interceptor(scope, serial, target, point) {
+            if let Some(by) = self.interceptor(scope, serial, target, point, &scope.frame_scroll())
+            {
                 return Err(self.not_interactable(id, Why::Intercepted(Box::new(by))));
             }
             if (serial, target) != targets[0] {
@@ -1750,14 +1813,15 @@ impl AgentBrowser {
         Ok(())
     }
 
-    /// What takes a click at `point` of document `scope`'s window, when it
-    /// isn't `target`.
+    /// What takes a click at `point` of document `scope`'s window, scrolled
+    /// as `scroll`, when it isn't `target`.
     fn interceptor(
         &self,
         scope: &BrowserState,
         serial: u32,
         target: NodeId,
         point: (f32, f32),
+        scroll: &view::ScrollState,
     ) -> Option<Interceptor> {
         let view = scope.current_view()?;
         let input = WindowInput {
@@ -1769,8 +1833,8 @@ impl AgentBrowser {
             &view.layout_root,
             &view.clips,
             &view.scrolls,
-            &scope.frame_scroll(),
-            scope.scroll_offset,
+            scroll,
+            scroll.page(),
         )
         .and_then(|hit| hit.node_id);
         let document = scope.parsed_document.borrow();
@@ -1892,6 +1956,7 @@ impl AgentBrowser {
                 scope.scroll_offset,
                 viewport,
                 view.document_height,
+                view::ScrollAlign::CentreIfNeeded,
             );
             let Some(scrolled) = scrolled else {
                 return;

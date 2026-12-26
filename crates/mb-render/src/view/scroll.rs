@@ -519,6 +519,10 @@ pub enum ScrollAlign {
     End,
     /// Leave it when it fits, else the nearer edge.
     Nearest,
+    /// `Start` for a `#fragment`: of a box that a clip hides (a folded
+    /// one, a heading for screen readers) the place still counts, at the
+    /// clip's nearest edge.
+    Place,
 }
 
 /// [`scroll_plan`] from the frame's offsets (compat round 5 1c): a
@@ -533,10 +537,16 @@ pub fn scroll_plan_from(
     rect: layout::Rect,
     align: ScrollAlign,
 ) -> ScrollPlan {
+    let cut = |rect, clip| {
+        cut(rect, clip).or_else(|| match (align, rect, clip) {
+            (ScrollAlign::Place, Some(rect), Some(clip)) => Some(at_edge(rect, clip)),
+            _ => None,
+        })
+    };
     let Some(member) = scrolls.member(node) else {
         return ScrollPlan {
             steps: Vec::new(),
-            visible: clips.visible_rect(node, rect),
+            visible: cut(Some(rect), clips.clip_of(node)),
         };
     };
     let mut steps = Vec::new();
@@ -564,7 +574,7 @@ pub fn scroll_plan_from(
         let offset = match align {
             ScrollAlign::CentreIfNeeded | ScrollAlign::Nearest if fits => current,
             ScrollAlign::CentreIfNeeded | ScrollAlign::Center => centre,
-            ScrollAlign::Start => start,
+            ScrollAlign::Start | ScrollAlign::Place => start,
             ScrollAlign::End => end,
             ScrollAlign::Nearest if now_top < port.y => start,
             ScrollAlign::Nearest => end,
@@ -577,10 +587,20 @@ pub fn scroll_plan_from(
             y: shown.y - offset,
             ..shown
         };
-        visible = cut(layout::clip::intersect(moved, port), scroll_box.local_clip);
+        visible = cut(cut(Some(moved), Some(port)), scroll_box.local_clip);
         container = scroll_box.parent;
     }
     ScrollPlan { steps, visible }
+}
+
+/// The point of `clip` nearest to `rect`, a pixel in size.
+fn at_edge(rect: layout::Rect, clip: layout::Rect) -> layout::Rect {
+    layout::Rect {
+        x: rect.x.min(clip.x + clip.width).max(clip.x),
+        y: rect.y.min(clip.y + clip.height).max(clip.y),
+        width: 1.0,
+        height: 1.0,
+    }
 }
 
 fn cut(rect: Option<layout::Rect>, clip: Option<layout::Rect>) -> Option<layout::Rect> {
@@ -595,13 +615,26 @@ fn cut(rect: Option<layout::Rect>, clip: Option<layout::Rect>) -> Option<layout:
 /// under its paint transform (axis-aligned bounds), no clip, no scroll —
 /// for `scrollIntoView` (compat round 5 1c). `None` without a box.
 pub fn node_page_rect(layout_root: &layout::LayoutBox, node: NodeId) -> Option<layout::Rect> {
-    let mut out: Option<layout::Rect> = None;
+    let mut out = None;
+    for_each_page_rect(layout_root, |id, rect| {
+        if id == node {
+            out = Some(out.map_or(rect, |o| union(o, rect)));
+        }
+    });
+    out
+}
+
+pub(super) fn for_each_page_rect(
+    layout_root: &layout::LayoutBox,
+    mut see: impl FnMut(NodeId, layout::Rect),
+) {
     for (layout_box, transform) in render::paint_order(layout_root) {
         // Not a generated box (compat round 5 4a — its host's id, not its
         // host's geometry).
-        if node_id_for_layout_box(layout_box) != Some(node)
-            || layout_box.styled_node().is_some_and(|n| n.is_generated())
-        {
+        let Some(id) = node_id_for_layout_box(layout_box) else {
+            continue;
+        };
+        if layout_box.styled_node().is_some_and(|n| n.is_generated()) {
             continue;
         }
         let b = layout_box.dimensions.border_box();
@@ -621,22 +654,18 @@ pub fn node_page_rect(layout_root: &layout::LayoutBox, node: NodeId) -> Option<l
             width: x1 - x0,
             height: y1 - y0,
         };
-        out = Some(match out {
-            None => rect,
-            Some(o) => {
-                let (l, t) = (o.x.min(rect.x), o.y.min(rect.y));
-                let r = (o.x + o.width).max(rect.x + rect.width);
-                let bt = (o.y + o.height).max(rect.y + rect.height);
-                layout::Rect {
-                    x: l,
-                    y: t,
-                    width: r - l,
-                    height: bt - t,
-                }
-            }
-        });
+        see(id, rect);
     }
-    out
+}
+
+pub(super) fn union(a: layout::Rect, b: layout::Rect) -> layout::Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    layout::Rect {
+        x,
+        y,
+        width: (a.x + a.width).max(b.x + b.width) - x,
+        height: (a.y + a.height).max(b.y + b.height) - y,
+    }
 }
 
 /// The frame's link targets with element scrolling applied (compat round

@@ -181,7 +181,7 @@ pub struct InlineHandler {
 
 pub(crate) use activation::MAX_QUEUED;
 pub use activation::{ActivationAction, QueuedAction};
-pub use scroll::{ScrollBoxModel, ScrollWrite};
+pub use scroll::{Due, ScrollBoxModel, ScrollWrite};
 
 /// A pointer / mouse event's fields (compat round 5 1b —
 /// [`JsRuntime::pointer_event`]).
@@ -485,6 +485,8 @@ impl JsRuntime {
             // registration so the wrappers (and future per-instance
             // prototype links) can reference the prototypes.
             dom_globals::register_dom_globals(&ctx).expect("dom globals should register");
+            scroll::register_history_scroll(&ctx, scroll_model.clone())
+                .expect("history scroll should register");
             window::register_window_aliases(&ctx, location_url.clone())
                 .expect("window aliases should register");
             element::register_element_hooks(
@@ -1023,18 +1025,36 @@ impl JsRuntime {
     }
 
     /// Same-document navigation to `href` (the current URL with a new
-    /// fragment): a new history entry, then `popstate` and `hashchange`.
+    /// fragment): a new history entry, then `popstate`. The host goes to
+    /// the place next, then [`Self::arrive_in_history`].
     pub fn navigate_to_fragment(&mut self, href: &str) {
-        let href = href.to_string();
-        self.context.with(|ctx| {
-            if let Ok(hook) = ctx
-                .globals()
-                .get::<_, Function<'_>>("__mb_fragment_navigate")
-            {
-                let _ = crate::js::survey_hooks::keep_stop(&ctx, hook.call::<_, ()>((href,)));
-            }
-        });
+        self.call_hook("__mb_fragment_navigate", (href,));
+        self.drain_microtasks();
+    }
+
+    /// What follows `popstate`: the scroll the entry had (a traversal), then
+    /// `hashchange` if the fragment changed.
+    pub fn arrive_in_history(&mut self) {
+        self.arrive_if_due();
         self.drain_pending_jobs();
+    }
+
+    /// Whether anything did.
+    pub(super) fn arrive_if_due(&mut self) -> bool {
+        self.context.with(|ctx| {
+            let hook = ctx
+                .globals()
+                .get::<_, Function<'_>>("__mb_history_arrive")
+                .ok();
+            hook.and_then(|hook| survey_hooks::keep_stop(&ctx, hook.call::<_, bool>(())))
+                .unwrap_or(false)
+        })
+    }
+
+    /// Keep where the page is scrolled with its history entry, which is
+    /// about to be left (`pushState` and traversal do it themselves).
+    pub fn keep_history_scroll(&mut self) {
+        self.call_hook("__mb_history_keep_scroll", ());
     }
 
     /// Whether `delta` steps of same-document history exist (entries made
@@ -1048,9 +1068,10 @@ impl JsRuntime {
         })
     }
 
-    /// Move `delta` steps through same-document history (`popstate`, plus
-    /// `hashchange` when only the fragment differs). False if there is no
-    /// such entry — the caller then leaves the document instead.
+    /// Move `delta` steps through same-document history: `popstate`, whose
+    /// promises run before the caller goes on to [`Self::arrive_in_history`]
+    /// (its timers after). False if there is no such entry — the caller
+    /// then leaves the document instead.
     pub fn traverse_history(&mut self, delta: i32) -> bool {
         let moved = self.context.with(|ctx| {
             ctx.globals()
@@ -1059,7 +1080,7 @@ impl JsRuntime {
                 .unwrap_or(false)
         });
         if moved {
-            self.drain_pending_jobs();
+            self.drain_microtasks();
         }
         moved
     }
@@ -1112,6 +1133,19 @@ impl JsRuntime {
     /// The scrolls scripts asked for since the last call, in order.
     pub fn take_scroll_writes(&self) -> Vec<ScrollWrite> {
         std::mem::take(&mut self.scroll.borrow_mut().writes)
+    }
+
+    /// Whether the page is to go somewhere on the next layout.
+    pub fn scroll_is_due(&self) -> bool {
+        self.scroll.borrow().due.is_some()
+    }
+
+    pub fn take_due_scroll(&self) -> Option<Due> {
+        self.scroll.borrow_mut().due.take()
+    }
+
+    pub fn set_due_scroll(&self, due: Option<Due>) {
+        self.scroll.borrow_mut().due = due;
     }
 
     /// Returns a clone of the shared DOM handle. Mainly useful in tests
