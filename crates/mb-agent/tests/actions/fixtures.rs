@@ -620,8 +620,10 @@ fn under_header(scroller: &str) -> String {
          html, body {{ margin: 0; height: 100%; }} {scroller} {{ height: 100%; overflow: auto; }}\
          header {{ position: sticky; top: 0; height: 60px; background: #fff; }}\
          #cover {{ position: fixed; inset: 0; display: none; }}\
-         </style></head><body><main><header><a href='#one'>One</a></header>{far}\
-         <div id='one'><button onclick=\"document.title = 'pressed'\">Next</button>\
+         </style></head><body><main><header><a href='#one'>One</a> <a href='#two'>Two</a></header>{far}\
+         <div id='one'><button onclick=\"document.title = 'pressed'\">Next</button></div>{far}\
+         <div id='two'><label><input type='checkbox' onclick=\"document.title = 'checked'\" style='position: absolute;\
+         width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0)'><span>Yearly</span></label>\
          <button onclick=\"document.getElementById('cover').style.display = 'block'\">Cover</button></div>\
          {far}{far}</main><div id='cover'>Cookies</div></body></html>"
     )

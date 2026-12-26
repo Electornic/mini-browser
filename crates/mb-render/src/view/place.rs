@@ -2,8 +2,8 @@
 //
 // Mostly the element's own box. An empty anchor (`<a name="x"></a>`, the old
 // way to name a place) has none, or one without height at the top of its
-// line's text: its place is its line, else what comes next beside it, else the end
-// of what comes before.
+// line's text: its place is what comes next beside it, else its line, else the
+// end of what comes before.
 
 use std::collections::{HashMap, HashSet};
 
@@ -12,9 +12,11 @@ use super::*;
 use crate::layout::{self, Rect};
 use crate::style::StyledNode;
 
-/// The box to scroll to for `node`, and the node whose box it is (or moves
-/// with). `None` when it isn't rendered.
-pub fn fragment_place(layout_root: &layout::LayoutBox, node: NodeId) -> Option<(NodeId, Rect)> {
+/// A box to scroll to, and the node whose box it is (or moves with).
+pub type Place = (NodeId, Rect);
+
+/// The place `node` names. `None` when it isn't rendered.
+pub fn fragment_place(layout_root: &layout::LayoutBox, node: NodeId) -> Option<Place> {
     let path = styled_path(layout_root.styled_node()?, node)?;
     if path.iter().any(|n| layout::is_display_none(n)) {
         return None;
@@ -33,8 +35,10 @@ pub fn fragment_place(layout_root: &layout::LayoutBox, node: NodeId) -> Option<(
         let y = line_top(around, target, &boxes, own.y - moved)?;
         Some((target.node_id, Rect { y, ..own }))
     });
-    let (id, rect) = on_line
-        .or_else(|| beside(around, target, &boxes))
+    let (next, before) = beside(around, target, &boxes);
+    let (id, rect) = next
+        .or(on_line)
+        .or(before)
         .or(own.map(|own| (target.node_id, own)))?;
     let rect = Rect {
         y: rect.y + moved,
@@ -127,21 +131,25 @@ fn line_top(around: &[&StyledNode], target: &StyledNode, boxes: &Boxes, y: f32) 
         .reduce(f32::min)
 }
 
-/// What comes next in document order, else the end of what comes before — no
+/// What comes next in document order, and the end of what comes before — no
 /// further than the box that holds `target`, else that box.
-fn beside(around: &[&StyledNode], target: &StyledNode, boxes: &Boxes) -> Option<(NodeId, Rect)> {
+fn beside(
+    around: &[&StyledNode],
+    target: &StyledNode,
+    boxes: &Boxes,
+) -> (Option<Place>, Option<Place>) {
     let whole = |n: &StyledNode| (n.node_id, boxes.whole[&n.node_id]);
     let mut next = first_shown(&target.children, boxes).map(whole);
     let mut before = None;
     let mut inside = target;
     for &parent in around.iter().rev() {
-        let at = parent
-            .children
-            .iter()
-            .position(|c| std::ptr::eq(c, inside))?;
+        let mut children = parent.children.iter();
+        let Some(at) = children.position(|c| std::ptr::eq(c, inside)) else {
+            break;
+        };
         next = next.or_else(|| first_shown(&parent.children[at + 1..], boxes).map(whole));
         if next.is_some() {
-            return next;
+            return (next, None);
         }
         before = before.or_else(|| {
             let ahead = parent.children[..at].iter();
@@ -161,7 +169,8 @@ fn beside(around: &[&StyledNode], target: &StyledNode, boxes: &Boxes) -> Option<
             break;
         }
     }
-    before.or_else(|| Some((inside.node_id, *boxes.whole.get(&inside.node_id)?)))
+    let holder = || Some((inside.node_id, *boxes.whole.get(&inside.node_id)?));
+    (None, before.or_else(holder))
 }
 
 /// The first of `nodes` and what they hold that shows, in document order.

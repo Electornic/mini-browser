@@ -1459,14 +1459,21 @@ impl AgentBrowser {
         self.scroll_into_view(id);
         let rect = self.agent_target_rect(id)?;
         let point = self.click_point(id, rect)?;
-        let refused = match self.refuse_if_intercepted(id, point) {
-            Ok(()) => return Ok(point),
-            Err(refused) => refused,
+        self.uncovered_point(id, point)
+    }
+
+    /// `point`, where a click on `id` lands, or where it does once `id` is
+    /// scrolled out from under what covers it there.
+    fn uncovered_point(&mut self, id: NodeId, point: (f32, f32)) -> Result<(f32, f32), AgentError> {
+        let Err(refused) = self.refuse_if_intercepted(id, point) else {
+            return Ok(point);
         };
         if !self.scroll_clear(id) {
             return Err(refused);
         }
-        let rect = self.agent_target_rect(id)?;
+        let rect = self
+            .reach_rect(id, true)
+            .map_err(|why| self.not_interactable(id, why))?;
         let point = self.click_point(id, rect)?;
         self.refuse_if_intercepted(id, point)?;
         Ok(point)
@@ -1549,7 +1556,7 @@ impl AgentBrowser {
             let Ok(point) = self.click_point(label, rect) else {
                 continue;
             };
-            if self.refuse_if_intercepted(label, point).is_ok() {
+            if let Ok(point) = self.uncovered_point(label, point) {
                 self.last_target = Some((self.state.document_generation(), id));
                 return Some(point);
             }

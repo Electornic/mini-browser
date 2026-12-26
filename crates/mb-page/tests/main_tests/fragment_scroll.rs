@@ -313,6 +313,12 @@ fn an_empty_anchor_in_a_long_text_is_on_its_line() {
         let b = pressed_for(&format!(r#"<p style="{style}">{text}{rest}</p>"#));
         assert_eq!(b.scroll_offset, 2020.0 + y, "{rest}");
     }
+    // At the end of a picture's line, it names what comes next.
+    let mut b = pressed_for(concat!(
+        r#"<img width="300" height="700"><a id="here" style="height: auto"></a>"#,
+        r#"<div id="next">Figure</div>"#
+    ));
+    assert_eq!(top_of(&mut b, "next"), 0.0);
 }
 
 #[test]

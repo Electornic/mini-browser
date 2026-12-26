@@ -1255,17 +1255,25 @@ fn a_click_brings_its_target_out_from_under_the_header() {
     for path in ["/under-header", "/under-header/shell"] {
         let mut b = browser(ApproveMode::Deny);
         b.navigate(&server.url(path)).unwrap();
-        let [one, next, cover] = ["One", "Next", "Cover"].map(|name| frame_input::id(&mut b, name));
+        let [one, two, next, yearly, cover] =
+            ["One", "Two", "Next", "Yearly", "Cover"].map(|name| frame_input::id(&mut b, name));
         b.click(one).unwrap();
         b.click(next).unwrap_or_else(|e| panic!("{path}: {e}"));
         assert_eq!(
             b.observe(&ObserveOptions::default()).title.as_deref(),
             Some("pressed")
         );
+        // The label of a checkbox out of sight, too.
+        b.click(two).unwrap();
+        b.click(yearly).unwrap_or_else(|e| panic!("{path}: {e}"));
+        assert_eq!(
+            b.observe(&ObserveOptions::default()).title.as_deref(),
+            Some("checked")
+        );
         b.click(cover).unwrap();
         let at = |b: &AgentBrowser| (b.state().scroll_offset, b.state().element_scroll().clone());
         let before = at(&b);
-        let refused = b.click(next).unwrap_err();
+        let refused = b.click(cover).unwrap_err();
         assert!(refused.message().contains("covered"), "{path}: {refused}");
         assert_eq!(at(&b), before, "{path}");
     }
