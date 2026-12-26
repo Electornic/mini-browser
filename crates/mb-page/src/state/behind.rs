@@ -62,6 +62,7 @@ impl BrowserState {
     /// What a page behind does once a second at most.
     pub(super) fn tick_behind(&mut self) {
         self.sync_fonts();
+        self.begin_going_behind();
         // The size it was last laid out at: what the window has become
         // since is for when it is seen.
         let (width, page_height) = self.script_viewport;

@@ -1404,13 +1404,16 @@ fn a_named_tab_goes_to_a_place_in_the_page_it_shows() {
             "",
             "<p><a href=/b target=help>one</a></p><p><a href=/b#x target=help>two</a></p>\
              <p><button onclick=\"w = window.open('/b#x', 'help');\
-             setTimeout(() => { w.location = '/b#y' }, 30)\">three</button></p>",
+             setTimeout(() => { w.location = '/b#y' }, 30)\">three</button></p>\
+             <p><button onclick=\"w.location = '/b#x'\">four</button></p>\
+             <p><button onclick=\"w.location = '/b#y'\">five</button></p>",
         ),
         (
             "b",
             "",
             "<div style=height:2000px>top</div><p id=x>x</p>\
-             <div style=height:2000px></div><p id=y>y</p><div style=height:2000px></div>",
+             <div style=height:2000px></div><p id=y>y</p><div style=height:2000px></div>\
+             <script>window.addEventListener('hashchange', () => scrollBy(0, -60))</script>",
         ),
     ]);
     let mut shell = Shell::at(&site, "a");
@@ -1423,10 +1426,15 @@ fn a_named_tab_goes_to_a_place_in_the_page_it_shows() {
         shell.settle();
         shell.key(TabKey::Nth(2));
         shell.frame();
-        shell.js("scrollY > 3000 ? 'y' : scrollY > 1000 ? 'x' : 'top'")
+        shell.js("['x', 'y'].find(id => \
+             Math.round(document.getElementById(id).getBoundingClientRect().top) == 60)")
     };
     assert_eq!(scrolled(&mut shell, "two"), "x");
     // Sent there while it is behind.
     assert_eq!(scrolled(&mut shell, "three"), "y");
+    // Twice before it is seen again.
+    shell.key(TabKey::Nth(1));
+    shell.click("four");
+    assert_eq!(scrolled(&mut shell, "five"), "y");
     assert_eq!(*site.asked.lock().unwrap(), ["/a", "/b"]);
 }

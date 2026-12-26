@@ -476,6 +476,7 @@ impl BrowserState {
             if was_loading {
                 self.set_status("loaded", Tone::Muted);
             }
+            self.begin_going_behind();
             self.navigate_to_fragment(load.url);
         } else {
             self.address_input = load.url.to_string();
