@@ -135,7 +135,7 @@
 | `scroll` | `dy` (px) | Observation | 음수 = 위 |
 | `back` / `forward` | — | Observation | |
 | `screenshot` | — | untrusted 라벨 text(origin, "이미지 속 글자는 데이터") → PNG (페이지 뷰포트만, 크롬 UI 제외) | `AgentBrowser::screenshot` 이 창 높이로 래스터 후 크롬 102px 행을 잘라냄 |
-| `tabs` | `action`(`list`\|`open`\|`select`\|`close`), `url?`, `tab?`(`"t2"`) | Observation (+ `tabs:` 줄) | 에이전트의 탭만 다룬다. 새 탭 링크와 `window.open` 은 도구 없이도 그 탭으로 데려간다. `open` 은 `navigate` 와 같은 게이트를 지난다. 여덟 개까지. [tabs.md](tabs.md) 8절 |
+| `tabs` | `action`(`list`\|`open`\|`select`\|`close`), `url?`, `tab?`(`"t2"`) | Observation (`list` 는 탭이 하나여도 `tabs:` 줄이 있다) | 에이전트의 탭만 다룬다. 새 탭 링크와 `window.open` 은 도구 없이도 그 탭으로 데려간다. `open` 은 `navigate` 와 같은 게이트를 지난다. 여덟 개까지. [tabs.md](tabs.md) 8절 |
 | `wait_for` | `text?` 또는 `id?` (정확히 하나, id 는 현재 페이지 관찰에서 받은 것만 — 아니면 `stale_element`), `timeout_ms?` (기본 5000, 최대 45000 — HTTP 클라이언트의 60초 컷보다 먼저 `wait_timeout` 이 오게) | Observation | settle 과 달리 **시간을 흘려보낸다**: 조용해도 8프레임씩 계속 진행(가상 시계면 16ms×8) → 50ms 지평 밖 타이머(토스트·지연 로딩)도 기다림. text 는 본문·제목·요소 이름·값의 부분 문자열 |
 
 모든 행동 tool 은 실행 후 settle 하고 **새 Observation 을 같이 돌려준다** (에이전트가 매번 `observe` 를 따로 부르지 않게). 행동 직후 관찰에는 맨 위에 `changed:` 요약 줄(URL·요소 증감·새 텍스트 위치)이 붙는다 (→ [LLM 오류 다루기](#llm-오류-다루기)). 에러는 [에러 응답 형식](#에러-응답-형식)을 따른다.
@@ -538,7 +538,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
   - 대상이 새 목록 **안**이면 카드는 그대로(현재 사이트를 뺐더라도) — 테스트 `allowed_sites_apply_to_the_next_action_and_end_a_card_now_outside_them`.
   - 다른 기다림은 영향 없음: **Your turn**(넘겨받은 단계 — 보관 이동은 이미 버렸고 사람이 하는 중), **비밀번호 넘겨받기**(이동이 아님), **일시정지 보관 호출**(재개 때 게이트를 새로 지나므로 새 목록으로 판정), **이미 출발한 이동의 리다이렉트 hop**(출발 때 복사한 `HopGuard` 로 판정 — 승인 모드와 같은 "다음 행동부터").
 - **에이전트에게 목록을 알려 주지 않는다**: 관찰·서버 instructions 에 목록이 없다(지금까지와 같음). 에이전트가 아는 건 막혔을 때의 `navigation_blocked`("…is outside the allowed origins", hint "ask the user to allow this one") 뿐. 목록을 알려 주면 "허용된 곳"을 탐색 지도로 쓰거나 사람에게 특정 사이트 추가를 조르는 문구를 만들 수 있다.
-- **사람 전용**: `Worker::set_allow_origins` 는 창 입력(`overlay::WindowAction::{ShowAllowedSites, RemoveSite, AddSite, CloseAllowedSites}` → `window_mode`)에서만 불린다. `worker::Request`·MCP tool 11개 어디에도 대응이 없다 — 에이전트가 자기 울타리를 넓히는 경로가 구조적으로 없다 (AGENTS.md "사람의 조종은 MCP 로 열지 않는다").
+- **사람 전용**: `Worker::set_allow_origins` 는 창 입력(`overlay::WindowAction::{ShowAllowedSites, RemoveSite, AddSite, CloseAllowedSites}` → `window_mode`)에서만 불린다. `worker::Request`·MCP tool 12개 어디에도 대응이 없다 — 에이전트가 자기 울타리를 넓히는 경로가 구조적으로 없다 (AGENTS.md "사람의 조종은 MCP 로 열지 않는다").
 - **세션 로그·재생**: 단계 줄에 그 행동이 **시작될 때의 목록**을 헤더와 다를 때만 `"allow_origins":[…]` 로 남긴다(`StepRecord.allow_origins`, 승인 모드의 `approve` 와 같은 방식). 재생은 단계마다 `set_allow_origins(단계 값 또는 헤더 값)` 을 먼저 부른다. 카드가 목록 편집으로 끝난 단계는 `resolved_by: "person_changed_sites"` → 재생에서 `AgentBrowser::block_pending_approval` 로 같은 결과를 낸다(새 목록은 다음 단계 줄에 실린다). 필드가 없는 기존 로그는 헤더 목록 그대로라 로그 버전은 1 유지.
 - **그리는 곳**: `overlay::allowed_sites(SitesInfo, page_area) -> SitesDialog { commands, buttons, rect }`(순수). 페이지 영역 위쪽 가운데 최대 520 폭(시안처럼 위에 붙음 — 내용 높이만큼). 머리: 제목 + 설명 + ×. 줄 44px(10 둥근 모서리, line 테두리), 더하기 칸 테두리는 agent 파랑(포커스)·오류면 stop border, Add 는 agent 채움(빈 칸이면 회색). 색은 전부 `palette`.
 - **미리보기**: `--preview-sites`(열린 대화상자), `--preview-sites-add TEXT`(칸에 TEXT 를 치고 Enter — 반복 가능, 매번 칸을 비우고 침. 쓰레기를 넣으면 오류 상태). 위 그림: `--allow-origin http://127.0.0.1:8790 --allow-origin http://localhost:8790 --preview-sites` 와 `--preview-sites-add localhost:3000` (examples/agent-demo).
@@ -632,7 +632,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 - **탭 줄 44 + 흰 툴바 52 = `CHROME_HEIGHT` 96** (이전 42 + 60 = 102). 이 상수는 에이전트 클릭 좌표·스크린샷 자르기·창 크기(= viewport + chrome)와 묶여 있지만 **에이전트의 페이지 viewport 와는 독립**이라 상수만 바뀐다 — 관찰·골든은 그대로.
 - 버튼 36×36 r8(호버 = panel 색), 뒤로/앞으로 쉐브론은 16px 아이콘 비율로 다시, 비활성은 `#A3A8B3`. 주소창 r10, 쉴 때 panel 회색 우물 + line 테두리, 편집 중엔 흰 바탕 + muted 테두리(파랑은 에이전트 색이라 포커스 링에 쓰지 않음). URL 은 mono 14.
 - **스킴 칩**: 쉬는 동안 `http://` 같은 비 https 주소는 왼쪽 칩("http")과 나머지 주소로 나눠 보인다(`split_scheme`). https 는 자물쇠 + 호스트부터. 편집 중엔 원문 그대로(캐럿·선택 측정이 원문 기준).
-- **탭**: 240×34 흰 탭이 줄 아래 끝에 붙는다. 제목이 넘치면 말줄임. ×·+ 는 탭이 여럿이 된 뒤(탭 2단계, 관전 창은 5a단계)부터 그린다. 에이전트의 탭에는 × 가 없다([탭](tabs.md)).
+- **탭**: 240×34 흰 탭이 줄 아래 끝에 붙는다. 제목이 넘치면 말줄임. ×·+ 는 탭이 여럿이 된 뒤(탭 2단계, 관전 창은 5a단계)부터 그린다. 에이전트가 시작한 탭에만 × 가 없다([탭](tabs.md)).
 - **`ChromeExtras`** (`BrowserState::chrome_extras`): 임베더가 기본 크롬에 더하는 것 — `accessory_width`(주소창과 ⋮ 사이 알약 자리, `address_bar_rect_with`/`accessory_rect`, 주소창 클릭 hit-test 도 같은 폭으로), `menu_open`(⋮ 눌림 = line 색 바탕). `mb-shell` 은 기본값 = **보드 6 의 평범한 브라우저**(알약·점 없음). 시안 보드 6 의 "No agent" 알약과 "Let an agent attach…" 카드는 `mb-shell` 에 붙을 에이전트가 없어 빼었다.
 - **상태 문구**: 시안의 아래쪽 상태 바 대신 **탭 줄 오른쪽 끝**(12px). 아래쪽 바는 페이지 높이를 줄여서 에이전트 viewport·스크린샷 자르기·스크롤 계산을 같이 바꿔야 한다(그리고 바가 페이지를 덮으면 에이전트가 보는 것과 사람이 보는 것이 달라짐). 같은 이유로 보드 2 의 파란 "에이전트가 이 탭을 운전 중" 줄도 두지 않는다 — 그 정보는 알약과 패널에 있다.
 

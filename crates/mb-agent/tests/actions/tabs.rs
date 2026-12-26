@@ -824,6 +824,48 @@ fn a_tab_that_never_opened_is_no_way_around_the_gate() {
 }
 
 #[test]
+fn a_press_that_is_refused_two_things_tells_of_both() {
+    let pages = serve(&[
+        (
+            "/",
+            "<form id=f action=/order method=post></form><button onclick=\"
+                window.open('$other/receipt'); document.getElementById('f').submit()\">Go</button>
+             <button onclick=\"window.open('$other/receipt')\">Receipt</button>",
+        ),
+        ("/order", "<p>Ordered</p>"),
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    // (The second time both were refused before.)
+    for _ in 0..2 {
+        let refused = b.click(button(&seen)).unwrap_err();
+        assert!(
+            refused.message().starts_with("POST "),
+            "{}",
+            refused.message()
+        );
+        let told = notes(refused.observation().unwrap());
+        assert!(told.starts_with("another navigation of this action was refused, too"));
+    }
+    let one = b.click(find(&seen, Role::Button, "Receipt")).unwrap_err();
+    assert_eq!(notes(one.observation().unwrap()), "");
+    assert_eq!(pages.asked("POST"), 0);
+}
+
+#[test]
+fn a_tab_that_opens_in_front_is_seen_from_its_start() {
+    let shown = "<p id=p></p><script>const p = document.getElementById('p');
+        p.textContent = 'loaded ' + document.visibilityState;
+        document.addEventListener('visibilitychange', () => p.textContent += ', then not')</script>";
+    let pages = serve(&[
+        ("/", "<button onclick=\"window.open('/two')\">Go</button>"),
+        ("/two|50", shown),
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    let opened = b.click(button(&seen)).unwrap();
+    assert_eq!(opened.text, ["loaded visible"]);
+}
+
+#[test]
 fn a_wait_beside_a_slow_tab_says_how_long_it_was() {
     let pages = serve(&[
         ("/", "<a target=_blank href='/slow'>Slow</a>"),

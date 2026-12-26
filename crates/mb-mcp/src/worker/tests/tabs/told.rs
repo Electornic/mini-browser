@@ -493,3 +493,26 @@ fn a_card_whose_window_went_elsewhere_is_answered_still() {
         }
     }
 }
+
+#[test]
+fn a_closed_tab_the_agent_hears_of_late_is_told() {
+    let home = "<form method=post action='/order' target=_blank><button>Order</button></form>";
+    let pages = [("/", home), ("/order", "<p>Ordered</p>")];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let id = window.id("Order");
+    window.worker.park_reply_after = Duration::ZERO;
+    let mut rx = window.call(Request::Click { id: id.clone() });
+    assert!(window.reply(&mut rx).starts_with("still_waiting"));
+    window.worker.park_reply_after = Duration::from_secs(45);
+    window.frames(1_050);
+    window.worker.answer(Answer::Approve);
+    window.frames(100);
+    window.key(TabKey::Close);
+    window.frames(50);
+    let mut rx = window.call(Request::Click { id });
+    assert!(window.reply(&mut rx).contains("t2 (this one)"));
+    let mut rx = window.call(observe());
+    let said = window.reply(&mut rx);
+    assert!(said.contains("the person closed your tab t2"), "{said}");
+}

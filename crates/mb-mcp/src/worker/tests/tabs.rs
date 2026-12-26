@@ -25,8 +25,8 @@ struct Window {
 const FORM: &str = "<form action='/sent'><input id=q name=q value=x><button>Send</button>
     </form><script>document.getElementById('q').focus()</script>";
 
-/// `pages`: what is at each path; after a `|`, how many ms it takes. Every
-/// request is noted with its cookies.
+/// `pages`: what is at each path (`>/there`: sent on there); after a `|`, how
+/// many ms it takes. Every request is noted with its cookies.
 fn serve(pages: &'static [(&str, &str)]) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -56,9 +56,13 @@ fn serve(pages: &'static [(&str, &str)]) -> (String, Arc<Mutex<Vec<String>>>) {
                 if let Some(ms) = at.split('|').nth(1) {
                     std::thread::sleep(Duration::from_millis(ms.parse().unwrap()));
                 }
+                let head = match body.strip_prefix('>') {
+                    Some(there) => format!("302 Found\r\nLocation: {there}"),
+                    None => "200 OK".to_string(),
+                };
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {head}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
             });

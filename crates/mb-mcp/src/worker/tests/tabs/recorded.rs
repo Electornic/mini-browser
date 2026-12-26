@@ -373,3 +373,30 @@ fn a_card_over_the_tab_it_came_from_replays() {
         window.recorded(&dir);
     }
 }
+
+#[test]
+fn a_page_on_its_way_to_a_tab_behind_is_the_same_in_a_replay() {
+    let home = "<button onclick=\"window.w = window.open('/mid', 'pop')\">Go</button>
+        <button onclick=\"window.w.location = '/on'\">Send</button>";
+    for on in ["<p>On</p>", ">/there"] {
+        let pages = [
+            ("/", home),
+            ("/mid", "<p>Mid</p>"),
+            ("/on|300", on),
+            ("/there", "<p>There</p>"),
+        ];
+        let (base, _) = serve(Box::leak(Box::new(pages)));
+        let mut window = Window::on(&base);
+        let dir = window.record("on-its-way");
+        let mut rx = window.click("Go");
+        assert!(window.reply(&mut rx).contains("Mid"));
+        window.select(1);
+        let mut rx = window.click("Send");
+        window.reply(&mut rx);
+        window.frames(1_500);
+        window.run(press("Tab"));
+        // (`click` looks first.)
+        assert_eq!(window.replayed(), Ok(6), "{on}");
+        window.recorded(&dir);
+    }
+}

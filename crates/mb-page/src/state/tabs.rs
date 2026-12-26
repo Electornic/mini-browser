@@ -548,7 +548,10 @@ impl Tabs {
             return true;
         }
         for tab in tabs {
-            self.at_work(tab.id, |page, _| page.land_behind(size));
+            self.at_work(tab.id, |page, front| match front {
+                true => page.land_in_front(size),
+                false => _ = page.land_behind(size),
+            });
         }
         let mut agents = self.agent_tabs().into_iter();
         agents.any(|tab| {

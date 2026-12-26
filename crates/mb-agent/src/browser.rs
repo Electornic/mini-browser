@@ -1838,7 +1838,22 @@ impl AgentBrowser {
         observation.notes.extend(self.tab_note(call));
         observation.notes.extend(call.late.iter().cloned());
 
-        for event in events {
+        // Of several refused, a form the action was to send counts more than
+        // the pop-up that came with it.
+        let mut refused = events.into_iter().filter(kept_back).collect::<Vec<_>>();
+        let sends = |event: &PolicyEvent| event.action.kind == GatedKind::Submit;
+        let first = refused.iter().position(sends).unwrap_or(0);
+        if first < refused.len() {
+            let event = refused.remove(first);
+            if refused.iter().any(|other| other.action != event.action) {
+                let what = match refused.iter().any(sends) {
+                    true => "another form",
+                    false => "another navigation",
+                };
+                observation.notes.push(format!(
+                    "{what} of this action was refused, too (by the approval policy, or outside the allowed sites)"
+                ));
+            }
             let target = event.action.target.to_string();
             match event.decision {
                 PolicyDecision::Denied { remembered } => {

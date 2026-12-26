@@ -187,10 +187,10 @@ pub struct TabPage {
 impl TabPage {
     /// Whether nothing happened here since `before`.
     pub fn is_as(&self, before: &Self) -> bool {
+        // (On its way: a redirect may bring it to another address.)
         let one = self.document.zip(before.document);
-        let same = one.is_none_or(|(now, then)| now == then);
-        same && (self.number, self.used, &self.address)
-            == (before.number, before.used, &before.address)
+        let same = one.is_none_or(|one| one.0 == one.1 && self.address == before.address);
+        same && (self.number, self.used) == (before.number, before.used)
     }
 }
 

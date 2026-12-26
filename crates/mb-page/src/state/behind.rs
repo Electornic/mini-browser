@@ -43,6 +43,19 @@ impl BrowserState {
         self.set_hidden(false);
     }
 
+    /// [`Self::land_behind`] for the tab in front, where no frame ran since it
+    /// is there: what comes is seen from its start.
+    pub(super) fn land_in_front(&mut self, size: (usize, usize)) {
+        if self.hidden && self.pending_navigation.is_some() {
+            self.by_nobody();
+            self.sync_fonts();
+            self.resize_page(size.0, size.1);
+            self.lay_out_behind(size.0, size.1);
+            self.set_hidden(false);
+        }
+        self.land_behind(size);
+    }
+
     /// Another tab sends it to a place in its page: laid out with its own fonts
     /// for a window of this size, as it is once seen.
     pub(super) fn lay_out_to_go(&mut self, (width, height): (usize, usize)) {

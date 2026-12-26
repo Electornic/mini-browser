@@ -336,6 +336,8 @@ struct Unclaimed {
     /// The document it is about, and the tab that is in.
     document: u64,
     tab: u32,
+    /// The numbers of the tabs there were.
+    tabs: Vec<u32>,
 }
 
 /// What the last result the agent got was of: not one that waits in
@@ -511,13 +513,20 @@ impl Worker {
     // Send a final reply, remembering its observation if it got there.
     fn deliver(&mut self, request: &Request, sender: oneshot::Sender<Reply>, reply: Reply) {
         let of = (self.document(), self.browser.tab());
-        self.deliver_of(of, request, sender, reply);
+        let tabs = self.tab_numbers();
+        self.deliver_of(of, tabs, request, sender, reply);
+    }
+
+    fn tab_numbers(&self) -> Vec<u32> {
+        let tabs = self.browser.pages().into_iter();
+        tabs.map(|tab| tab.number).collect()
     }
 
     // The same for a reply about a document in a tab that may be gone by now.
     fn deliver_of(
         &mut self,
         (document, tab): (u64, u32),
+        tabs: Vec<u32>,
         request: &Request,
         sender: oneshot::Sender<Reply>,
         reply: Reply,
@@ -537,8 +546,7 @@ impl Worker {
         if seen.is_some() {
             self.shown.ids = Some(document);
             self.seen = seen;
-            let tabs = self.browser.pages().into_iter();
-            self.known_tabs.extend(tabs.map(|tab| tab.number));
+            self.known_tabs.extend(tabs);
         }
     }
 
@@ -692,7 +700,7 @@ impl Worker {
         {
             self.crashed.take_if(|_| kept.reply.is_crash());
             let of = (kept.document, kept.tab);
-            self.deliver_of(of, &kept.request, job.reply, kept.reply);
+            self.deliver_of(of, kept.tabs, &kept.request, job.reply, kept.reply);
             return;
         }
         let job = match self.reattach(job) {
@@ -1338,6 +1346,7 @@ impl Worker {
             }
             _ => {
                 self.unclaimed = Some(Unclaimed {
+                    tabs: self.tab_numbers(),
                     request: parked.request,
                     reply,
                     document: self.document(),
