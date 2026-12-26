@@ -2091,7 +2091,7 @@ fn width_of(style: &Style, layout: &taffy::Layout) -> f32 {
 }
 
 /// Says the widths that the layout gave the `fitted` boxes, in px, where a
-/// percentage is in them or something wraps. Taffy finds out how tall such a box is before it
+/// percentage is in them or something wraps, or they stick out. Taffy finds out how tall such a box is before it
 /// knows how wide: a percentage is nothing then and a text that wraps in it
 /// one line, so what follows the box would lie on it. `false` where none is.
 fn fix_fitted_widths(tree: &mut TaffyTree<NodeBoundary>, fitted: &Fitted) -> bool {
@@ -2111,6 +2111,19 @@ fn fix_fitted_widths(tree: &mut TaffyTree<NodeBoundary>, fitted: &Fitted) -> boo
             above = tree.parent(id);
         }
     }
+    // (So is one that is wider than its room: a text beside what made it so was
+    // no wider than the room then.)
+    let sticks_out = |id: NodeId| {
+        let room = container_width(tree, id);
+        let own = tree.layout(id).map_or(0.0, |own| own.size.width);
+        room.is_some_and(|room| own > room + 0.5)
+    };
+    let wide = fitted.containers.iter().copied();
+    let mut wide: Vec<NodeId> = wide
+        .filter(|id| !has_px(*id) && !seen.contains(id) && sticks_out(*id))
+        .collect();
+    wide.sort_unstable_by_key(|id| u64::from(*id));
+    found.extend(wide);
     keep_shares(tree, found.iter().copied(), fitted, false);
     let mut changed = false;
     for id in found {
@@ -2302,7 +2315,7 @@ fn says_a_percent_width(item: &StyledNode) -> bool {
 }
 
 /// Whether there is a `<video>` or the like in `node` that is so much of its
-/// width, or up to so much.
+/// width, or up to so much where it says no other width.
 fn holds_a_player(node: &StyledNode) -> bool {
     node.children.iter().any(is_or_holds_a_player)
 }
@@ -2310,7 +2323,7 @@ fn holds_a_player(node: &StyledNode) -> bool {
 fn is_or_holds_a_player(node: &StyledNode) -> bool {
     matches!(&node.node_type, NodeType::Element(element)
         if matches!(element.tag_name.as_str(), "video" | "object" | "embed"))
-        && (has_percent(node, "width") || has_percent_limits(node))
+        && (has_percent(node, "width") || !says_a_length(node, "width") && has_percent_limits(node))
         || holds_a_player(node)
 }
 

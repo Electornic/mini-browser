@@ -5688,6 +5688,24 @@ fn a_fitted_column_is_as_tall_as_its_content_is_there() {
             );
         }
     }
+    // Where it is wider than its room, too.
+    for wide in [
+        "<h3 id=t style=\"white-space: nowrap\">{}</h3>",
+        "<div id=t style=\"width: 500px; height: 9px\"></div>",
+    ] {
+        let text = "some more words ".repeat(12);
+        let html = format!(
+            "<div class=c style=\"width: 300px; align-items: center\"><div id=o class=c style=\"align-items: center\">{}<p id=p>{text}</p></div><p id=e>end</p></div>",
+            wide.replace("{}", &text)
+        );
+        for layout in both_ways(&html, css) {
+            let [o, p, e] = ["o", "p", "e"].map(|id| rects(&layout, id)[0]);
+            assert!(
+                close(p.y + p.height, o.y + o.height) && close(e.y, o.y + o.height),
+                "{html}: {o:?} {p:?} {e:?}"
+            );
+        }
+    }
     // Beside percentage margins it doesn't fill the room.
     let line = "x".repeat(20);
     let html = format!(
@@ -5736,6 +5754,16 @@ fn a_player_of_a_percentage_holds_its_container_open() {
             assert!((t.width - 300.0).abs() < 0.5, "{html}: {t:?}");
         }
     }
+    // (One of so many px, up to that, is as wide as it says.)
+    let layout = lay_out(
+        "<div style=\"display: flex; width: 900px; flex-direction: column; align-items: center\"><div id=o><video id=t width=640 style=\"max-width: 100%\"></video><button>Play</button></div></div>",
+        "",
+    );
+    let (o, t) = (rects(&layout, "o")[0], rects(&layout, "t")[0]);
+    assert!(
+        (o.width - 640.0).abs() < 0.5 && (t.x - 130.0).abs() < 0.5,
+        "{o:?} {t:?}"
+    );
     // (One with a ratio, which the legacy layout lays out.)
     for (width, before, after) in [
         ("max-width: 100%", "", ""),
