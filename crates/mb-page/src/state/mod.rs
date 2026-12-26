@@ -5,6 +5,7 @@
 // for chrome painting. Pure helpers (sample HTML/CSS, the env-arg loader, the
 // font cache builder) live at the bottom so `main` can stay a one-liner.
 
+mod behind;
 mod budget;
 mod deferred;
 mod events;
@@ -228,6 +229,8 @@ pub struct BrowserState {
     // A view the cache let go of, freed after the frame is presented
     // (compat round 8 1d — `frame.rs` `retire_view`).
     retired_view: Option<Rc<DocumentView>>,
+    /// Behind another tab (`behind.rs`).
+    hidden: bool,
 
     // In-flight navigation kicked off via `async_runtime::handle().spawn_blocking`.
     // `display_list()` polls this at the top of every frame; when the worker
@@ -610,6 +613,7 @@ impl BrowserState {
             content_language,
             cached_view: None,
             retired_view: None,
+            hidden: false,
             pending_navigation: None,
             pending_images: None,
             expected_images: Vec::new(),
@@ -730,6 +734,7 @@ impl BrowserState {
             self.session.cookies(),
         );
         self.queued.clear();
+        self.js.start_hidden(self.hidden);
         self.js
             .start_viewport(self.script_viewport.0, self.script_viewport.1);
         self.js.set_page_css(&self.base_stylesheet);
@@ -923,9 +928,7 @@ impl BrowserState {
         // The page area `@media` evaluates against this frame — scripts'
         // `matchMedia` sees the same one, and a flip fires `change` here
         // (the rendering step), before rAF.
-        let page_height = (viewport_height as f32 - CHROME_HEIGHT).max(0.0);
-        self.script_viewport = (viewport_width as f32, page_height);
-        self.js.set_viewport(viewport_width as f32, page_height);
+        self.resize_page(viewport_width, viewport_height);
         self.js.drain_pending_jobs();
         self.finish_load_when_ready();
         // The rendering step: `scroll` events, then rAF (compat round 5 1c).
@@ -942,15 +945,7 @@ impl BrowserState {
         // mouse-still page hits the view cache every frame, while a
         // press/release cycle naturally produces two cache misses.
         let active = input.left_mouse_held && self.hovered_node.is_some();
-        let mut document_view = self.build_or_reuse_view(viewport_width, viewport_height, active);
-        // The build is what finds new `@font-face` rules, and the characters
-        // that need one. A font without a glyph for one leads to the next.
-        for _ in 0..fonts::MAX_FONT_ROUNDS {
-            if !self.load_added_fonts(viewport_width, viewport_height) {
-                break;
-            }
-            document_view = self.build_or_reuse_view(viewport_width, viewport_height, active);
-        }
+        let document_view = self.settled_view(viewport_width, viewport_height, active);
 
         // Compute the deepest layout-box hit once: `path` feeds the next
         // frame's :hover/:focus styling, `node_id` feeds the click dispatch

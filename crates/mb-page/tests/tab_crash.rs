@@ -449,3 +449,26 @@ fn a_new_tab_that_panics_does_not_open() {
     assert!(shell.frame().crashed);
     assert!(says(shell.tabs.front(), "this page crashed"));
 }
+
+#[test]
+fn a_page_that_panics_behind_takes_no_other_with_it() {
+    let mut shell = Shell::new(&format!(
+        "<html><head><title>doomed</title></head><body><p id=p>x</p><script>\
+         setTimeout(() => document.getElementById('p').textContent = '{}', 20)\
+         </script></body></html>",
+        crashing_text()
+    ));
+    shell.key(TabKey::New);
+    shell.show("<html><head><title>fine</title></head><p>front</p></html>");
+    std::thread::sleep(Duration::from_millis(25));
+    assert_eq!(shell.labels(), ["doomed", "fine"]);
+    shell
+        .tabs
+        .frame((WIDTH, HEIGHT), 1000, &WindowInput::default(), &mut |_| {});
+    shell.tabs.run_behind((WIDTH, HEIGHT));
+    assert_eq!(shell.labels(), ["New tab", "fine"]);
+    assert!(says(shell.tabs.front(), "front"));
+    assert_eq!(shell.tabs.take_closed().len(), 1);
+    shell.key(TabKey::Nth(1));
+    assert!(says(shell.tabs.front(), "this page crashed"));
+}

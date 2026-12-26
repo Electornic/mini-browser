@@ -4,6 +4,7 @@
 // delivers what came in; with nothing else due the window sleeps until
 // input, so the worker that finished has to ring.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The host's cross-thread hook (`BrowserState::set_navigation_wake`).
@@ -15,15 +16,18 @@ pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
 /// document's runtime has its own, which rings the browser's
 /// ([`Self::forward`]).
 #[derive(Clone, Default)]
-pub(crate) struct WakeSlot(Arc<Mutex<Option<Wake>>>);
+pub(crate) struct WakeSlot {
+    hook: Arc<Mutex<Option<Wake>>>,
+    rings: Arc<AtomicU64>,
+}
 
 impl WakeSlot {
     pub(crate) fn set(&self, wake: Wake) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(wake);
+        *self.hook.lock().unwrap_or_else(PoisonError::into_inner) = Some(wake);
     }
 
     pub(crate) fn get(&self) -> Option<Wake> {
-        self.0
+        self.hook
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -33,7 +37,19 @@ impl WakeSlot {
         self.get().is_some()
     }
 
+    /// How often it rang, with a hook in it or not: whether something may
+    /// have come in since the last look.
+    pub(crate) fn rings(&self) -> u64 {
+        self.rings.load(Ordering::Acquire)
+    }
+
     pub(crate) fn ring(&self) {
+        self.rings.fetch_add(1, Ordering::AcqRel);
+        self.call();
+    }
+
+    /// Another frame, with nothing new come in.
+    pub(crate) fn call(&self) {
         if let Some(wake) = self.get() {
             wake();
         }

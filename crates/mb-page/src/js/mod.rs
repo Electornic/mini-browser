@@ -803,7 +803,11 @@ impl JsRuntime {
         self.drain_pending_jobs();
     }
 
-    fn call_hook<A: for<'js> rquickjs::function::IntoArgs<'js>>(&self, name: &str, args: A) {
+    pub(super) fn call_hook<A: for<'js> rquickjs::function::IntoArgs<'js>>(
+        &self,
+        name: &str,
+        args: A,
+    ) {
         self.context.with(|ctx| {
             if let Ok(hook) = ctx.globals().get::<_, Function<'_>>(name) {
                 let _ = crate::js::survey_hooks::keep_stop(&ctx, hook.call::<_, ()>(args));

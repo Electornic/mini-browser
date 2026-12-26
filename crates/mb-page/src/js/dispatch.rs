@@ -8,6 +8,18 @@ impl JsRuntime {
         let _ = self.execute(&format!("globalThis.__mb_ready_state = {state:?}"));
     }
 
+    /// `document.hidden` of a document that starts out like that.
+    pub fn start_hidden(&self, hidden: bool) {
+        self.call_hook("__mb_set_hidden", (hidden,));
+    }
+
+    /// `document.hidden` changed: `visibilitychange`, and what its listeners
+    /// left to do.
+    pub fn set_hidden(&mut self, hidden: bool) {
+        self.start_hidden(hidden);
+        self.dispatch_global_event("document", "visibilitychange");
+    }
+
     /// Fire a window- or document-level event (`DOMContentLoaded`,
     /// `load`, `popstate`, `hashchange`, ...). `which` is "window" or
     /// "document". Returns whether a listener called `preventDefault`.
