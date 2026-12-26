@@ -68,6 +68,11 @@ impl JsRuntime {
         self.own_window.press(self.clock.now_ms());
     }
 
+    /// The names of the frames in this page's frames.
+    pub(crate) fn set_inner_frames(&self, names: Vec<String>) {
+        *self.own_window.inner_frames.borrow_mut() = names;
+    }
+
     /// The button went up again.
     pub fn note_release(&self) {
         self.own_window.release(self.clock.now_ms());
@@ -118,28 +123,31 @@ impl JsRuntime {
             true => "ctrlKey",
             false => "",
         };
-        self.click_hook(
-            "__mb_activate",
-            command,
-            (target.raw(), is_mouse, x, y, key),
-        );
+        self.click_hook("__mb_activate", command, |ticket| {
+            (target.raw(), is_mouse, x, y, key, ticket)
+        });
     }
 
     /// The middle button was pressed and let go on `target`: `auxclick`,
     /// and a link opens in a tab behind.
     pub fn middle_click(&mut self, target: NodeId, (x, y): (f32, f32)) {
-        self.click_hook("__mb_middle_click", true, (target.raw(), x, y));
+        self.click_hook("__mb_middle_click", true, |ticket| {
+            (target.raw(), x, y, ticket)
+        });
     }
 
     fn click_hook<A: for<'js> rquickjs::function::IntoArgs<'js>>(
         &mut self,
         hook: &str,
         command: bool,
-        args: A,
+        args: impl FnOnce(f64) -> A,
     ) {
+        let ticket = windows::new_ticket();
         self.own_window.command.set(command);
-        self.in_input_scope(|| self.call_hook(hook, args));
+        self.own_window.ticket.set(ticket);
+        self.in_input_scope(|| self.call_hook(hook, args(ticket)));
         self.own_window.command.set(false);
+        self.own_window.ticket.set(0.0);
         self.drain_pending_jobs();
     }
 
@@ -202,17 +210,9 @@ impl JsRuntime {
     /// Enter's implicit submission from `field` (a text field, checkbox or
     /// radio) — the form's default button is clicked (compat round 5 1a).
     pub fn implicit_submit(&mut self, field: NodeId) {
-        self.in_input_scope(|| {
-            self.context.with(|ctx| {
-                if let Ok(submit) = ctx.globals().get::<_, Function<'_>>("__mb_implicit_submit") {
-                    let _ = crate::js::survey_hooks::keep_stop(
-                        &ctx,
-                        submit.call::<_, ()>((field.raw(),)),
-                    );
-                }
-            })
+        self.click_hook("__mb_implicit_submit", false, |ticket| {
+            (field.raw(), ticket)
         });
-        self.drain_pending_jobs();
     }
 
     /// The navigations and submissions activation queued since the last

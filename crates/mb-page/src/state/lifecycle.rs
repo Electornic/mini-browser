@@ -103,7 +103,9 @@ impl BrowserState {
         let target = match target {
             Some(target) => target,
             None => {
-                if self.js.dispatch_event(form_id, "submit") {
+                let stopped = self.js.dispatch_event(form_id, "submit");
+                self.act_on_windows();
+                if stopped {
                     return;
                 }
                 let target = self.target_of(form_id, submitter);
@@ -602,7 +604,6 @@ impl BrowserState {
     ) {
         let mut deferred = crate::navigation::Deferred::default();
         let loaded_ok = result.is_ok();
-        self.blank = false;
         let (entry, favicon) = match result {
             Ok(loaded) => (
                 HistoryEntry {

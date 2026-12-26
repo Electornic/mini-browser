@@ -82,7 +82,7 @@ impl OpenerPolicy {
             self,
             Self::SameOriginAllowPopups | Self::NoopenerAllowPopups
         );
-        if new == Self::NoopenerAllowPopups {
+        if blank && new == Self::NoopenerAllowPopups {
             return true;
         }
         if blank && lets && new == Self::UnsafeNone {
@@ -179,6 +179,18 @@ impl Windows {
             .find(|id| familiar(*id).is_some())
     }
 
+    /// Window `id` is empty (again): the document is its opener's.
+    pub(crate) fn emptied(&self, id: u32) {
+        let table = &mut *self.0.borrow_mut();
+        let opener = table.open.get(&id).and_then(|w| w.opener);
+        let from = opener.and_then(|id| table.open.get(&id));
+        let from = from.map(|w| (w.origin.clone(), w.policy));
+        if let Some(window) = table.open.get_mut(&id) {
+            (window.origin, window.policy) = from.unwrap_or_default();
+            window.blank = true;
+        }
+    }
+
     /// A document of `origin` with `policy` is in window `id` now. The id it
     /// goes by from here on: another one if that parts it from the windows
     /// that knew it.
@@ -232,10 +244,6 @@ impl Promised {
             windows: windows.clone(),
             kept: Cell::new(false),
         }))
-    }
-
-    pub(crate) fn id(&self) -> u32 {
-        self.0.id
     }
 
     /// A tab has it.
@@ -297,6 +305,12 @@ pub(super) struct OwnWindow {
     used: Cell<bool>,
     /// The click being dispatched has Cmd (Ctrl) with it.
     pub(super) command: Cell<bool>,
+    /// What the engine gave with the click being dispatched, for its default
+    /// action to show that it is that click's; 0 when there is none.
+    pub(super) ticket: Cell<f64>,
+    /// The names of the frames inside the page's frames: their documents are
+    /// not this one's.
+    pub(super) inner_frames: RefCell<Vec<String>>,
 }
 
 pub(super) type SharedOwnWindow = Rc<OwnWindow>;
@@ -332,6 +346,10 @@ impl OwnWindow {
         self.is_live(now) && !self.used.replace(true)
     }
 
+    fn has_frame(&self, document: &Document, name: &str) -> bool {
+        has_iframe_named(document, name) || self.inner_frames.borrow().iter().any(|n| n == name)
+    }
+
     /// How link or form `element` may open a window for `target` now.
     /// `trusted`: the person's (or agent's) own click on it, which needs no
     /// more.
@@ -349,18 +367,26 @@ impl OwnWindow {
         let opens = id != 0
             && (behind
                 || !(names_this_page(target)
-                    || has_iframe_named(document, target)
+                    || self.has_frame(document, target)
                     || windows.find(id, target).is_some()));
         // (The click itself uses the press only when the tab opens: a
         // `submit` handler may open the window its form names first.)
         Opening {
             trusted,
-            allowed: trusted || !opens || self.take_press(now),
+            allowed: trusted || (opens && self.take_press(now)),
+            elsewhere: !trusted && !opens,
             live: trusted || self.is_live(now),
             behind,
             opener: super::activation::opener_wanted(document, element),
         }
     }
+}
+
+/// For [`OwnWindow::ticket`]: nothing a page can guess. (0, no click's, when
+/// the system has no random bytes.)
+pub(super) fn new_ticket() -> f64 {
+    let mut bytes = [0; 4];
+    getrandom::fill(&mut bytes).map_or(0.0, |()| f64::from(u32::from_le_bytes(bytes)) + 1.0)
 }
 
 /// `target` is a keyword for the page itself (a page has nothing around it).
@@ -446,7 +472,7 @@ pub(super) fn register_windows(
                 }
                 return if apart { NOTHING } else { THIS_PAGE };
             }
-            if has_iframe_named(&dom.borrow(), name) {
+            if own_g.has_frame(&dom.borrow(), name) {
                 if !url.is_empty() {
                     let name = name.to_string();
                     push(WindowAction::GoInFrame { name, url });
@@ -589,6 +615,18 @@ mod tests {
             assert_eq!(after == window, together, "{case:?}");
             assert_eq!(windows.is_open(window), together, "{case:?}");
             assert_eq!(windows.find(page, "pop").is_some(), together, "{case:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_keeps_its_windows_from_one_document_to_the_next() {
+        use OpenerPolicy::*;
+        // Only a popup's first document parts from its opener for wanting to.
+        for policy in [SameOrigin, SameOriginAllowPopups, NoopenerAllowPopups] {
+            let windows = Windows::default();
+            let page = windows.landed(windows.add(None, ""), "a".into(), policy);
+            assert_eq!(windows.landed(page, "a".into(), policy), page, "{policy:?}");
+            assert_ne!(windows.landed(page, "b".into(), policy), page, "{policy:?}");
         }
     }
 

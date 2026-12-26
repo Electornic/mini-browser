@@ -87,6 +87,19 @@
         return w;
     }
 
+    // The same for a frame inside a frame: its element is in no document of
+    // this page's.
+    function innerFrame(name) {
+        var w = create(null);
+        function go(url) { openHook('' + url, name, true); }
+        defineProperty(w, 'location', { set: go, enumerable: true });
+        method(w, 'closed', false);
+        method(w, 'postMessage', function () {});
+        method(w, 'focus', function () {});
+        method(w, 'close', function () {});
+        return w;
+    }
+
     g.open = function (url, name, features) {
         url = url === undefined ? '' : StringCtor(url);
         name = name === undefined ? '_blank' : apply(trim, StringCtor(name), []);
@@ -103,6 +116,7 @@
                     return apply(frameWindow, frames[i], []);
                 }
             }
+            return innerFrame(name);
         }
         return null;
     };

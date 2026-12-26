@@ -22,6 +22,9 @@
 - 탭의 창 번호는 바뀔 수 있다. `Cross-Origin-Opener-Policy` 로 갈라지면 `Windows::landed` 가 새 번호를 준다. 번호로 탭을 찾을 때는 늘 `BrowserState::window` 를 본다.
 - `target` 은 큐에 넣는 순간 한 번 읽어 `ActivationAction` 에 싣는다. 스크립트가 `submit()` 바로 뒤에 되돌려 놓기 때문이다. `submit` 이벤트를 내는 제출만 이벤트 뒤에 읽는다. 누름을 쓸지 정하는 `OwnWindow::opening` 과 갈 곳을 정하는 `BrowserState::destination` 은 그 같은 값을 받고, 한쪽의 규칙을 바꾸면 다른 쪽도 본다.
 - `BrowserState::opening` 은 큐의 항목 하나를 돌리는 동안만 산다. 프레임이 넘긴 이동은 제 것(`FrameNavigation::opening`)을 쓴다.
+- 큐에 넣을 때 프레임이나 있는 창으로 가던 이동은, 돌릴 때 그것이 없어졌으면 버린다(`Opening::elsewhere`). 새 탭으로 바꾸면 누름 없이 탭을 여는 길이 된다.
+- **"사람이 직접 눌렀다"는 페이지가 지어낼 수 없어야 한다.** `__mb_activate` 같은 훅은 `globalThis` 에 있어 페이지도 부른다. 엔진은 누름마다 표(`OwnWindow::ticket`, 짐작할 수 없는 수)를 함께 넘기고, 큐는 그 표가 맞을 때만 사람의 것으로 친다. 표를 페이지의 처리기에 보이는 곳(이벤트, 전역)에 두지 말 것.
+- `submit` 처리기가 창에 시킨 일은 폼보다 먼저 처리한다(`act_on_windows`). 처리기가 팝업에 "불러오는 중"을 띄우고 폼이 그리로 가면 폼이 이겨야 한다.
 - 이 모듈은 커스텀 요소 다음에 등록된다. iframe 의 `contentWindow` 대역을 거기서 만들기 때문이다. DOM 을 바꾸는 메서드는 두지 않는다.
 
 ### 떼어 낸 노드는 살아 있다 (호환성 4차 2a-keep)

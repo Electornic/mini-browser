@@ -13,7 +13,6 @@
 // "2b단계"): whatever runs a page here is guarded, and the page is replaced
 // by an error page.
 
-use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -649,19 +648,7 @@ impl Tabs {
         // Only the page in front brings another there: a person typing in one
         // tab stays in it, whatever goes on behind.
         let leads = index == self.front;
-        let mut requests = VecDeque::from(requests);
-        while let Some(request) = requests.pop_front() {
-            // (A form goes before what its `submit` handler queued, also the
-            // window that opened for it: that first.)
-            if let Some(window) = request.wants()
-                && self.with_window(window).is_none()
-                && let Some(later) = requests.iter().position(|r| r.opens() == Some(window))
-                && let Some(open) = requests.remove(later)
-            {
-                requests.push_front(request);
-                requests.push_front(open);
-                continue;
-            }
+        for request in requests {
             if let Some(shows) = self.serve_one(id, request)
                 && leads
             {
@@ -701,7 +688,11 @@ impl Tabs {
                 let to = self.with_window(window)?;
                 let tab = &mut self.tabs[to];
                 tab.behind.left = true;
-                if guarded(|| tab.page.go_for_another(load)).is_none() {
+                let went = guarded(|| match load {
+                    Some(load) => tab.page.go_for_another(load),
+                    None => tab.page.go_blank(),
+                });
+                if went.is_none() {
                     self.crash(to, true);
                 }
                 front.then_some(to)

@@ -8,10 +8,10 @@
 
 use super::frames::Destination;
 use super::policy::{GatedKind, origin_of};
-use super::{BrowserState, TabOwner};
+use super::{BrowserState, HistoryEntry, TabOwner};
 use crate::input::WindowInput;
-use crate::js::WindowAction;
 use crate::js::windows::{MAX_WINDOWS, Promised, Windows};
+use crate::js::{self, WindowAction};
 use crate::navigation::NavigationRequest;
 use crate::net::Url;
 use crate::palette::Tone;
@@ -33,30 +33,22 @@ pub(super) enum TabRequest {
         load: Option<Load>,
         front: bool,
     },
-    /// Another tab goes there.
+    /// Another tab goes there; `None`: to nothing, an empty tab again.
     Go {
         window: u32,
-        load: Load,
+        load: Option<Load>,
         front: bool,
     },
     Focus(u32),
     Close(u32),
 }
 
-impl TabRequest {
-    /// The window it is for, which has to be there.
-    pub(super) fn wants(&self) -> Option<u32> {
-        match self {
-            Self::Open { .. } => None,
-            Self::Go { window, .. } | Self::Focus(window) | Self::Close(window) => Some(*window),
-        }
-    }
+/// What an empty tab has for a document.
+const BLANK_PAGE: &str = "<body></body>";
 
-    pub(super) fn opens(&self) -> Option<u32> {
-        match self {
-            Self::Open { window, .. } => Some(window.id()),
-            _ => None,
-        }
+impl HistoryEntry {
+    pub(super) fn is_blank(&self) -> bool {
+        self.current_url.is_none() && self.document_html == BLANK_PAGE
     }
 }
 
@@ -87,9 +79,14 @@ impl BrowserState {
         if self.window == 0 {
             return;
         }
-        let origin = self.current_url.as_ref().map(origin_of);
         let windows: &Windows = self.session.windows();
-        self.window = windows.landed(self.window, origin.unwrap_or_default(), self.opener_policy);
+        if self.blank {
+            windows.emptied(self.window);
+        } else {
+            let origin = self.current_url.as_ref().map(origin_of);
+            let origin = origin.unwrap_or_default();
+            self.window = windows.landed(self.window, origin, self.opener_policy);
+        }
         self.js.set_window(self.window, windows.clone());
     }
 
@@ -97,16 +94,31 @@ impl BrowserState {
     /// way, or that a script sends later. What loads first takes the place
     /// of this, with no way back to it.
     pub(super) fn start_blank(&mut self) {
-        let mut entry = self.error_entry("", "", "");
-        entry.document_html = "<body></body>".into();
-        entry.stylesheet = String::new();
-        entry.address_input = String::new();
-        entry.status_text = String::new();
+        let entry = self.blank_entry();
         self.restore_entry(entry);
         self.failed_address = None;
         self.address_bar_focused = false;
-        self.address_bar_selected = false;
-        self.blank = true;
+    }
+
+    fn blank_entry(&self) -> HistoryEntry {
+        let mut entry = self.error_entry("", "", "");
+        entry.document_html = BLANK_PAGE.into();
+        entry.stylesheet = String::new();
+        entry.address_input = String::new();
+        entry.status_text = String::new();
+        entry
+    }
+
+    /// Another tab empties this one, for what it loads next.
+    pub(super) fn go_blank(&mut self) {
+        if self.pending_navigation.take().is_some() {
+            self.set_status("", Tone::Muted);
+        }
+        if !self.blank {
+            self.back_stack.push(self.snapshot());
+            self.forward_stack.clear();
+            self.start_blank();
+        }
     }
 
     /// Keys pressed on the page let its scripts open a tab, as a click does.
@@ -139,9 +151,14 @@ impl BrowserState {
         {
             self.tab_requests.push(TabRequest::Go {
                 window,
-                load,
+                load: Some(load),
                 front: opening.live,
             });
+            return;
+        }
+        // (As in browsers: what was for a frame that a script then took out
+        // goes nowhere.)
+        if opening.elsewhere {
             return;
         }
         if !opening.allowed {
@@ -172,6 +189,34 @@ impl BrowserState {
         });
     }
 
+    /// What the handlers of the event that just ran asked of the windows: that
+    /// comes before what the event itself goes on to do.
+    pub(super) fn act_on_windows(&mut self) {
+        let queued = self.opening;
+        let next = self.order.saturating_sub(1);
+        for item in self.js.take_queued_actions() {
+            match item.action {
+                // (These two go to the page or a frame of it, in the order
+                // the queue gives them.)
+                js::ActivationAction::Window(
+                    action @ (WindowAction::Open { .. }
+                    | WindowAction::Go {
+                        window: Some(_), ..
+                    }
+                    | WindowAction::Focus(_)
+                    | WindowAction::Close(_)
+                    | WindowAction::Full
+                    | WindowAction::Refused),
+                ) => {
+                    self.opening = item.opening;
+                    self.act_on_window(action);
+                }
+                _ => self.queued.push((Some(next), item)),
+            }
+        }
+        self.opening = queued;
+    }
+
     /// Do what a script asked of a window.
     pub(super) fn act_on_window(&mut self, action: WindowAction) {
         const TITLE: &str = "window.open failed";
@@ -197,10 +242,12 @@ impl BrowserState {
                 window: Some(window),
                 url,
             } => {
-                if let Some(load) = self.load_for(&url, TITLE) {
+                let blank = !url.trim().is_empty() && is_blank(&url);
+                let load = (!blank).then(|| self.load_for(&url, TITLE));
+                if load.as_ref().is_none_or(Option::is_some) {
                     self.tab_requests.push(TabRequest::Go {
                         window,
-                        load,
+                        load: load.flatten(),
                         front,
                     });
                 }

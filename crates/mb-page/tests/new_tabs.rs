@@ -819,6 +819,155 @@ fn what_was_composed_in_a_popup_goes_with_it() {
 }
 
 #[test]
+fn what_was_for_a_frame_or_window_that_went_opens_nothing() {
+    let page = |script: &str| format!("<p><button id=o>go</button></p><script>{script}</script>");
+    for (script, shown) in [
+        // No press at all.
+        (
+            "for (let i = 0; i < 3; i++) {\
+               const f = document.createElement('iframe'); f.name = 'f' + i;\
+               const l = document.createElement('a'); l.href = '/ad'; l.target = f.name;\
+               document.body.append(f, l); l.click(); f.remove() }",
+            "[a]",
+        ),
+        // One press, one window, closed again.
+        (
+            "document.getElementById('o').onclick = () => {\
+               const w = window.open('/b', 'x');\
+               for (let i = 0; i < 3; i++) {\
+                 const l = document.createElement('a'); l.href = '/ad'; l.target = 'x';\
+                 l.rel = 'noopener'; document.body.append(l); l.click() }\
+               w.close() }",
+            "[a]",
+        ),
+        // What trackers do.
+        (
+            "document.getElementById('o').onclick = () => {\
+               const f = document.createElement('iframe'); f.name = 'h'; f.hidden = true;\
+               const form = document.createElement('form'); form.action = '/track';\
+               form.target = 'h'; document.body.append(f, form); form.submit(); f.remove() }",
+            "[a]",
+        ),
+        // The engine's own functions are no way in.
+        (
+            "const l = document.createElement('a'); l.href = '/ad'; l.target = '_blank';\
+             document.body.append(l);\
+             __mb_activate(l._nodeId, false, 0, 0, '');\
+             __mb_activate(l._nodeId, false, 0, 0, '', true);\
+             __mb_activate(l._nodeId, false, 0, 0, '', 1);\
+             __mb_middle_click(l._nodeId, 0, 0, 1)",
+            "[a]",
+        ),
+    ] {
+        let site = site(&[("a", "", &page(script))]);
+        let mut shell = Shell::at(&site, "a");
+        shell.click("go");
+        assert_eq!(shell.shown(), shown, "{script}");
+        assert!(!site.asked.lock().unwrap().contains(&"/ad".to_string()));
+    }
+}
+
+#[test]
+fn a_form_comes_after_what_its_handler_does_to_its_window() {
+    for handler in [
+        "window.open('/loading', 'pop')",
+        "window.open('', 'pop').location = '/loading'",
+        "window.open('about:blank', 'pop')",
+    ] {
+        let page = format!(
+            "<form id=f action=/pay method=post target=pop><button>pay</button></form><script>\
+             document.getElementById('f').onsubmit = () => {{ {handler} }}</script>"
+        );
+        let site = site(&[("a", "", &page)]);
+        let mut shell = Shell::at(&site, "a");
+        // The second time its window is still there.
+        for _ in 0..2 {
+            shell.key(TabKey::Nth(1));
+            shell.click("pay");
+            assert_eq!(shell.shown(), "a [pay]", "{handler}");
+        }
+        shell.key(TabKey::Nth(1));
+        assert_eq!(shell.tabs.front().status_text, "loaded", "{handler}");
+    }
+}
+
+#[test]
+fn a_page_can_empty_a_window_again() {
+    let site = site(&[(
+        "a",
+        "",
+        "<p><button id=o>open</button></p><p><button id=e>empty</button></p><script>\
+         const on = (id, f) => document.getElementById(id).onclick = f;\
+         on('o', () => { window.w = window.open('/b', 'pop') });\
+         on('e', () => { window.open('about:blank', 'pop') })</script>",
+    )]);
+    let mut shell = Shell::at(&site, "a");
+    shell.click("open");
+    shell.key(TabKey::Nth(1));
+    shell.click("empty");
+    assert_eq!(shell.shown(), "a [New tab]");
+    let page = shell.tabs.front_mut();
+    page.go_back();
+    shell.settle();
+    assert_eq!(shell.shown(), "a [b]");
+    shell.key(TabKey::Nth(1));
+    assert_eq!(shell.js("[w.closed, (() => { try { return w.location.href } catch (e) { return e.name } })()].join()"), "false,SecurityError");
+}
+
+#[test]
+fn the_middle_button_counts_right_after_the_wheel() {
+    let site = site(&[("a", "", "<p><a href=/b>link</a></p>")]);
+    let mut shell = Shell::at(&site, "a");
+    let at = shell.place("link");
+    let mut input = WindowInput {
+        mouse_position: Some(at),
+        ..WindowInput::default()
+    };
+    shell.input(input.clone());
+    input.scroll_y = 1.0;
+    shell.input(input.clone());
+    input.scroll_y = 0.0;
+    input.middle_clicked = true;
+    shell.tabs.route(&mut input, 800);
+    shell
+        .tabs
+        .frame((800, 600), shell.clock_ms + 60, &input, &mut |_| {});
+    shell.settle();
+    assert_eq!(shell.shown(), "[a] b");
+}
+
+#[test]
+fn open_finds_a_frame_inside_a_frame() {
+    let site = site(&[
+        (
+            "a",
+            "",
+            "<iframe src=/f width=400 height=200></iframe><p><button id=o>open</button></p>\
+             <script>document.getElementById('o').onclick = () => {\
+               window.got = typeof window.open('/g', 'inner') }</script>",
+        ),
+        (
+            "f",
+            "",
+            "<iframe name=inner src=/i width=200 height=100></iframe>",
+        ),
+    ]);
+    let mut shell = Shell::at(&site, "a");
+    for _ in 0..400 {
+        if site.asked.lock().unwrap().contains(&"/i".to_string()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        shell.frame();
+    }
+    shell.settle();
+    shell.click("open");
+    assert_eq!(shell.shown(), "[a]");
+    assert_eq!(shell.js("got"), "object");
+    assert_eq!(*site.asked.lock().unwrap(), ["/a", "/f", "/i", "/g"]);
+}
+
+#[test]
 fn an_agents_page_has_no_tabs() {
     let site = site(&[(
         "a",

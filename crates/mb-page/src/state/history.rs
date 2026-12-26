@@ -36,6 +36,7 @@ impl BrowserState {
     }
 
     pub(super) fn restore_entry(&mut self, entry: HistoryEntry) {
+        self.blank = entry.is_blank();
         self.address_input = entry.address_input;
         // Not typed, for a load still on its way.
         if let Some(pending) = &mut self.pending_navigation {

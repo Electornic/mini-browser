@@ -175,6 +175,7 @@ impl BrowserState {
             && page_point(input) == self.pointer.position
             && !input.left_mouse_pressed
             && !input.left_mouse_held
+            && !input.middle_clicked
             && self.pointer.press.is_none();
         self.pointer.hover_stale |= held;
         held

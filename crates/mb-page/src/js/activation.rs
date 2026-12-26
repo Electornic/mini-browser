@@ -85,6 +85,8 @@ pub struct Opening {
     /// It may: the click on the link itself, or a script with a press that
     /// is still good.
     pub allowed: bool,
+    /// It is for a frame or window there was: with that gone, for none.
+    pub elsewhere: bool,
     /// There was a press lately: what opens comes to the front.
     pub live: bool,
     /// Cmd+click, the middle button: a tab behind, whatever `target` says.
@@ -242,13 +244,14 @@ pub(super) fn register_activation(
                 .is_some_and(is_submit_button)
         }),
     )?;
-    let queue_hook = move |kind: u32, form: u32, href: String, submitter: i64, trusted: bool| {
+    let queue_hook = move |kind: u32, form: u32, href: String, submitter: i64, ticket: f64| {
         let mut queue = queue.borrow_mut();
         if queue.len() >= MAX_QUEUED {
             return;
         }
         let submitter = u32::try_from(submitter).ok().map(NodeId::from_raw);
         let form = NodeId::from_raw(form);
+        let trusted = ticket != 0.0 && ticket == own.ticket.get();
         let by = (trusted, trusted && own.command.get());
         let mut opening = Opening {
             trusted: by.0,
