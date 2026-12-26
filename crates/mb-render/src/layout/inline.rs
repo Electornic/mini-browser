@@ -18,7 +18,7 @@ use super::{
     BoxType, Dimensions, LayoutBox, Rect, apply_relative_offset, clamp_height, clamp_width,
     collapsed_text, container_box_type, containing_block_height, content_width_value,
     definite_height, edge_sizes, has_float, in_intrinsic_probe, intrinsic_height, intrinsic_width,
-    is_display_none, is_out_of_flow, length_value, outer_rect, ratio_content_height,
+    is_display_none, is_out_of_flow, length_like, length_value, outer_rect, ratio_content_height,
     ratio_content_width, ratio_used_height, with_containing_block_height, with_intrinsic_probe,
 };
 
@@ -999,6 +999,17 @@ pub(super) fn width_beside_its_edges(node: &StyledNode, available_width: f32) ->
 /// [`inline_block_shrink_to_fit_width`], but no narrower than the longest word
 /// in it (CSS 2.1 §10.3.5): what is left for it is often next to nothing.
 pub(super) fn shrink_to_fit_width(node: &StyledNode, available_width: f32) -> f32 {
+    // Between `left` and `right` there is so much room, whatever is in it
+    // (§10.3.7): it may clip or scroll that.
+    let is_set = |name| length_like(node, name).is_some();
+    if is_out_of_flow(node) && is_set("left") && is_set("right") {
+        let edges: f32 = ["margin", "border", "padding"]
+            .map(|name| edge_sizes(node, name, available_width))
+            .map(|edge| edge.left + edge.right)
+            .iter()
+            .sum();
+        return inline_block_shrink_to_fit_width(node, (available_width - edges).max(0.0));
+    }
     let width = inline_block_shrink_to_fit_width(node, available_width);
     if width + 0.01 < available_width {
         // As wide as its content wants to be.

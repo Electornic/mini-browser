@@ -918,6 +918,15 @@ impl NodeBoundary {
         width / (1.0 - padding) / (1.0 - margin)
     }
 
+    /// Whether taffy measures it with no `height` around it, though that is
+    /// known: it does so while it looks for how wide a column is that fits its
+    /// content. (Of a grid's item the height is its row's.)
+    fn forgets_height(&self, height: Option<f32>) -> bool {
+        height.is_none()
+            && (self.flex_item.get() || self.in_flow)
+            && self.containing_height.get().is_some()
+    }
+
     /// The leaf's max-content width, measured here.
     fn own_max_content(&self, containing_height: Option<f32>) -> f32 {
         let BoundaryContent::Node(node) = &self.content else {
@@ -1265,7 +1274,7 @@ fn measure_boundary(
             }
             // (A height that taffy made of what is in there is no percentage's
             // base.)
-            if boundary.in_known_height {
+            if boundary.in_known_height && !boundary.forgets_height(containing.height) {
                 boundary.containing_height.set(containing.height);
             }
             boundary.legacy_width(w, containing_width)
@@ -1391,7 +1400,9 @@ fn measure_boundary(
     let margin_h = lb.dimensions.margin.top + lb.dimensions.margin.bottom;
     // (Not one of a probe, though it may be as wide as the leaf gets: what is
     // in it stands where 0 or 1e6 px put it.)
-    *boundary.cached.borrow_mut() = (!probe).then_some(lb);
+    // (Nor one that didn't know the height that its percentages are of.)
+    let is_last = !probe && !boundary.forgets_height(containing.height);
+    *boundary.cached.borrow_mut() = is_last.then_some(lb);
     let spent = _measure_start.elapsed().as_nanos() as u64;
     MEASURE_CALLS.with(|c| c.set(c.get() + 1));
     MEASURE_NANOS.with(|n| n.set(n.get() + spent));

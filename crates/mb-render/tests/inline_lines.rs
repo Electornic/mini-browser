@@ -5764,6 +5764,66 @@ fn a_grid_column_as_wide_as_its_float_has_no_room_beside_it() {
     }
 }
 
+/// Between `left` and `right` an absolute box is as wide as the room there
+/// (CSS 2.1 §10.3.7), however wide what it clips or scrolls is.
+#[test]
+fn an_absolute_box_between_two_sides_is_no_wider_than_that() {
+    let css = "* { box-sizing: border-box; margin: 0 } .c { position: relative; width: 200px; \
+               height: 90px } .a { position: absolute; left: 0; right: 0; overflow: hidden } \
+               .n { white-space: nowrap; overflow: hidden }";
+    let long = "A very long product name that goes on and on";
+    for (inside, own) in [
+        ("<img width=1200 height=60>".to_string(), ""),
+        (format!("<p class=n>{long}</p>"), "padding: 4px 8px"),
+        (format!("<pre>{long}</pre>"), "overflow-x: auto"),
+        (
+            format!("<p class=n style=\"flex: 1; min-width: 0\">{long}</p><b>9</b>"),
+            "display: flex; gap: 8px",
+        ),
+    ] {
+        for parent in ["display: flex", "display: grid", ""] {
+            // (After it an inline, so that the last is a line's.)
+            let html = format!(
+                "<div class=c style=\"{parent}\"><span>x</span>\
+                 <div class=a style=\"{own}\">{inside}<i id=in style=\"display: block; \
+                 position: absolute; left: 0; width: 100%; height: 1px\"></i></div></div>"
+            );
+            for layout in both_ways(&html, css) {
+                let width = rects(&layout, "in")[0].width;
+                assert!(width <= 200.5, "{html}: {width}");
+            }
+        }
+    }
+}
+
+/// An item with a percentage height in a row of a known height, in a column
+/// that fits its content: taffy looks for how wide that is without the height.
+#[test]
+fn a_percent_height_holds_in_a_row_of_a_fitted_column() {
+    let css = "body { margin: 0 } .c { display: flex; flex-direction: column; align-items: center } \
+               .r { display: flex; height: 200px } svg { display: block }";
+    for (own, height) in [
+        ("height: 100%", 200.0),
+        ("height: 60%", 120.0),
+        ("min-height: 100%", 200.0),
+        ("height: calc(100% - 8px)", 192.0),
+    ] {
+        for beside in [
+            "<svg width=24 height=24 style=\"max-width: 100%\"></svg>",
+            "<div style=\"max-width: 50%\">x</div>",
+            "<div style=\"width: 50%\">x</div>",
+        ] {
+            let html = format!(
+                "<div class=c><div class=r><div id=in style=\"{own}\">Menu</div>{beside}</div></div>"
+            );
+            for layout in both_ways(&html, css) {
+                let tall = rects(&layout, "in")[0].height;
+                assert!(close(tall, height), "{html}: {tall}");
+            }
+        }
+    }
+}
+
 /// A percentage counts once in a fitted column too, and in a fitted box whose
 /// other parts get narrower.
 #[test]
