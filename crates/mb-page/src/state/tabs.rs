@@ -6,8 +6,8 @@
 // leaves the rest for the page in front, which knows of no other: it only
 // gets the labels it draws in the strip.
 //
-// A tab behind stands still: nothing of it runs until it is in front again
-// (stage 3 gives it a tick a second).
+// A tab behind goes on slowly (`behind.rs`): `run_behind`, after the frame
+// is shown, gives those with something to do a tick a second.
 //
 // A page that panics the engine takes only its own tab down (docs/tabs.md
 // "2b단계"): whatever runs a page here is guarded, and the page is replaced
@@ -15,7 +15,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{
     BrowserState, ImeRequest, Session, StartOptions, lifecycle::document_title, start_state,
@@ -38,6 +38,11 @@ const MAX_TITLE_CHARS: usize = 120;
 const FRAME_TRIES: usize = 4;
 /// The names a tab can go by: its title, its host, "New tab".
 const TAB_NAMES: usize = 3;
+/// A tab behind runs once in each of these.
+const BEHIND_MS: u64 = 1000;
+/// How long the tabs behind may take at a time: the ones left over run after
+/// the next frame. (One that has begun is not interrupted.)
+const BEHIND_BUDGET: Duration = Duration::from_millis(8);
 
 /// Whose tab it is: decided when it opens, and never changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -69,6 +74,10 @@ pub struct Tabs {
     held_elsewhere: bool,
     hovered: Option<StripPart>,
     closed: Vec<BrowserState>,
+    /// The views rebuilds behind let go of.
+    retired: Vec<Rc<DocumentView>>,
+    /// The window's clock at the last frame.
+    clock_ms: u64,
     /// The strip that was last seen to lay out: the window's width and the
     /// titles of the tabs behind.
     checked: (usize, Vec<String>),
@@ -79,6 +88,49 @@ struct Tab {
     /// The tab it was opened from: the one shown when it closes.
     opener: Option<u32>,
     page: BrowserState,
+    behind: Behind,
+}
+
+/// The time a tab behind keeps.
+#[derive(Default)]
+struct Behind {
+    /// When it last ran, on the window's clock: the next time is in another
+    /// second of it.
+    ran_ms: u64,
+    /// What it did as it went behind is still to be seen to.
+    left: bool,
+    /// It went behind since the last frame: the next one has the time.
+    /// (What `route` could tell is the last frame's, maybe long ago.)
+    leaves: bool,
+    /// The wake hook's count before it last ran.
+    rings: u64,
+}
+
+impl Tab {
+    fn new(id: u32, opener: Option<u32>, page: BrowserState) -> Self {
+        Self {
+            id,
+            opener,
+            page,
+            behind: Behind::default(),
+        }
+    }
+
+    /// How long until it may run, and has something to: tabs whose work is
+    /// more frequent than that run together, as each second begins.
+    fn delay(&self, clock_ms: u64, rings: u64) -> Option<Duration> {
+        let work = if self.behind.left {
+            Duration::ZERO
+        } else {
+            self.page.behind_delay(self.behind.rings != rings)?
+        };
+        let may = second_after(self.behind.ran_ms).saturating_sub(clock_ms);
+        Some(work.max(Duration::from_millis(may)))
+    }
+}
+
+fn second_after(clock_ms: u64) -> u64 {
+    (clock_ms / BEHIND_MS + 1) * BEHIND_MS
 }
 
 /// A frame of the page in front, drawn ([`Tabs::frame`]).
@@ -107,11 +159,7 @@ impl Tabs {
     pub fn new(page: BrowserState, new_page: impl Fn(&Session) -> BrowserState + 'static) -> Self {
         Self {
             session: page.session().clone(),
-            tabs: vec![Tab {
-                id: 0,
-                opener: None,
-                page,
-            }],
+            tabs: vec![Tab::new(0, None, page)],
             front: 0,
             new_page: Box::new(new_page),
             next_id: 1,
@@ -119,6 +167,8 @@ impl Tabs {
             held_elsewhere: false,
             hovered: None,
             closed: Vec::new(),
+            retired: Vec::new(),
+            clock_ms: 0,
             checked: (0, Vec::new()),
         }
     }
@@ -160,6 +210,12 @@ impl Tabs {
         draw: &mut dyn FnMut(&FrameScene),
     ) -> Shown {
         self.check_titles(width);
+        self.clock_ms = clock_ms;
+        for tab in &mut self.tabs {
+            if std::mem::take(&mut tab.behind.leaves) {
+                tab.behind.ran_ms = clock_ms;
+            }
+        }
         // The input was for the page that panicked, and part of it is done.
         let mut rest = WindowInput {
             mouse_position: input.mouse_position,
@@ -171,6 +227,9 @@ impl Tabs {
             let input = if attempt == 0 { input } else { &rest };
             self.front_mut();
             let scene = self.on_front(|page| {
+                if page.is_hidden() {
+                    page.come_to_front((width, height));
+                }
                 // The caret blinks by the window's clock: frames come only
                 // when something is due (see `Shown::next`), not 60 times a
                 // second.
@@ -261,6 +320,9 @@ impl Tabs {
         );
         if let Some(site) = site {
             page.continue_from(site);
+        }
+        if index != self.front {
+            page.set_hidden(true);
         }
         let old = std::mem::replace(&mut self.tabs[index].page, page);
         self.closed.push(old);
@@ -363,6 +425,86 @@ impl Tabs {
         routed
     }
 
+    /// When a tab behind next has something to do, for a window that calls
+    /// [`Self::run_behind`] after this frame.
+    pub fn next_behind(&self) -> Option<Duration> {
+        let rings = self.session.wake().rings();
+        let delays = self.behind().filter_map(|index| {
+            let delay = self.tabs[index].delay(self.clock_ms, rings)?;
+            // Now is after this frame; what that leaves is for the next
+            // second.
+            let next = second_after(self.clock_ms) - self.clock_ms;
+            Some(if delay.is_zero() {
+                Duration::from_millis(next)
+            } else {
+                delay
+            })
+        });
+        delays.min()
+    }
+
+    /// Run the tabs behind that have something to do. `(width, height)`: the
+    /// window's size. After a frame is shown, so that it is not theirs that
+    /// is waited for. Rings the wake hook if another frame is due for it.
+    pub fn run_behind(&mut self, size: (usize, usize)) {
+        let started = Instant::now();
+        // Whether what the window was told of this ([`Self::next_behind`],
+        // the strip) is out of date.
+        let mut again = false;
+        // The one that has waited longest first: those left over have their
+        // turn before the others' next.
+        let mut order: Vec<usize> = self.behind().collect();
+        order.sort_by_key(|index| self.tabs[*index].behind.ran_ms);
+        for index in order {
+            let rings = self.session.wake().rings();
+            let tab = &mut self.tabs[index];
+            let due = tab.delay(self.clock_ms, rings) == Some(Duration::ZERO);
+            let loads = tab.page.has_pending_navigation();
+            if !due && !loads {
+                continue;
+            }
+            if started.elapsed() >= BEHIND_BUDGET {
+                again = true;
+                continue;
+            }
+            let label = tab.page.tab_label();
+            let ran = guarded(|| {
+                let landed = tab.page.land_behind(size);
+                if landed || due {
+                    tab.page.tick_behind();
+                }
+                landed
+            });
+            if ran == Some(false) && !due {
+                continue;
+            }
+            tab.behind = Behind {
+                ran_ms: self.clock_ms,
+                rings,
+                ..Behind::default()
+            };
+            self.retired.extend(tab.page.take_retired_view());
+            if ran.is_none() {
+                self.crash(index, true);
+            }
+            // A new document has its own timers, which were not counted.
+            again |= ran != Some(false) || self.tabs[index].page.tab_label() != label;
+        }
+        if again {
+            self.session.wake().call();
+        }
+    }
+
+    fn behind(&self) -> impl Iterator<Item = usize> + use<> {
+        let front = self.front;
+        (0..self.tabs.len()).filter(move |index| *index != front)
+    }
+
+    /// The views that tabs behind let go of since the last call.
+    pub fn take_retired(&mut self) -> Vec<Rc<DocumentView>> {
+        std::mem::take(&mut self.retired)
+    }
+
     /// The pages of the tabs closed since the last call. Freeing one takes a
     /// while: after the frame is shown.
     pub fn take_closed(&mut self) -> Vec<BrowserState> {
@@ -448,11 +590,8 @@ impl Tabs {
             front.set_status("no new tab: it crashed", palette::Tone::Stop);
             return;
         };
-        self.tabs.push(Tab {
-            id: self.next_id,
-            opener: Some(self.tabs[self.front].id),
-            page,
-        });
+        let opener = Some(self.tabs[self.front].id);
+        self.tabs.push(Tab::new(self.next_id, opener, page));
         self.next_id += 1;
         self.show(self.count() - 1, input);
     }
@@ -503,8 +642,19 @@ impl Tabs {
                 input.ime.drain(..=emptied);
             }
         }
-        if guarded(|| page.leave_front()).is_none() {
+        let left = guarded(|| {
+            page.leave_front();
+            page.set_hidden(true);
+        });
+        self.tabs[index].behind = Behind {
+            ran_ms: self.clock_ms,
+            left: true,
+            leaves: true,
+            rings: self.session.wake().rings(),
+        };
+        if left.is_none() {
             self.crash(index, true);
+            self.tabs[index].page.set_hidden(true);
         }
     }
 }
