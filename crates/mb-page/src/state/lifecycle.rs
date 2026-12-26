@@ -338,18 +338,6 @@ impl BrowserState {
         target.contains('#') && without_fragment(&target) == without_fragment(&current)
     }
 
-    pub(super) fn navigate_to_fragment(&mut self, target: net::Url) {
-        let href = target.to_string();
-        self.address_input = href.clone();
-        self.address_bar_selected = false;
-        self.address_bar_focused = false;
-        self.current_url = Some(target);
-        // `:target` moves before `hashchange` fires (HTML: scroll to the
-        // fragment, then queue the event) — compat round 4 step 4b.
-        self.indicate_fragment();
-        self.js.navigate_to_fragment(&href);
-    }
-
     /// Mirror the page's `location` into `current_url` (the address bar and
     /// the agent's trusted `url:` line) after `pushState` / `replaceState`.
     /// The JS side only accepts same-origin URLs; the origin check here is
