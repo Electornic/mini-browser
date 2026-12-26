@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-133 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-136 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -321,24 +321,24 @@ css/css-flexbox/flex-lines/multi-line-wrap-reverse-row-reverse.html	PASS
 css/css-flexbox/flex-lines/multi-line-wrap-with-column-reverse.html	FAIL
 css/css-flexbox/flex-lines/multi-line-wrap-with-row-reverse.html	PASS
 css/css-flexbox/flex-margin-no-collapse.html	PASS
-css/css-flexbox/flex-minimum-height-flex-items-001.xht	FAIL
-css/css-flexbox/flex-minimum-height-flex-items-002.xht	FAIL
-css/css-flexbox/flex-minimum-height-flex-items-003.xht	FAIL
-css/css-flexbox/flex-minimum-height-flex-items-004.xht	FAIL
-css/css-flexbox/flex-minimum-height-flex-items-005.xht	FAIL
-css/css-flexbox/flex-minimum-height-flex-items-006.xht	FAIL
-css/css-flexbox/flex-minimum-height-flex-items-007.xht	FAIL
-css/css-flexbox/flex-minimum-height-flex-items-008.xht	FAIL
-css/css-flexbox/flex-minimum-height-flex-items-011.xht	FAIL
+css/css-flexbox/flex-minimum-height-flex-items-001.xht	PASS
+css/css-flexbox/flex-minimum-height-flex-items-002.xht	PASS
+css/css-flexbox/flex-minimum-height-flex-items-003.xht	PASS
+css/css-flexbox/flex-minimum-height-flex-items-004.xht	PASS
+css/css-flexbox/flex-minimum-height-flex-items-005.xht	PASS
+css/css-flexbox/flex-minimum-height-flex-items-006.xht	PASS
+css/css-flexbox/flex-minimum-height-flex-items-007.xht	PASS
+css/css-flexbox/flex-minimum-height-flex-items-008.xht	PASS
+css/css-flexbox/flex-minimum-height-flex-items-011.xht	PASS
 css/css-flexbox/flex-minimum-height-flex-items-013.html	PASS
 css/css-flexbox/flex-minimum-height-flex-items-014.html	FAIL
 css/css-flexbox/flex-minimum-height-flex-items-015.html	PASS
 css/css-flexbox/flex-minimum-height-flex-items-016.html	PASS
 css/css-flexbox/flex-minimum-height-flex-items-017.html	PASS
 css/css-flexbox/flex-minimum-height-flex-items-018.html	PASS
-css/css-flexbox/flex-minimum-height-flex-items-019.html	FAIL
-css/css-flexbox/flex-minimum-height-flex-items-020.html	FAIL
-css/css-flexbox/flex-minimum-height-flex-items-021.html	FAIL
+css/css-flexbox/flex-minimum-height-flex-items-019.html	PASS
+css/css-flexbox/flex-minimum-height-flex-items-020.html	PASS
+css/css-flexbox/flex-minimum-height-flex-items-021.html	PASS
 css/css-flexbox/flex-minimum-height-flex-items-022.html	FAIL
 css/css-flexbox/flex-minimum-height-flex-items-023.html	FAIL
 css/css-flexbox/flex-minimum-height-flex-items-024.html	PASS
@@ -529,7 +529,7 @@ css/css-flexbox/flexbox-mbp-horiz-003-reverse.xhtml	FAIL
 css/css-flexbox/flexbox-mbp-horiz-003.xhtml	FAIL
 css/css-flexbox/flexbox-mbp-horiz-003v.xhtml	FAIL
 css/css-flexbox/flexbox-mbp-horiz-004.xhtml	FAIL
-css/css-flexbox/flexbox-min-height-auto-001.html	FAIL
+css/css-flexbox/flexbox-min-height-auto-001.html	PASS
 css/css-flexbox/flexbox-min-height-auto-002a.html	FAIL
 css/css-flexbox/flexbox-min-height-auto-002b.html	FAIL
 css/css-flexbox/flexbox-min-height-auto-002c.html	FAIL
@@ -862,7 +862,7 @@ css/css-flexbox/grid-flex-item-004.html	PASS
 css/css-flexbox/grid-flex-item-005.html	PASS
 css/css-flexbox/grid-flex-item-006.html	PASS
 css/css-flexbox/grid-flex-item-007.html	PASS
-css/css-flexbox/image-items-flake-001.html	FAIL
+css/css-flexbox/image-items-flake-001.html	PASS
 css/css-flexbox/image-nested-within-definite-column-flexbox.html	FAIL
 css/css-flexbox/inline-flex-column-image-load.html	PASS
 css/css-flexbox/inline-flex-min-content-height.html	PASS

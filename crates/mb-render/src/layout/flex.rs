@@ -154,6 +154,13 @@ pub(super) fn layout_flex_children(
     // The widths that pictures get of the row's height: no narrower than
     // those do they shrink (§4.5), whatever their own size.
     let mut from_height: Vec<Option<f32>> = vec![None; boxes.len()];
+    // How tall the items of a column stay, whatever its height (§4.5).
+    let mut least_heights = vec![0.0; boxes.len()];
+    if direction == FlexDirection::Column && !in_intrinsic_probe() {
+        for &(i, child) in &in_flow {
+            least_heights[i] = automatic_min_height(child, &boxes[i]);
+        }
+    }
     for &(i, child) in &in_flow {
         if direction == FlexDirection::Row && super::inline::is_replaced(child) {
             from_height[i] = super::ratio_content_width(child, content_width);
@@ -226,18 +233,22 @@ pub(super) fn layout_flex_children(
     // Container's main-axis content size. Row direction is anchored to the
     // already-resolved content_width. Column direction needs an explicit
     // height for `justify-content`/grow to have any leftover to distribute —
-    // height: auto falls back to total_basis (+ gaps) so free space is zero.
+    // height: auto falls back to total_basis (+ gaps), within its limits, so
+    // only those leave or take space.
     let mut container_main_size = match direction {
         FlexDirection::Row => content_width,
         // Inside our child layout the installed containing-block height
         // is this container's own definite height (step 1p).
-        FlexDirection::Column => {
-            containing_block_height().unwrap_or_else(|| {
-                let needed = total_basis + gaps(in_flow.len());
-                // (Items that start at the end start where it is cut off.)
-                needed.min(clamp_height(container, needed))
-            })
-        }
+        FlexDirection::Column => containing_block_height().unwrap_or_else(|| {
+            // (One with a basis is as tall as its content all the same.)
+            let more = in_flow
+                .iter()
+                .map(|&(i, _)| (least_heights[i] - boxes[i].dimensions.content.height).max(0.0));
+            clamp_height(
+                container,
+                total_basis + more.sum::<f32>() + gaps(in_flow.len()),
+            )
+        }),
     };
 
     // Flex lines (5a′): a wrapping row breaks before an item whose
@@ -322,6 +333,7 @@ pub(super) fn layout_flex_children(
             container_main_size - gaps(line.len()),
             content_width,
             &from_height,
+            &least_heights,
         );
     }
 
@@ -514,6 +526,31 @@ pub(super) fn layout_flex_children(
     (boxes, auto_content_height)
 }
 
+/// The content height a column's item, `laid` out before it is flexed, doesn't
+/// shrink below by itself: that of what is in it, or its own where that is less
+/// (css-flexbox §4.5). 0 when it says how low it may be, or clips what
+/// overflows it.
+fn automatic_min_height(node: &StyledNode, laid: &LayoutBox) -> f32 {
+    let says_length = !matches!(node.value("min-height"), None | Some(Value::Keyword(_)));
+    if says_length || super::min_content::clips(node) {
+        return 0.0;
+    }
+    let content = laid.dimensions.content;
+    let is_a_whole = super::inline::is_replaced(node)
+        || super::min_content::control_min(node).is_some()
+        || super::min_content::is_player(node);
+    if is_a_whole || super::definite_height(node).is_none() {
+        return content.height;
+    }
+    let end = laid
+        .children
+        .iter()
+        .filter(|child| !child.styled_node().is_some_and(is_out_of_flow))
+        .map(outer_rect)
+        .fold(content.y, |end, outer| end.max(outer.y + outer.height));
+    content.height.min(end - content.y)
+}
+
 /// Grow or shrink one flex line's items into `available` main size (the
 /// line's gaps already taken off). Positive free space goes to flex-grow
 /// (proportional to grow weight); negative to flex-shrink (proportional to
@@ -526,6 +563,7 @@ fn flex_line(
     available: f32,
     content_width: f32,
     from_height: &[Option<f32>],
+    least_heights: &[f32],
 ) {
     let total: f32 = line
         .iter()
@@ -536,12 +574,16 @@ fn flex_line(
         FlexDirection::Row => has_width_limits(child),
         FlexDirection::Column => has_height_limits(child),
     });
-    // A row item is no narrower than its longest word, either (§4.5).
+    // A row item is no narrower than its longest word, either (§4.5), a
+    // column's no lower than its content.
     let floors_of = |full: bool| -> Vec<f32> {
         line.iter()
             .map(|&(i, child)| {
+                if direction == FlexDirection::Column {
+                    return least_heights[i];
+                }
                 let narrow = full || flex_basis_content_main(child, Some(available)).is_some();
-                if direction != FlexDirection::Row || !narrow || in_intrinsic_probe() {
+                if !narrow || in_intrinsic_probe() {
                     return 0.0;
                 }
                 match from_height[i] {
@@ -1069,10 +1111,10 @@ fn resolve_limited_flex(
     container_main: f32,
     content_width: f32,
 ) {
-    // `floors`: the items' automatic minimum widths.
+    // `floors`: the items' automatic minimum sizes.
     let clamp = |k: usize, child: &StyledNode, size: f32| match direction {
         FlexDirection::Row => clamp_width(child, size.max(floors[k]), content_width),
-        FlexDirection::Column => clamp_height(child, size),
+        FlexDirection::Column => clamp_height(child, size.max(floors[k])),
     };
     let content_main = |b: &LayoutBox| match direction {
         FlexDirection::Row => b.dimensions.content.width,

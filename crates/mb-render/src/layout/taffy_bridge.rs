@@ -862,15 +862,17 @@ impl NodeBoundary {
         parent_width: f32,
         known: Option<f32>,
         containing: Option<f32>,
+        is_answer: bool,
     ) -> LayoutBox {
         if let (Some(known), BoundaryContent::Node(node)) = (known, &self.content)
-            && (self.takes_its_width()
+            && (is_answer
+                || self.takes_its_width()
                 || self.fits_in_column.get()
                 || self.row_item.get()
                     && (self.is_max_content()
                         || super::min_content::ratio_border_box(node).is_some()))
         {
-            let base = if has_percent_limits(node) || self.fits_in_column.get() {
+            let base = if is_answer || has_percent_limits(node) || self.fits_in_column.get() {
                 parent_width
             } else {
                 known
@@ -951,6 +953,16 @@ impl NodeBoundary {
         let widest = shrink_to_fit_probe(node, containing.height) + room_for_lines(node);
         let least = super::min_content::content_min(node);
         let content = widest.min(room - edges).max(least);
+        if containing.width.is_none() && (has_percent(node, "width") || has_percent_limits(node)) {
+            // How wide does its container get? A percentage of that is no
+            // limit yet (css-sizing-3 §5.2.1).
+            let px = |name| length_like(node, name).filter(|limit| !limit.has_percent());
+            let extra = content_box_extra(node);
+            let most =
+                px("max-width").map_or(f32::INFINITY, |max| max.resolve(0.0) - edges + extra);
+            let least = px("min-width").map_or(0.0, |min| min.resolve(0.0) - edges + extra);
+            return Some(content.min(most).max(least).max(0.0) + edges);
+        }
         Some(super::clamp_width(node, content, base).max(0.0) + edges)
     }
 
@@ -1335,23 +1347,21 @@ fn measure_boundary(
             height: known.height.unwrap_or(size.height),
         };
     }
-    if fits
-        && !boundary.fits_in_column.get()
-        && let AvailableSpace::Definite(room) = avail.width
-    {
-        // (How tall it is taffy asks again once it knows how wide. A player of
-        // a percentage takes the room.)
-        let width = match &boundary.content {
-            BoundaryContent::InlineRun { children, .. } => {
-                children.iter().any(is_or_holds_a_player).then_some(room)
-            }
-            _ if fills_a_block(boundary) => boundary.fitted_width(room, containing),
-            _ => None,
-        };
-        if let Some(width) = width {
-            return Size { width, height: 0.0 };
+    // How wide does what is around the leaf get? As wide as its content. (A
+    // player of a percentage takes the room.)
+    let answer = match (&boundary.content, avail.width) {
+        (BoundaryContent::InlineRun { children, .. }, AvailableSpace::Definite(room)) if fits => {
+            children.iter().any(is_or_holds_a_player).then_some(room)
         }
-    }
+        (BoundaryContent::Node(node), AvailableSpace::Definite(room))
+            if fits
+                && (fills_a_block(boundary)
+                    || has_percent(node, "width") && !super::inline::is_replaced(node)) =>
+        {
+            boundary.fitted_width(room, containing)
+        }
+        _ => None,
+    };
     let _measure_start = std::time::Instant::now();
     let parent_width = match avail.width {
         // taffy gives a leaf the space for its BORDER box — the leaf's own
@@ -1392,6 +1402,7 @@ fn measure_boundary(
             // A border-box width taffy already decided (a flex item it grew or
             // shrank) wins over the leaf's own `width` (compat round 6 3d).
             let known = match avail.width {
+                _ if answer.is_some() => answer,
                 AvailableSpace::Definite(width) if boundary.fits_in_column.get() => known
                     .width
                     .or_else(|| boundary.fitted_width(width, containing)),
@@ -1402,7 +1413,7 @@ fn measure_boundary(
             };
             with_containing_block_height(containing.height, || {
                 super::reuse::with_under(boundary.under, || {
-                    boundary.layout_known(parent_width, known, containing_width)
+                    boundary.layout_known(parent_width, known, containing_width, answer.is_some())
                 })
             })
         })
@@ -1501,7 +1512,7 @@ fn measure_boundary(
     // (Not one of a probe, though it may be as wide as the leaf gets: what is
     // in it stands where 0 or 1e6 px put it.)
     // (Nor one that didn't know the height that its percentages are of.)
-    let is_last = !probe && !boundary.forgets_height(containing.height);
+    let is_last = !probe && answer.is_none() && !boundary.forgets_height(containing.height);
     *boundary.cached.borrow_mut() = is_last.then_some(lb);
     let spent = _measure_start.elapsed().as_nanos() as u64;
     MEASURE_CALLS.with(|c| c.set(c.get() + 1));
@@ -1510,7 +1521,7 @@ fn measure_boundary(
     // Return the BORDER-box size; taffy applies the leaf's own margin (set in
     // `boundary_taffy_style`) on top so block-flow margin collapse with native
     // siblings still works.
-    let mut width = border_box;
+    let mut width = answer.unwrap_or(border_box);
     if matches!(avail.width, AvailableSpace::MaxContent) {
         width = boundary.with_percent_edges(width);
     }
@@ -2093,7 +2104,13 @@ fn too_wide(tree: &TaffyTree<NodeBoundary>, held: &[Held]) -> Vec<NodeId> {
                 match item.fits {
                     false => item.least > room,
                     true => tree.layout(item.id).is_ok_and(|own| {
-                        own.size.width > room && own.size.width > item.least + 0.01
+                        // (The least width of a content box leaves its edges
+                        // out.)
+                        let is_content_box = tree
+                            .style(item.id)
+                            .is_ok_and(|style| style.box_sizing == BoxSizing::ContentBox);
+                        let edges = if is_content_box { side_edges(own) } else { 0.0 };
+                        own.size.width > room && own.size.width > item.least + edges + 0.01
                     }),
                 }
             })
@@ -3340,7 +3357,12 @@ fn boundary_box(
                 ctx.containing_width.set(Some(parent.content_box_width()));
             }
             with_containing_block_height(ctx.containing_height.get(), || {
-                ctx.layout_known(ctx.legacy_width(final_width, None), Some(final_width), None)
+                ctx.layout_known(
+                    ctx.legacy_width(final_width, None),
+                    Some(final_width),
+                    None,
+                    false,
+                )
             })
         }),
     };

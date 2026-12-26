@@ -988,13 +988,19 @@ pub(super) fn width_beside_its_edges(node: &StyledNode, available_width: f32) ->
     }
     // Where only percentages are too much, the container may be as wide as
     // this is without them (§5.2.1), before it gets the width it has.
-    if with_intrinsic_probe(true, || {
+    let without = with_intrinsic_probe(true, || {
         natural_width_of_children(node) + edges_of(available_width)
-    }) <= available_width + 0.01
-    {
+    });
+    if (without - available_width).abs() < 0.05 {
         return None;
     }
-    let room = (available_width - edges).max(super::min_content::content_min(node));
+    let least = super::min_content::content_min(node);
+    // (One that clips its content is no narrower for that in a column.)
+    let width = match is_block_in_line(node) {
+        true => width.max(clamp_width(node, least, available_width)),
+        false => width,
+    };
+    let room = (available_width - edges).max(least);
     Some(clamp_width(node, width.min(room), available_width))
 }
 

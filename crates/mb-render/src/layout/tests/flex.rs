@@ -707,8 +707,8 @@ fn a_wrapping_columns_width_reads_percentage_bases_against_its_height() {
 
 #[test]
 fn a_reversed_flex_row_keeps_its_direction_with_a_content_keyword_width() {
-    // Taffy lays out `row-reverse`; the legacy flex doesn't, so a
-    // `width: max-content` container stays native (Codex review on PR #7).
+    // A `width: max-content` container stays native (Codex review on PR #7:
+    // the legacy flex didn't lay out `row-reverse` then).
     let layout = page(
         r#"<div class="row"><div class="a"></div><div class="b"></div></div>"#,
         ".row { display: flex; flex-direction: row-reverse; width: max-content; } \

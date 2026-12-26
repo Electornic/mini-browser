@@ -5360,12 +5360,129 @@ fn an_item_of_a_column_is_as_wide_as_its_content() {
             "{t:?}"
         );
     }
+    // One that clips its content sticks out by all of it, padded or not.
+    let html = "<div style=\"display: flex; flex-direction: column; width: 300px\"><div id=t style=\"align-self: center; overflow: hidden; padding: 0 10px\"><img width=400 height=10></div></div>";
+    for layout in both_ways(html, css) {
+        let t = rects(&layout, "t")[0];
+        assert!(
+            (t.width - 400.0).abs() < 0.5 && (t.x + 50.0).abs() < 0.5,
+            "{t:?}"
+        );
+    }
     // One that a `max-height` cuts off shows its end of a reversed column.
     let html = "<div style=\"display: flex; flex-direction: column-reverse; max-height: 20px; overflow: hidden\"><div id=b style=\"flex: none; height: 10px\"></div><div style=\"flex: none; height: 20px\"></div></div>";
     for layout in both_ways(html, css) {
         let b = rects(&layout, "b")[0];
         assert!((b.y - 10.0).abs() < 0.5, "{b:?}");
     }
+}
+
+/// A percentage in a column in a column is of what that is wide, once: how wide
+/// it gets is asked before a percentage of it is anything (css-sizing §5.2.1).
+#[test]
+fn a_percentage_of_a_column_that_fits_its_text_counts_once() {
+    let css = "* { margin: 0 } .c { display: flex; flex-direction: column }";
+    let text = "some words that go on for a while and then some more ".repeat(4);
+    for share in ["width", "max-width"] {
+        for inner in ["", "align-items: center", "margin: 0 auto"] {
+            for (before, after) in [("", ""), ("<div>", "</div>"), ("<div class=c>", "</div>")] {
+                let html = format!(
+                    "<div class=c style=\"width: 600px; align-items: center\"><div id=o class=c style=\"{inner}\"><h3>Title</h3>{before}<p id=t style=\"{share}: 80%\">{text}</p>{after}</div></div>"
+                );
+                let layout = lay_out(&html, css);
+                let (o, t) = (rects(&layout, "o")[0], rects(&layout, "t")[0]);
+                assert!(
+                    close(o.width, 600.0) && close(t.width, 480.0),
+                    "{html}: {o:?} {t:?}"
+                );
+                assert!(
+                    o.y + o.height >= t.y + t.height - 0.5,
+                    "{html}: {o:?} {t:?}"
+                );
+            }
+        }
+    }
+    // Its percentage edges are part of the room it has.
+    let line = "x".repeat(33);
+    for style in ["margin: 0 auto", "align-self: center"] {
+        let width = width_of(&line) * 1.05;
+        let html = format!(
+            "<div class=c style=\"width: {width}px\"><div id=t style=\"padding: 0 5%; {style}\">x {line}</div></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t")[0];
+            assert!(
+                close(t.width, width_of(&line)) && t.height > 30.0,
+                "{html}: {t:?}"
+            );
+        }
+    }
+}
+
+/// The rows of a menu or a dialog that is cut off stay as tall as their text
+/// (css-flexbox §4.5); what scrolls in it gives way. The legacy path squeezed
+/// them all, and one of a `min-height` had no room to give.
+#[test]
+fn a_cut_off_column_squeezes_only_what_scrolls() {
+    let column = |style: &str, items: &str| {
+        let html = format!(
+            "<div style=\"position: relative\"><div style=\"position: absolute; display: flex; flex-direction: column; width: 200px; {style}\">{items}</div></div>"
+        );
+        lay_out(&html, "p { margin: 0 }")
+    };
+    let rows = "<div id=r style=\"padding: 4px\">item</div>".repeat(5);
+    for height in ["height: 60px", "max-height: 60px"] {
+        let layout = column(&format!("{height}; overflow-y: auto"), &rows);
+        for (i, r) in rects(&layout, "r").iter().enumerate() {
+            let y = 4.0 + i as f32 * (r.height + 8.0);
+            assert!(r.height > 19.0 && close(r.y, y), "{height} {i}: {r:?}");
+        }
+        let layout = column(
+            &height.replace("60", "100"),
+            "<div id=a style=\"height: 20px\"><p style=\"height: 20px\"></p></div><div id=b style=\"overflow: auto\"><p style=\"height: 300px\"></p></div><div id=c><p style=\"height: 20px\"></p></div>",
+        );
+        for (id, y, tall) in [("a", 0.0, 20.0), ("b", 20.0, 60.0), ("c", 80.0, 20.0)] {
+            let b = rects(&layout, id)[0];
+            assert!(
+                close(b.y, y) && close(b.height, tall),
+                "{height} {id}: {b:?}"
+            );
+        }
+    }
+    for (style, y) in [
+        ("justify-content: center", 45.0),
+        ("justify-content: flex-end", 90.0),
+        ("flex-direction: column-reverse", 90.0),
+    ] {
+        let layout = column(
+            &format!("min-height: 100px; {style}"),
+            "<div id=a style=\"height: 10px\"></div>",
+        );
+        let a = rects(&layout, "a")[0];
+        assert!(close(a.y, y), "{style}: {a:?}");
+    }
+}
+
+/// A padded box that sticks out of a column by its longest word doesn't make
+/// that column narrower in its row.
+#[test]
+fn a_padded_box_too_wide_for_its_column_leaves_the_column_its_share() {
+    let css = "* { margin: 0 } .c { display: flex; flex-direction: column }";
+    let row = |inner: &str| {
+        format!(
+            "<div style=\"display: flex; width: 300px\"><div id=o class=c style=\"min-width: 0; align-items: center\">{inner}</div><div>{}</div></div>",
+            "more and more words ".repeat(3)
+        )
+    };
+    let text = "hello worlds settings";
+    let width = |html: &str| rects(&lay_out(html, css), "o")[0].width;
+    let padded = width(&row(&format!(
+        "<div class=c style=\"padding: 0 20px\"><div>{text}</div></div>"
+    )));
+    let spaced = width(&row(&format!(
+        "<div class=c><div style=\"margin: 0 20px\">{text}</div></div>"
+    )));
+    assert!((padded - spaced).abs() < 1.0, "{padded} {spaced}");
 }
 
 /// A `<video>` of a percentage is 300px wide where its container asks how wide

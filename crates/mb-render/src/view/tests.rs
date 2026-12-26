@@ -1801,6 +1801,20 @@ fn a_width_that_gives_way_to_its_content_holds_no_boundary() {
         )
     };
     assert!(!partial_view(&table(""), &table("wide"), css).is_partial());
+    // Beside an `auto` margin a grid's item is as wide as its content.
+    for style in ["margin: 0 auto", "margin-left: auto"] {
+        let css = format!(
+            "{css} .g {{ display: grid; grid-template-columns: minmax(0, 1fr) }} .g > div {{ {style} }}"
+        );
+        let grid = |class: &str| {
+            format!(
+                r#"<html><body><div class="g"><div><div class="c"><div class="x {class}"></div></div><p>x</p></div></div></body></html>"#
+            )
+        };
+        assert!(!partial_view(&grid(""), &grid("wide"), &css).is_partial());
+        let css = format!("{css} .g > div {{ width: 100% }}");
+        assert!(partial_view(&grid(""), &grid("wide"), &css).is_partial());
+    }
     // An inline is as wide as its text, whatever width it says.
     for style in [
         "width: 60px; overflow: hidden",
