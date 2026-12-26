@@ -1254,3 +1254,144 @@ fn a_window_closed_as_it_is_opened_never_shows() {
     assert_eq!(shell.js("log.length"), "0");
     assert_eq!(*site.asked.lock().unwrap(), ["/a"]);
 }
+
+/// A page with a form `f` and a button that runs `script`; what is asked for
+/// once that is clicked, and the tabs then.
+fn click_with_a_form(form: &str, script: &str, shown: &str, asked: &[&str]) {
+    let page = format!(
+        "<form id=f {form}><input name=n value=1><input type=hidden name=h></form>\
+         <p><button id=o>go</button></p><script>\
+         const f = document.getElementById('f');\
+         document.getElementById('o').onclick = () => {{ {script} }}</script>"
+    );
+    let site = site(&[("a", "", &page)]);
+    let mut shell = Shell::at(&site, "a");
+    shell.click("go");
+    shell.wait_for(shown);
+    shell.settle();
+    assert_eq!(shell.shown(), shown, "{form} {script}");
+    let got = site.asked.lock().unwrap();
+    assert_eq!(got[1..], *asked, "{form} {script}");
+}
+
+#[test]
+fn a_form_that_finds_no_window_leaves_what_it_sent_before() {
+    let post = "method=post action=/x";
+    let to = |first: &str, second: &str| {
+        format!(
+            "f.target = '{first}'; f.action = '/one'; f.submit();\
+             f.target = '{second}'; f.action = '/two'; f.submit()"
+        )
+    };
+    // One press, one window: the second is a pop-up nobody asked for.
+    // (The address of a form is read once the script is done.)
+    for (first, second) in [("w1", "w2"), ("_blank", "w"), ("w", "_blank")] {
+        let shown = "a [two]";
+        click_with_a_form(post, &to(first, second), shown, &["POST /two n=1&h="]);
+    }
+    let opened = format!("window.open('', 'w1'); {}", to("w1", "w2"));
+    click_with_a_form(post, &opened, "a [two]", &["POST /two n=1&h="]);
+    let apart = format!("{post} rel=noopener target=w");
+    click_with_a_form(
+        &apart,
+        "f.submit(); f.submit()",
+        "a [x]",
+        &["POST /x n=1&h="],
+    );
+}
+
+#[test]
+fn a_form_for_the_page_or_a_frame_goes_to_the_tab_it_is_sent_to_next() {
+    let form = "<form action=/pay method=post>\
+                <input name=n value=1><button formtarget=_blank";
+    let command = WindowInput {
+        command_held: true,
+        ..WindowInput::default()
+    };
+    let plain = WindowInput::default();
+    let own = "this.form.submit()";
+    let framed = "this.form.target = 'i'; this.form.submit()";
+    for (page, with, shown) in [
+        (
+            format!("{form} onclick=\"{own}\">go</button></form>"),
+            &plain,
+            "a [pay]",
+        ),
+        (
+            format!(
+                "{form} onclick=\"{framed}\">go</button></form><iframe name=i src=/i></iframe>"
+            ),
+            &plain,
+            "a [pay]",
+        ),
+        (
+            format!("{form} onclick=\"{own}\">go</button></form>").replace("formtarget=_blank", ""),
+            &command,
+            "[a] pay",
+        ),
+        // (Nothing takes its place: it goes where it was to go.)
+        (
+            format!(
+                "{form} onclick=\"{own}; event.preventDefault(); window.open('/c', '_self')\">\
+                 go</button></form>"
+            ),
+            &plain,
+            "[pay]",
+        ),
+    ] {
+        let site = site(&[("a", "", &page)]);
+        let mut shell = Shell::at(&site, "a");
+        if page.contains("iframe") {
+            shell.place_of_frame();
+        }
+        shell.click_with("go", with.clone());
+        shell.wait_for(shown);
+        shell.settle();
+        assert_eq!(shell.shown(), shown, "{page}");
+        let asked = site.asked.lock().unwrap();
+        let sent = asked.iter().filter(|one| *one != "/a" && *one != "/i");
+        assert_eq!(sent.collect::<Vec<_>>(), ["POST /pay n=1"], "{page}");
+    }
+}
+
+#[test]
+fn a_form_counts_before_an_address_for_its_window() {
+    let post = "method=post action=/pay target=pop";
+    let sent = &["POST /pay n=1&h="];
+    for script in [
+        "f.submit(); window.open('/wait', 'pop')",
+        "window.w = window.open('', 'pop'); f.submit(); w.location = '/wait'",
+        "window.open('/wait', 'pop'); f.submit()",
+    ] {
+        click_with_a_form(post, script, "a [pay]", sent);
+    }
+    // The click's own, after what its handler did later.
+    let site = site(&[(
+        "a",
+        "",
+        "<form action=/pay method=post target=pop><button \
+         onclick=\"Promise.resolve().then(() => window.open('/wait', 'pop'))\">go</button></form>",
+    )]);
+    let mut shell = Shell::at(&site, "a");
+    shell.click("go");
+    shell.wait_for("a [pay]");
+    assert_eq!(*site.asked.lock().unwrap(), ["/a", "POST /pay "]);
+}
+
+#[test]
+fn what_is_typed_is_not_told_when_a_form_opens_nothing() {
+    let site = site(&[(
+        "a",
+        "",
+        "<form id=f action=/login target=_blank><input type=password name=p value=hunter2></form>\
+         <p><button onclick=\"window.open('/b'); document.getElementById('f').submit()\">go\
+         </button></p>",
+    )]);
+    let mut shell = Shell::at(&site, "a");
+    shell.click("go");
+    assert_eq!(shell.shown(), "a [b]");
+    shell.key(TabKey::Nth(1));
+    let told = shell.tabs.front_mut().js.take_dialogs();
+    let told: Vec<_> = told.iter().map(|dialog| dialog.message.clone()).collect();
+    assert_eq!(told, [format!("{}/login", site.base)]);
+}

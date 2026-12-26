@@ -213,7 +213,7 @@ impl BrowserState {
         }
     }
 
-    fn run_frame_navigation(&mut self, navigation: FrameNavigation) {
+    pub(in crate::state) fn run_frame_navigation(&mut self, navigation: FrameNavigation) {
         let FrameNavigation {
             to,
             kind,

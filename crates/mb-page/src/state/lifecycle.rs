@@ -185,10 +185,6 @@ impl BrowserState {
         };
         let request = NavigationRequest::form_post(url.to_string(), body);
         let to = self.destination(target);
-        if self.pending_navigation.is_some() && !matches!(to, Destination::Tab(_)) {
-            self.drop_lost(GatedKind::Submit, url, &request);
-            return;
-        }
         self.start_navigation(to, GatedKind::Submit, url, request, "form failed");
     }
 
@@ -199,13 +195,6 @@ impl BrowserState {
         };
         let request = NavigationRequest::get(url.to_string());
         let to = self.destination(target);
-        if self.pending_navigation.is_some() && !matches!(to, Destination::Tab(_)) {
-            // First-click-owns: a click on a link while a previous
-            // navigation is still loading is dropped. The address bar
-            // stays where the in-flight load put it.
-            self.drop_lost(GatedKind::Navigate, url, &request);
-            return;
-        }
         self.start_navigation(to, GatedKind::Navigate, url, request, "link failed");
     }
 
@@ -279,6 +268,17 @@ impl BrowserState {
         request: NavigationRequest,
         error_title: &'static str,
     ) {
+        // First-click-owns: a click on a link while a previous navigation is
+        // still loading is dropped. The address bar stays where the in-flight
+        // load put it.
+        let form = self.opening.form;
+        let waiting = self.waiting_form.as_ref();
+        let leaves = self.pending_navigation.is_some()
+            || waiting.is_some_and(|waiting| waiting.opening.form != form);
+        if leaves && !matches!(to, Destination::Tab(_)) {
+            self.drop_lost(kind, url, &request);
+            return;
+        }
         if let Destination::Tab(name) = &to
             && !self.is_embedded()
         {
@@ -287,12 +287,16 @@ impl BrowserState {
                 url,
                 request,
                 error_title,
-                form: self.opening.form,
+                form,
             };
             self.send_to_tab(name, load);
             return;
         }
-        self.take_back_submission();
+        // (In a frame, one for a tab may find none.)
+        let sure = !matches!(to, Destination::Tab(_) | Destination::Named(_));
+        if sure || self.opening.allowed {
+            self.take_back_submission();
+        }
         // (With nothing to ask, the first one goes: no need to tell apart
         // what isn't for the page.)
         let asks = self.may_ask(self.input_from_agent);
@@ -301,19 +305,22 @@ impl BrowserState {
             Destination::Hidden | Destination::NewTab => !asks,
             _ => false,
         };
-        if here && !self.is_embedded() {
+        let here = here && !self.is_embedded();
+        let waits = here && self.opens_tabs && form.is_some();
+        if here && !waits {
             self.navigate_page(kind, url, request, error_title);
             return;
         }
-        if to == Destination::Here
+        if !waits
+            && to == Destination::Here
             && kind == GatedKind::Navigate
             && self.is_same_document_fragment(&url)
         {
             self.navigate_to_fragment(url);
             return;
         }
-        self.frame_navigations.push(FrameNavigation {
-            to,
+        let navigation = FrameNavigation {
+            to: if waits { Destination::Here } else { to },
             kind,
             url,
             request,
@@ -322,7 +329,12 @@ impl BrowserState {
             order: self.order,
             document: self.document_generation,
             opening: self.opening.clone(),
-        });
+        };
+        if waits {
+            self.waiting_form = Some(navigation);
+        } else {
+            self.frame_navigations.push(navigation);
+        }
     }
 
     /// The page itself goes to `request`, past the policy gate.

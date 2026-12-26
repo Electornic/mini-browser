@@ -331,6 +331,9 @@ pub struct BrowserState {
     orders: u64,
     // Queued, with their order, and not run yet: too many in one frame.
     queued: Vec<(Option<u64>, js::QueuedAction)>,
+    // A form for this page itself, till what was asked for with it has run:
+    // sent again, it goes elsewhere (`take_back_submission`).
+    waiting_form: Option<frames::FrameNavigation>,
     /// Ask mode: whether a question can be put right now. The agent layer
     /// turns it off while no call of the agent's is running: nobody would
     /// get the answer, and the navigation would stay held with no card.
@@ -671,6 +674,7 @@ impl BrowserState {
             order: 0,
             orders: 0,
             queued: Vec::new(),
+            waiting_form: None,
             can_ask: true,
             asks_only: None,
             unasked: Vec::new(),
@@ -757,6 +761,7 @@ impl BrowserState {
             self.session.cookies(),
         );
         self.queued.clear();
+        self.waiting_form = None;
         self.js.start_hidden(self.hidden);
         self.tell_window();
         self.js
@@ -1476,6 +1481,13 @@ impl BrowserState {
     /// all the person's: no agent can be behind it. A submit handler can
     /// queue more, so a few rounds.
     pub(super) fn drain_activation_queue(&mut self) {
+        self.run_activation_queue();
+        if let Some(form) = self.waiting_form.take() {
+            self.run_frame_navigation(form);
+        }
+    }
+
+    fn run_activation_queue(&mut self) {
         for _ in 0..8 {
             let new = self.js.take_queued_actions().into_iter();
             self.queued.extend(new.map(|item| (None, item)));

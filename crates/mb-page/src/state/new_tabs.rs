@@ -6,7 +6,7 @@
 // Only a person's tab has any of this: without tabs (`window` is 0) links
 // for a new tab open in the page itself, as they always did.
 
-use super::frames::Destination;
+use super::frames::{Destination, FrameNavigation};
 use super::policy::{GatedKind, origin_of};
 use super::{BrowserState, HistoryEntry, TabOwner};
 use crate::dom::NodeId;
@@ -26,6 +26,20 @@ pub(super) struct Load {
     pub(super) error_title: &'static str,
     /// The form it sends, and the document that is in.
     pub(super) form: Option<(u64, NodeId)>,
+}
+
+impl Load {
+    /// Of two that a page asks of one window, in the order it did: the later
+    /// one, but a form is sent once the script is done and so after any
+    /// address the script gives.
+    fn that_counts(earlier: Option<Self>, later: Option<Self>) -> Option<Self> {
+        let sends = |load: &Option<Self>| load.as_ref().is_some_and(|load| load.form.is_some());
+        if sends(&earlier) && !sends(&later) {
+            earlier
+        } else {
+            later
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -163,7 +177,36 @@ impl BrowserState {
         }
         let opening = self.opening.clone();
         let windows = self.session.windows().clone();
+        let found = match opening.window {
+            Some(_) => None,
+            None if opening.behind => None,
+            None => windows.find(self.window, name),
+        };
         // (The tab the form's last submission was to open does for this one.)
+        let mut reuses = false;
+        if opening.window.is_none() && found.is_none() {
+            // (As in browsers: what was for a frame that a script then took
+            // out goes nowhere.)
+            if opening.elsewhere {
+                return;
+            }
+            if !opening.allowed {
+                // (What was typed into a form is nobody's to read.)
+                let mut told = load.url.clone();
+                if load.form.is_some() {
+                    let end = told.path.find(['?', '#']).unwrap_or(told.path.len());
+                    told.path.truncate(end);
+                }
+                self.js.record_dialog("open", &told.to_string());
+                self.tell_refused();
+                return;
+            }
+            reuses = name.is_empty() && self.has_unnamed_submission();
+            if !reuses && windows.is_full() {
+                self.tell_full();
+                return;
+            }
+        }
         let unnamed = self.take_back_submission();
         if let Some(window) = opening.window {
             self.ask_for_tab(TabRequest::Open {
@@ -173,9 +216,7 @@ impl BrowserState {
             });
             return;
         }
-        if !opening.behind
-            && let Some(window) = windows.find(self.window, name)
-        {
+        if let Some(window) = found {
             self.ask_for_tab(TabRequest::Go {
                 window,
                 load: Some(load),
@@ -184,27 +225,13 @@ impl BrowserState {
             return;
         }
         if let Some((window, front)) = unnamed
-            && name.is_empty()
+            && reuses
         {
             self.ask_for_tab(TabRequest::Open {
                 window,
                 load: Some(load),
-                front,
+                front: front && !opening.behind,
             });
-            return;
-        }
-        // (As in browsers: what was for a frame that a script then took out
-        // goes nowhere.)
-        if opening.elsewhere {
-            return;
-        }
-        if !opening.allowed {
-            self.js.record_dialog("open", &load.url.to_string());
-            self.tell_refused();
-            return;
-        }
-        if windows.is_full() {
-            self.tell_full();
             return;
         }
         self.js.use_press();
@@ -227,8 +254,9 @@ impl BrowserState {
     }
 
     /// Note `request` for the tabs. What a window is to load is asked for once
-    /// the page has run, so of several addresses for one window only the last
-    /// is — also when the window itself is asked for after it.
+    /// the page has run, so of several addresses for one window only one is
+    /// ([`Load::that_counts`]) — also when the window itself is asked for after
+    /// it.
     fn ask_for_tab(&mut self, mut request: TabRequest) {
         let asked = &mut self.tab_requests;
         match &mut request {
@@ -249,9 +277,10 @@ impl BrowserState {
                     } = asked.remove(at)
                 {
                     *front |= shown;
-                    if load.is_none() {
-                        *load = sent;
-                    }
+                    *load = match load.take() {
+                        None => sent,
+                        load => Load::that_counts(sent, load),
+                    };
                 }
             }
             TabRequest::Go {
@@ -273,7 +302,7 @@ impl BrowserState {
                     _ => None,
                 });
                 if let Some((sent, shown)) = same {
-                    *sent = load.take();
+                    *sent = Load::that_counts(sent.take(), load.take());
                     *shown |= *front;
                     return;
                 }
@@ -285,15 +314,15 @@ impl BrowserState {
 
     /// As in browsers a form is on its way to one place: sent again before
     /// it went, as when a button's handler calls `submit()` and the button
-    /// does too, only the last counts. A tab it was to open that nothing else
-    /// can find is the answer, and whether that was to be in front.
+    /// does too, only the last counts. This forgets the last one. A tab it was
+    /// to open that nothing else can find is the answer, and whether that was
+    /// to be in front.
     pub(super) fn take_back_submission(&mut self) -> Option<(Promised, bool)> {
-        let form = self.opening.form?;
-        let is_its = |load: &Option<Load>| load.as_ref().is_some_and(|l| l.form == Some(form));
-        let at = self.tab_requests.iter().position(|one| match one {
-            TabRequest::Open { load, .. } | TabRequest::Go { load, .. } => is_its(load),
-            TabRequest::Focus(_) => false,
-        })?;
+        let form = self.opening.form.filter(|_| self.opens_tabs)?;
+        let is_its = |one: &mut FrameNavigation| one.opening.form == Some(form);
+        self.waiting_form.take_if(is_its);
+        self.frame_navigations.retain_mut(|one| !is_its(one));
+        let at = self.submission_for_a_tab()?;
         if let TabRequest::Open { window, load, .. } = &mut self.tab_requests[at]
             && self.session.windows().is_named(window.id())
         {
@@ -304,6 +333,26 @@ impl BrowserState {
             TabRequest::Open { window, front, .. } => Some((window, front)),
             _ => None,
         }
+    }
+
+    /// The request that sends the form that is being sent, if a tab was to
+    /// have it before.
+    fn submission_for_a_tab(&self) -> Option<usize> {
+        let form = self.opening.form?;
+        self.tab_requests.iter().position(|one| match one {
+            TabRequest::Open { load, .. } | TabRequest::Go { load, .. } => {
+                load.as_ref().is_some_and(|load| load.form == Some(form))
+            }
+            TabRequest::Focus(_) => false,
+        })
+    }
+
+    /// That was to open a tab nothing else can find.
+    fn has_unnamed_submission(&self) -> bool {
+        self.submission_for_a_tab().is_some_and(|at| {
+            matches!(&self.tab_requests[at], TabRequest::Open { window, .. }
+                if !self.session.windows().is_named(window.id()))
+        })
     }
 
     /// What the handlers of the event that just ran asked of the windows: that
