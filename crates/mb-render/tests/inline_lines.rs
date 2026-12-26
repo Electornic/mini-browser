@@ -5402,7 +5402,41 @@ fn a_percentage_of_a_column_that_fits_its_text_counts_once() {
             }
         }
     }
+    // One as wide as its content is no wider for that.
+    let html = format!(
+        "<div class=c style=\"width: 600px; align-items: center\"><div id=o class=c><p id=t style=\"width: fit-content; max-width: 80%\">{text}</p><p>hi</p></div></div>"
+    );
+    let layout = lay_out(&html, css);
+    let (o, t) = (rects(&layout, "o")[0], rects(&layout, "t")[0]);
+    assert!(
+        close(o.width, 600.0) && close(t.width, 480.0),
+        "{o:?} {t:?}"
+    );
+    // Nor is such a container narrower for a part of it.
+    for display in ["", "display: flex; flex-direction: column"] {
+        for (before, after) in [("", ""), ("<div class=c>", "</div>")] {
+            let html = format!(
+                "<div class=c style=\"width: 600px; align-items: center\"><div id=o style=\"width: fit-content; {display}\">{before}<canvas id=t width=400 height=100 style=\"width: 30%\"></canvas><p>hi</p>{after}</div></div>"
+            );
+            for layout in both_ways(&html, css) {
+                let (o, t) = (rects(&layout, "o")[0], rects(&layout, "t")[0]);
+                assert!(
+                    close(o.width, 400.0) && close(t.width, 120.0),
+                    "{html}: {o:?} {t:?}"
+                );
+            }
+        }
+    }
     // Its percentage edges are part of the room it has.
+    let layout = lay_out(
+        "<div id=o class=c style=\"position: absolute; right: 0\"><p id=t style=\"margin-left: auto; padding: 0 10%\">Some words here</p></div>",
+        css,
+    );
+    let (o, t) = (rects(&layout, "o")[0], rects(&layout, "t")[0]);
+    assert!(
+        t.x >= o.x - 0.1 && t.x + t.width <= o.x + o.width + 0.1,
+        "{o:?} {t:?}"
+    );
     let line = "x".repeat(33);
     for style in ["margin: 0 auto", "align-self: center"] {
         let width = width_of(&line) * 1.05;
@@ -5448,6 +5482,92 @@ fn a_cut_off_column_squeezes_only_what_scrolls() {
                 "{height} {id}: {b:?}"
             );
         }
+    }
+    // One that says its height is no taller for it: what fills it or is
+    // spread in it isn't what it needs.
+    for (style, inside) in [
+        ("", "<p>hi</p>"),
+        ("", "<div style=\"height: 100%\">hi</div>"),
+        ("display: flex", "<p>a</p><p>b</p>"),
+        (
+            "display: flex; flex-direction: column; justify-content: space-between",
+            "<p>a</p><p>b</p>",
+        ),
+        ("display: flex; align-items: center", "<p>a</p>"),
+    ] {
+        for own in ["100%", "300px"] {
+            let layout = column(
+                "height: 300px",
+                &format!(
+                    "<div id=a style=\"height: 60px\">Logo</div><div id=b style=\"height: {own}; {style}\">{inside}</div>"
+                ),
+            );
+            let (a, b) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
+            assert!(
+                close(a.height, 50.0) && close(b.y, 50.0) && close(b.height, 250.0),
+                "{own} {style} {inside}: {a:?} {b:?}"
+            );
+        }
+    }
+    let layout = column(
+        "height: 300px",
+        "<canvas id=a width=400 height=200 style=\"width: 100%; height: 100%\"></canvas><div id=b style=\"height: 20px\"><p style=\"height: 20px\"></p></div>",
+    );
+    let (a, b) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
+    assert!(close(a.height, 280.0) && close(b.y, 280.0), "{a:?} {b:?}");
+    // Its height is what they need within their limits.
+    let tall = "<p style=\"width: 50px; height: 60px\"></p>";
+    for (style, one, other, expected) in [
+        (
+            "flex-direction: column-reverse",
+            "flex: 1 1 0px; min-height: 200px",
+            "height: 100px",
+            [100.0, 0.0, 300.0],
+        ),
+        (
+            "justify-content: end",
+            "flex: 1 1 0px; min-height: 200px",
+            "height: 20px",
+            [0.0, 200.0, 220.0],
+        ),
+        (
+            "justify-content: space-around",
+            "flex: 0 0 300px; max-height: 200px",
+            "height: 20px",
+            [0.0, 200.0, 220.0],
+        ),
+        (
+            "",
+            "flex: 0 0 300px; max-height: 200px",
+            "height: 20px; margin-top: auto",
+            [0.0, 200.0, 220.0],
+        ),
+        (
+            "max-height: 200px; flex-wrap: wrap; justify-content: flex-end",
+            "flex: 0 1 20px",
+            "flex: 0 1 20px",
+            [0.0, 60.0, 120.0],
+        ),
+        (
+            "height: 100px; flex-wrap: wrap",
+            "flex: 1",
+            "flex: 1",
+            [0.0, 0.0, 100.0],
+        ),
+    ] {
+        let inside = if one.contains("height") { "" } else { tall };
+        let html = format!(
+            "<div style=\"position: relative\"><div id=o style=\"position: absolute; display: flex; flex-direction: column; width: 200px; {style}\"><div id=a style=\"{one}\">{inside}</div><div id=b style=\"{other}\">{inside}</div></div></div>"
+        );
+        let layout = lay_out(&html, "p { margin: 0 }");
+        let [a, b, o] = ["a", "b", "o"].map(|id| rects(&layout, id)[0]);
+        assert!(
+            [a.y, b.y, o.height]
+                .iter()
+                .zip(expected)
+                .all(|(is, at)| close(*is, at)),
+            "{html}: {a:?} {b:?} {o:?}"
+        );
     }
     for (style, y) in [
         ("justify-content: center", 45.0),
@@ -5499,6 +5619,23 @@ fn a_player_of_a_percentage_holds_its_container_open() {
             let t = rects(&layout, "t")[0];
             assert!((t.width - 300.0).abs() < 0.5, "{html}: {t:?}");
         }
+    }
+    // (One with a ratio, which the legacy layout lays out.)
+    for (width, before, after) in [
+        ("max-width: 100%", "", ""),
+        ("width: 100%", "<div>", "</div>"),
+        ("width: 100%", "<div>", "<p>Hi</p></div>"),
+        ("max-width: 100%", "<div>", "<p>Hi</p></div>"),
+    ] {
+        let html = format!(
+            "<div style=\"display: flex; width: 600px; flex-direction: column; align-items: center\">{before}<video id=t style=\"{width}; aspect-ratio: 2\"></video>{after}</div>"
+        );
+        let layout = lay_out(&html, "p { margin: 0 }");
+        let t = rects(&layout, "t")[0];
+        assert!(
+            (t.width - 300.0).abs() < 0.5 && (t.height - 150.0).abs() < 0.5,
+            "{html}: {t:?}"
+        );
     }
 }
 

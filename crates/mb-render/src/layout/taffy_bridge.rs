@@ -950,9 +950,20 @@ impl NodeBoundary {
         let base = containing.width.unwrap_or(room);
         let edges = ["padding", "border"].map(|name| edge_sizes(node, name, base));
         let edges = edges.iter().map(|e| e.left + e.right).sum::<f32>();
-        let widest = shrink_to_fit_probe(node, containing.height) + room_for_lines(node);
-        let least = super::min_content::content_min(node);
-        let content = widest.min(room - edges).max(least);
+        // (What is in a player are its sources.)
+        let is_player = super::min_content::is_player(node);
+        let (widest, least) = if is_player {
+            (super::min_content::own_width_of_a_picture(node), 0.0)
+        } else {
+            (
+                shrink_to_fit_probe(node, containing.height) + room_for_lines(node),
+                super::min_content::content_min(node),
+            )
+        };
+        let content = match self.is_max_content() {
+            true => widest,
+            false => widest.min(room - edges).max(least),
+        };
         if containing.width.is_none() && (has_percent(node, "width") || has_percent_limits(node)) {
             // How wide does its container get? A percentage of that is no
             // limit yet (css-sizing-3 §5.2.1).
@@ -1356,7 +1367,8 @@ fn measure_boundary(
         (BoundaryContent::Node(node), AvailableSpace::Definite(room))
             if fits
                 && (fills_a_block(boundary)
-                    || has_percent(node, "width") && !super::inline::is_replaced(node)) =>
+                    || has_percent(node, "width") && !super::inline::is_replaced(node)
+                    || super::has_content_keyword_width(node) && has_percent_limits(node)) =>
         {
             boundary.fitted_width(room, containing)
         }
@@ -2258,14 +2270,21 @@ fn holds_a_percent_width(node: &StyledNode) -> bool {
     has_a_percent_width_in(node) && !holds_a_player(node)
 }
 
-/// Whether an item of `column` says that it is so much of its width.
+/// Whether an item of `column`, or of a column in it, says that it is so much
+/// of its width.
 fn says_a_percent_width_in(column: &StyledNode) -> bool {
-    let mut items = column.children.iter();
-    items.any(|item| has_percent(item, "width")) && !holds_a_player(column)
+    column.children.iter().any(says_a_percent_width) && !holds_a_player(column)
+}
+
+fn says_a_percent_width(item: &StyledNode) -> bool {
+    has_percent(item, "width")
+        || !says_a_length(item, "width")
+            && super::flex::is_column_flex(item)
+            && item.children.iter().any(says_a_percent_width)
 }
 
 /// Whether there is a `<video>` or the like in `node` that is so much of its
-/// width.
+/// width, or up to so much.
 fn holds_a_player(node: &StyledNode) -> bool {
     node.children.iter().any(is_or_holds_a_player)
 }
@@ -2273,7 +2292,7 @@ fn holds_a_player(node: &StyledNode) -> bool {
 fn is_or_holds_a_player(node: &StyledNode) -> bool {
     matches!(&node.node_type, NodeType::Element(element)
         if matches!(element.tag_name.as_str(), "video" | "object" | "embed"))
-        && has_percent(node, "width")
+        && (has_percent(node, "width") || has_percent_limits(node))
         || holds_a_player(node)
 }
 
@@ -2325,9 +2344,25 @@ fn fit_item(
         || super::flex::wraps(node)
         || !IS_FITTED.get()
         || is_stretched(node, child)
-        || super::has_content_keyword_width(child)
         || says_a_length(child, "width")
     {
+        return Some(());
+    }
+    if super::has_content_keyword_width(child) {
+        // What a percentage in it leaves out of its width counts, too. (That is
+        // its limit, unless it has a width: `max-content`.)
+        let is_row = super::flex::is_flex_container(child) && is_row_flex(child);
+        if is_native_block(child)
+            && !is_row
+            && holds_a_percent_width(child)
+            && let Ok(style) = tree.style(id)
+            && style.size.width.is_auto()
+            && let max = style.max_size.width.into_raw()
+            && max.tag() == taffy::CompactLength::LENGTH_TAG
+        {
+            let wants = Wants::Px(max.value());
+            FITTED.with_borrow_mut(|fitted| fitted.wanted.push((id, wants)));
+        }
         return Some(());
     }
     let is_row = !in_grid && super::flex::is_flex_container(child) && is_row_flex(child);

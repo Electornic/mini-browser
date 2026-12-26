@@ -156,11 +156,7 @@ pub(super) fn layout_flex_children(
     let mut from_height: Vec<Option<f32>> = vec![None; boxes.len()];
     // How tall the items of a column stay, whatever its height (§4.5).
     let mut least_heights = vec![0.0; boxes.len()];
-    if direction == FlexDirection::Column && !in_intrinsic_probe() {
-        for &(i, child) in &in_flow {
-            least_heights[i] = automatic_min_height(child, &boxes[i]);
-        }
-    }
+    let own_heights: Vec<f32> = boxes.iter().map(|b| b.dimensions.content.height).collect();
     for &(i, child) in &in_flow {
         if direction == FlexDirection::Row && super::inline::is_replaced(child) {
             from_height[i] = super::ratio_content_width(child, content_width);
@@ -198,12 +194,8 @@ pub(super) fn layout_flex_children(
                     FlexDirection::Row => {
                         basis - border.left - border.right - padding.left - padding.right
                     }
-                    // No less than its content for that: nothing else here
-                    // keeps a column's item as tall (css-flexbox §4.5).
                     FlexDirection::Column => {
-                        let content = boxes[i].dimensions.content.height.min(basis);
-                        let edges = border.top + border.bottom + padding.top + padding.bottom;
-                        (basis - edges).max(content)
+                        basis - border.top - border.bottom - padding.top - padding.bottom
                     }
                 };
             }
@@ -225,30 +217,53 @@ pub(super) fn layout_flex_children(
     };
     let gaps = |n: usize| main_gap * n.saturating_sub(1) as f32;
 
-    let total_basis: f32 = in_flow
-        .iter()
-        .map(|&(i, _)| main_axis_outer(&boxes[i], direction))
-        .sum();
+    if direction == FlexDirection::Column && !in_intrinsic_probe() {
+        for &(i, child) in &in_flow {
+            if !has_no_automatic_min_height(child) {
+                least_heights[i] = own_heights[i];
+            }
+        }
+        // Those that say their height get as low as what is in them. (Measured
+        // only where that counts.)
+        let size = containing_block_height().or_else(|| max_height_px(container));
+        let total: f32 = in_flow
+            .iter()
+            .map(|&(i, child)| hypothetical_outer_height(child, &boxes[i], least_heights[i]))
+            .sum();
+        let is_full = size.is_some_and(|size| total + gaps(in_flow.len()) > size);
+        for &(i, child) in &in_flow {
+            let laid = &boxes[i].dimensions.content;
+            if least_heights[i] > 0.0
+                && super::definite_height(child).is_some()
+                && (laid.height < own_heights[i] || is_full && flex_shrink(child) > 0.0)
+            {
+                least_heights[i] = own_heights[i].min(super::inline::height_of_its_content(
+                    child,
+                    content_width,
+                    laid.width,
+                ));
+            }
+        }
+    }
+    // The size of an item before it is flexed, within its limits.
+    let outer_heights = |line: &[(usize, &StyledNode)]| -> f32 {
+        line.iter()
+            .map(|&(i, child)| hypothetical_outer_height(child, &boxes[i], least_heights[i]))
+            .sum::<f32>()
+            + gaps(line.len())
+    };
 
     // Container's main-axis content size. Row direction is anchored to the
     // already-resolved content_width. Column direction needs an explicit
     // height for `justify-content`/grow to have any leftover to distribute —
-    // height: auto falls back to total_basis (+ gaps), within its limits, so
+    // height: auto falls back to what the items need, within its limits, so
     // only those leave or take space.
     let mut container_main_size = match direction {
         FlexDirection::Row => content_width,
         // Inside our child layout the installed containing-block height
         // is this container's own definite height (step 1p).
-        FlexDirection::Column => containing_block_height().unwrap_or_else(|| {
-            // (One with a basis is as tall as its content all the same.)
-            let more = in_flow
-                .iter()
-                .map(|&(i, _)| (least_heights[i] - boxes[i].dimensions.content.height).max(0.0));
-            clamp_height(
-                container,
-                total_basis + more.sum::<f32>() + gaps(in_flow.len()),
-            )
-        }),
+        FlexDirection::Column => containing_block_height()
+            .unwrap_or_else(|| clamp_height(container, outer_heights(&in_flow))),
     };
 
     // Flex lines (5a′): a wrapping row breaks before an item whose
@@ -283,8 +298,7 @@ pub(super) fn layout_flex_children(
                         + clamp_width(child, content, content_width).max(floor)
                 }
                 FlexDirection::Column => {
-                    let content = boxes[i].dimensions.content.height;
-                    main_axis_outer(&boxes[i], direction) - content + clamp_height(child, content)
+                    hypothetical_outer_height(child, &boxes[i], least_heights[i])
                 }
             };
             let needed = if line.is_empty() {
@@ -307,21 +321,13 @@ pub(super) fn layout_flex_children(
     };
 
     // A wrapping column with an auto height is as tall as its longest
-    // line (within the `max-height` it broke at).
+    // line, within its limits (it broke at the `max-height`).
     if matches!(direction, FlexDirection::Column)
         && wrap != FlexWrap::NoWrap
         && containing_block_height().is_none()
     {
-        container_main_size = lines
-            .iter()
-            .map(|line| {
-                line.iter()
-                    .map(|&(i, _)| main_axis_outer(&boxes[i], direction))
-                    .sum::<f32>()
-                    + gaps(line.len())
-            })
-            .fold(0.0, f32::max)
-            .min(break_size);
+        let longest = lines.iter().map(|line| outer_heights(line));
+        container_main_size = clamp_height(container, longest.fold(0.0, f32::max));
     }
 
     // Distribute free space along the main axis, line by line.
@@ -526,29 +532,18 @@ pub(super) fn layout_flex_children(
     (boxes, auto_content_height)
 }
 
-/// The content height a column's item, `laid` out before it is flexed, doesn't
-/// shrink below by itself: that of what is in it, or its own where that is less
-/// (css-flexbox §4.5). 0 when it says how low it may be, or clips what
-/// overflows it.
-fn automatic_min_height(node: &StyledNode, laid: &LayoutBox) -> f32 {
-    let says_length = !matches!(node.value("min-height"), None | Some(Value::Keyword(_)));
-    if says_length || super::min_content::clips(node) {
-        return 0.0;
-    }
-    let content = laid.dimensions.content;
-    let is_a_whole = super::inline::is_replaced(node)
-        || super::min_content::control_min(node).is_some()
-        || super::min_content::is_player(node);
-    if is_a_whole || super::definite_height(node).is_none() {
-        return content.height;
-    }
-    let end = laid
-        .children
-        .iter()
-        .filter(|child| !child.styled_node().is_some_and(is_out_of_flow))
-        .map(outer_rect)
-        .fold(content.y, |end, outer| end.max(outer.y + outer.height));
-    content.height.min(end - content.y)
+/// Whether an item of a column shrinks below what is in it by itself: it says
+/// how low it may be, or clips what overflows it (css-flexbox §4.5).
+fn has_no_automatic_min_height(node: &StyledNode) -> bool {
+    !matches!(node.value("min-height"), None | Some(Value::Keyword(_)))
+        || super::min_content::clips(node)
+}
+
+/// How much of a column its item `node` takes before it is flexed, within its
+/// limits and no less than `least` for its content.
+fn hypothetical_outer_height(node: &StyledNode, laid: &LayoutBox, least: f32) -> f32 {
+    let content = laid.dimensions.content.height;
+    outer_rect(laid).height - content + clamp_height(node, content.max(least))
 }
 
 /// Grow or shrink one flex line's items into `available` main size (the

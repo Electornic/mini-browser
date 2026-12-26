@@ -313,10 +313,15 @@ pub(crate) fn ratio_content_height(
     content_width: f32,
     base: f32,
 ) -> Option<f32> {
-    let ratio = aspect_ratio(node)?;
     if definite_height(node).is_some() {
         return None;
     }
+    height_by_its_ratio(node, content_width, base)
+}
+
+/// [`ratio_content_height`], whatever height the box has.
+pub(crate) fn height_by_its_ratio(node: &StyledNode, content_width: f32, base: f32) -> Option<f32> {
+    let ratio = aspect_ratio(node)?;
     let height = if ratio_holds_for_border_box(node) {
         (content_width + horizontal_edges(node, base)) / ratio - vertical_edges(node, base)
     } else {

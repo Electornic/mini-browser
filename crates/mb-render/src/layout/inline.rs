@@ -986,14 +986,6 @@ pub(super) fn width_beside_its_edges(node: &StyledNode, available_width: f32) ->
     {
         return None;
     }
-    // Where only percentages are too much, the container may be as wide as
-    // this is without them (§5.2.1), before it gets the width it has.
-    let without = with_intrinsic_probe(true, || {
-        natural_width_of_children(node) + edges_of(available_width)
-    });
-    if (without - available_width).abs() < 0.05 {
-        return None;
-    }
     let least = super::min_content::content_min(node);
     // (One that clips its content is no narrower for that in a column.)
     let width = match is_block_in_line(node) {
@@ -1628,6 +1620,27 @@ pub(super) fn layout_flex_item_at_width(
     layout_inline_block_node_as(node, x, y, available_width, ItemWidth::Exact(content_width))
 }
 
+/// How tall the content of an item of a column is that says its height, at the
+/// `content_width` it has: percentages in it are of no height (css-flexbox
+/// §4.5). Lays it out, unless that happens inside such a measure already: how
+/// tall an outer box is isn't up to it then.
+pub(super) fn height_of_its_content(
+    node: &StyledNode,
+    available_width: f32,
+    content_width: f32,
+) -> f32 {
+    if is_replaced(node) {
+        return super::properties::height_by_its_ratio(node, content_width, available_width)
+            .unwrap_or_else(|| intrinsic_height(node));
+    }
+    super::reuse::unless_measuring(|| {
+        let mode = ItemWidth::ForContentHeight(content_width);
+        let laid = layout_inline_block_node_as(node, 0.0, 0.0, available_width, mode);
+        laid.dimensions.content.height
+    })
+    .unwrap_or(f32::INFINITY)
+}
+
 /// What a row flex item would measure without laying it out: its edges
 /// and the content width `layout_inline_block_node` would give it (the
 /// flex line's base size). Same functions, memoised — no layout pass.
@@ -1666,6 +1679,8 @@ enum ItemWidth {
     Stretch,
     /// Decided by the caller (a row flex item after flexing).
     Exact(f32),
+    /// The same, for how tall what is in it is: it has no height of its own.
+    ForContentHeight(f32),
 }
 
 fn layout_inline_block_node_as(
@@ -1695,7 +1710,7 @@ fn layout_inline_block_node_as(
         clamp_width(node, fill, available_width)
     });
     let content_width = match mode {
-        ItemWidth::Exact(width) => width.max(0.0),
+        ItemWidth::Exact(width) | ItemWidth::ForContentHeight(width) => width.max(0.0),
         _ => stretched.unwrap_or_else(|| inline_block_resolved_width(node, available_width)),
     };
     // A text that is an item itself wraps at its box, not on lines.
@@ -1713,7 +1728,8 @@ fn layout_inline_block_node_as(
     // and grid containers: dispatch to their respective placement algorithms
     // first; else if every child is inline, run inline flow; otherwise stack
     // block children top-to-bottom inside our content box.
-    let own_height = definite_height(node);
+    let measures = matches!(mode, ItemWidth::ForContentHeight(_));
+    let own_height = definite_height(node).filter(|_| !measures);
     // A table cell's row sizes it: `aspect-ratio` is for boxes other than
     // internal table boxes (CSS Sizing 4 §5.1 — Codex review on PR #67).
     let ratio_height = (!super::table::is_table_cell(node))
