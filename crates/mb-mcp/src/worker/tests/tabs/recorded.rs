@@ -519,3 +519,65 @@ fn calls_sent_together_replay_though_a_tab_came_between() {
     assert!(began.elapsed() < Duration::from_secs(8));
     window.recorded(&dir);
 }
+
+#[test]
+fn a_call_for_the_page_before_is_not_the_persons() {
+    let home = "<p>One</p><a href='/two'>Next</a><script>
+        setTimeout(() => document.querySelector('p').textContent = 'Ready', 300)</script>";
+    let (base, _) = serve(Box::leak(Box::new([("/", home), ("/two", "<p>Two</p>")])));
+    let mut window = Window::on(&base);
+    let id = window.id("Next");
+    let dir = window.record("page-before");
+    let calls = [wait_for("Ready"), Request::Click { id }, press("Tab")];
+    let mut calls = calls.map(|request| window.call(request));
+    window.frames(900);
+    let said = calls.each_mut().map(|rx| window.reply(rx));
+    let codes = said.each_ref().map(|said| said.lines().next().unwrap());
+    assert_eq!(codes, ["ok", "ok", "page_changed"]);
+    assert_eq!(window.replayed(), Ok(3));
+    window.recorded(&dir);
+}
+
+#[test]
+fn what_a_call_from_before_the_recording_does_is_not_in_it() {
+    let home = "<button onclick=\"window.w = window.open('/two', 'pop')\">Go</button>
+        <button onclick=\"window.w.location =
+            location.href.replace('127.0.0.1', 'localhost') + 'three'\">Ask</button>
+        <button onclick=\"setTimeout(() => window.w.location = '/three', 400)\">Late</button>";
+    let pages = [
+        ("/", home),
+        ("/two", "<p>Two</p>"),
+        ("/three", "<p>Three</p>"),
+    ];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    for asks in [true, false] {
+        let mut window = Window::on(&base);
+        let mut rx = window.click("Go");
+        window.reply(&mut rx);
+        window.select(1);
+        let dir = if asks {
+            rx = window.click("Ask");
+            window.frames(1_100);
+            let dir = window.record("under-a-card");
+            window.worker.answer(Answer::Approve);
+            window.frames(300);
+            dir
+        } else {
+            rx = window.click("Late");
+            window.reply(&mut rx);
+            rx = window.call(Request::WaitFor {
+                text: Some("Never".into()),
+                id: None,
+                timeout_ms: 1_200,
+            });
+            window.frame();
+            let dir = window.record("under-a-wait");
+            window.frames(1_400);
+            dir
+        };
+        window.reply(&mut rx);
+        window.run(observe());
+        assert_needs_person(window.replayed());
+        window.recorded(&dir);
+    }
+}

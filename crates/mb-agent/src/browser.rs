@@ -124,6 +124,8 @@ pub struct AgentBrowser {
     nobody_sees: bool,
     // Notes for the next observation the agent gets (`drop_events`).
     untold: Vec<String>,
+    // Those of observations that the agent may not have got yet.
+    in_flight: Vec<String>,
     // A step handed to the person (window mode): a password field, or an
     // action they chose to do themselves. Holds the page when they got it.
     person_turn: Option<PersonTurn>,
@@ -352,6 +354,7 @@ impl AgentBrowser {
             caught_up: false,
             nobody_sees: false,
             untold: Vec::new(),
+            in_flight: Vec::new(),
             person_turn: None,
             pointer: None,
             person_pointer: None,
@@ -539,6 +542,17 @@ impl AgentBrowser {
         self.untold.extend(notes);
     }
 
+    /// The agent gets a result with those of its notes on refusals that
+    /// `tells` says. They are given, for if it does not get it after all.
+    pub fn told_refusals(&mut self, tells: impl Fn(&str) -> bool) -> Vec<String> {
+        self.in_flight.extract_if(.., |note| tells(note)).collect()
+    }
+
+    /// `notes` reached nobody: they go with the next observation again.
+    pub fn tell_again(&mut self, notes: Vec<String>) {
+        self.untold.splice(..0, notes);
+    }
+
     // The gate's decisions in the pages of the running action.
     fn take_events(&mut self) -> Vec<PolicyEvent> {
         let went = self.call.as_ref().map(|call| call.went.clone());
@@ -723,7 +737,8 @@ impl AgentBrowser {
             return observation;
         }
         self.drop_events();
-        observation.notes.append(&mut self.untold);
+        observation.notes.extend(self.untold.iter().cloned());
+        self.in_flight.append(&mut self.untold);
         let gone = self.state.0.take_gone_unasked();
         let tabs = self.state.0.agent_tabs().into_iter();
         let unasked = tabs.flat_map(|tab| {
@@ -1557,7 +1572,13 @@ impl AgentBrowser {
             self.state.0.number_next_agent_tab(tab.number);
             match &tab.url {
                 Some(url) => {
-                    if let Err(AgentError::ApprovalPending { .. }) = self.open_tab(url) {
+                    let asks = self.open_tab(url).is_err();
+                    // (Not what the page itself asks for once it is there.)
+                    let held = self.held_action().filter(|_| asks);
+                    if held
+                        .is_some_and(|held| held.method == "GET" && held.target.to_string() == *url)
+                        && self.last_tab_number() < tab.number
+                    {
                         let _ = self.resolve_approval(true);
                     }
                     self.drop_question();
@@ -1922,7 +1943,7 @@ impl AgentBrowser {
     /// nothing is remembered as a refusal (the list decides from now on).
     pub fn block_pending_approval(&mut self) -> Result<Observation, AgentError> {
         let (call, tab) = self.take_question()?;
-        self.state.0.drop_agent_events();
+        self.drop_events();
         self.on_page(tab, BrowserState::block_held);
         let events = self.state.0.take_agent_events(tab);
         // (Nor is anybody asked for this call any more.)
@@ -2154,6 +2175,7 @@ impl AgentBrowser {
         let (call, tab) = self.take_question()?;
         let action = self.on_page(tab, |page| page.held_action().cloned());
         let action = action.flatten();
+        self.drop_events();
         self.on_page(tab, |page| page.resolve_held(false));
         self.drop_question();
         self.state.0.drop_agent_events();

@@ -534,6 +534,8 @@ impl BrowserState {
                 if let Some((sent, shown)) = same {
                     *sent = Load::that_counts(sent.take(), load.take());
                     *shown |= *front;
+                    let (window, comes) = (*to, sent.is_some());
+                    self.windows().set_awaits(window, comes);
                     return;
                 }
             }

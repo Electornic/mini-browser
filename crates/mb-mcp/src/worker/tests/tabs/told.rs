@@ -612,3 +612,122 @@ fn after_calls_sent_together_the_agent_is_where_the_last_put_it() {
         "{said}"
     );
 }
+
+const READY: &str = "<script>setTimeout(() =>
+    document.querySelector('p').textContent = 'Ready', 300)</script>";
+
+#[test]
+fn a_picture_after_a_wait_keeps_the_ids_of_that() {
+    let home = format!("<p>One</p><a href='/two'>Next</a>{READY}");
+    let two = "<p>Two</p><button>Pay</button>";
+    let (base, _) = serve(Box::leak(Box::new([("/", &*home.leak()), ("/two", two)])));
+    let mut window = Window::on(&base);
+    let id = window.id("Next");
+    let calls = [
+        wait_for("Ready"),
+        Request::Click { id },
+        Request::Screenshot,
+    ];
+    let [mut wait, mut click, mut picture] = calls.map(|request| window.call(request));
+    window.frames(900);
+    window.reply(&mut wait);
+    let said = window.reply(&mut click);
+    assert!(matches!(picture.try_recv(), Ok(Reply::Screenshot { .. })));
+    let pay = said.lines().find(|line| line.contains("Pay")).unwrap();
+    let id = pay.trim_start().trim_start_matches('[');
+    let id = id.split(']').next().unwrap().into();
+    let mut rx = window.call(Request::Click { id });
+    let said = window.reply(&mut rx);
+    assert!(said.starts_with("ok"), "{said}");
+}
+
+#[test]
+fn the_agent_is_in_the_tab_that_crashed_also_after_a_wait() {
+    let home = format!("<p>One</p><button onclick=\"window.open('/two')\">Go</button>{READY}");
+    let two = format!("<p id=x>{}</p>", crashing_text());
+    let pages = [
+        ("/", &*home.leak()),
+        ("/two", &*two.leak()),
+        ("/ok", "<p>Fine</p>"),
+    ];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::with_fonts(&base, true);
+    let id = window.id("Go");
+    let mut wait = window.call(wait_for("Ready"));
+    let mut click = window.call(Request::Click { id });
+    window.frames(900);
+    window.reply(&mut wait);
+    assert!(window.reply(&mut click).starts_with("engine_crashed"));
+    let mut rx = window.call(Request::Navigate {
+        url: format!("{base}/ok"),
+    });
+    let said = window.reply(&mut rx);
+    assert!(said.starts_with("ok"), "{said}");
+}
+
+#[test]
+fn a_queued_call_that_a_pause_held_is_for_the_page_before_still() {
+    let home = format!("<p>One</p><a href='/form'>Next</a>{READY}");
+    let form = format!(
+        "{FORM}<p id=t>x</p><script>setTimeout(() =>
+            document.getElementById('t').textContent = 'Soon', 900)</script>"
+    );
+    let pages = [
+        ("/", &*home.leak()),
+        ("/form", &*form.leak()),
+        ("/sent", "<p>Sent</p>"),
+    ];
+    let (base, seen) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let id = window.id("Next");
+    let calls = [
+        wait_for("Ready"),
+        Request::Click { id },
+        wait_for("Soon"),
+        press("Enter"),
+    ];
+    let mut calls = calls.map(|request| window.call(request));
+    window.frames(700);
+    window.worker.pause();
+    window.frames(50);
+    window.worker.resume();
+    window.frames(1_500);
+    let said = calls.each_mut().map(|rx| window.reply(rx));
+    let codes = said.each_ref().map(|said| said.lines().next().unwrap());
+    assert_eq!(codes, ["ok", "ok", "paused", "page_changed"]);
+    let seen = seen.lock().unwrap();
+    assert!(!seen.iter().any(|one| one.contains("/sent")), "{seen:?}");
+}
+
+#[test]
+fn a_refusal_behind_is_told_though_its_result_went_to_nobody() {
+    let home = "<p>One</p><button onclick=\"window.open('/two')\">Go</button>
+        <form method=post action='/order'><button>Order</button></form>";
+    let two = "<a href='http://ads.test/x'>x</a><script>setTimeout(() =>
+        document.querySelector('a').click(), 1500)</script>";
+    let pages = [("/", home), ("/two", two), ("/order", "<p>Ordered</p>")];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::with(&base, |agent| agent.allow_origins = vec![base.clone()]);
+    let mut rx = window.click("Go");
+    window.reply(&mut rx);
+    window.key(TabKey::Nth(1));
+    window.frames(50);
+    let mut rx = window.call(Request::Tabs(TabsAction::Select { tab: 1 }));
+    window.reply(&mut rx);
+    window.frames(3_000);
+    let boxes = window.worker.browser().element_boxes();
+    let order = boxes.iter().find(|one| one.name == "Order").unwrap();
+    let id = mb_agent::id_text(order.id);
+    let mut rx = window.call(Request::Click { id });
+    window.frames(1_100);
+    window.worker.park_reply_after = Duration::ZERO;
+    assert!(window.reply(&mut rx).starts_with("still_waiting"));
+    window.worker.answer(Answer::Approve);
+    window.frames(50);
+    let refused = "a navigation in tab t2 was refused";
+    let mut rx = window.call(observe());
+    let said = window.reply(&mut rx);
+    assert_eq!(said.matches(refused).count(), 1, "{said}");
+    let mut rx = window.call(observe());
+    assert!(!window.reply(&mut rx).contains(refused));
+}

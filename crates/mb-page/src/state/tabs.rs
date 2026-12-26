@@ -593,7 +593,7 @@ impl Tabs {
         // (What the clock reads depends on how long the first page took, so not
         // by its seconds.)
         let next = |ran_ms| ran_ms + BEHIND_MS;
-        self.unseen(|tabs| tabs.run_these(rest, size, (None, next)));
+        self.unseen(|tabs| tabs.run_these(rest, size, (None, next), false));
     }
 
     /// The gate's decisions about tab `id` of the agent's since the last call,
@@ -1199,18 +1199,23 @@ impl Tabs {
     /// is waited for. Rings the wake hook if another frame is due for it.
     pub fn run_behind(&mut self, size: (usize, usize)) {
         let behind = self.behind().collect();
-        if self.unseen(|tabs| tabs.run_these(behind, size, (Some(BEHIND_BUDGET), second_after))) {
+        if self
+            .unseen(|tabs| tabs.run_these(behind, size, (Some(BEHIND_BUDGET), second_after), true))
+        {
             self.session.wake().call();
         }
     }
 
     /// Give those of the tabs at `order` that have something to do their turn,
-    /// within `budget`, `next` after the last. Whether another frame is due for what they did.
+    /// within `budget`, `next` after the last. `lands`: also what is in
+    /// for them by now (that is for [`Self::land_agents`] without a window).
+    /// Whether another frame is due for what they did.
     fn run_these(
         &mut self,
         mut order: Vec<usize>,
         size: (usize, usize),
         (budget, next): (Option<Duration>, fn(u64) -> u64),
+        lands: bool,
     ) -> bool {
         let started = Instant::now();
         // Whether what the window was told of this ([`Self::next_behind`],
@@ -1224,7 +1229,7 @@ impl Tabs {
             let rings = self.session.wake().rings();
             let tab = &mut self.tabs[index];
             let due = tab.delay(self.clock_ms, rings, next) == Some(Duration::ZERO);
-            let loads = tab.page.has_pending_navigation();
+            let loads = lands && tab.page.has_pending_navigation();
             if !due && !loads {
                 continue;
             }
@@ -1234,7 +1239,7 @@ impl Tabs {
             }
             let label = tab.page.tab_label();
             let ran = self.on(index, |page| {
-                let landed = page.land_behind(size);
+                let landed = lands && page.land_behind(size);
                 if landed || due {
                     page.tick_behind();
                 }

@@ -296,10 +296,19 @@ pub(super) fn tell_approval(reply: &mut Reply, sent: bool, outcome: &str) {
 /// `reply` says that the person closed the agent's tab `number`.
 pub(super) fn tells_of_closing(reply: &Reply, number: u32) -> bool {
     let what = format!("closed your tab t{number}");
-    let says = |text: &str| {
+    trusted(reply, |text| {
         let mut found = text.match_indices(&what);
         found.any(|(at, _)| !text[at + what.len()..].starts_with(|c: char| c.is_ascii_digit()))
-    };
+    })
+}
+
+/// `reply` has the trusted `note`.
+pub(super) fn tells(reply: &Reply, note: &str) -> bool {
+    trusted(reply, |text| text.contains(note))
+}
+
+// Whether what `reply` says itself, not the page, `says` that.
+fn trusted(reply: &Reply, says: impl Fn(&str) -> bool) -> bool {
     match reply {
         Reply::Observation { browser, .. } => says(browser),
         Reply::Error(report) => {

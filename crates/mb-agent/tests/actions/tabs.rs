@@ -1187,3 +1187,132 @@ fn a_refusal_behind_is_told_though_the_next_action_fails() {
         assert!(!notes(&after).contains("refused"), "{}", notes(&after));
     }
 }
+
+#[test]
+fn a_replays_start_tabs_send_nothing_by_themselves() {
+    let auto = "<form id=f method=post action='/order'></form><script>
+        document.getElementById('f').submit()</script>";
+    let pages = serve(&[
+        (
+            "/",
+            "<a target=_blank href='/auto'>Go on</a><a target=_blank href='$other/terms'>Go</a>",
+        ),
+        ("/auto", auto),
+        ("/order", "Ordered"),
+        TERMS,
+    ]);
+    for mode in [ApproveMode::Deny, ApproveMode::Ask] {
+        let (mut b, seen) = pages.open(mode);
+        let refused = b.click(find(&seen, Role::Link, "Go on"));
+        if mode == ApproveMode::Ask {
+            assert_eq!(refused.unwrap_err().code(), "approval_pending");
+            assert!(b.resolve_approval(false).is_err());
+        }
+        let was = b.start_tabs();
+        let mut again = AgentBrowser::new(AgentConfig::default());
+        again.open_start_tabs(&was);
+        assert_eq!(pages.asked("POST"), 0);
+        assert_eq!(again.start_tabs().open.len(), 2);
+        assert_eq!(again.start_tabs().open[1].url, was.open[1].url);
+    }
+    // (One on another site was there, and opens.)
+    let (mut b, seen) = pages.open(ApproveMode::Auto);
+    b.click(find(&seen, Role::Link, "Go")).unwrap();
+    let was = b.start_tabs();
+    let mut again = AgentBrowser::new(AgentConfig::default());
+    again.open_start_tabs(&was);
+    assert_eq!(again.start_tabs().open[1].url, was.open[1].url);
+}
+
+#[test]
+fn a_refusal_behind_is_told_however_a_question_ends() {
+    let home = "<a id=l href='$other/terms'></a><button onclick=\"window.open('/pay');
+        setTimeout(() => document.getElementById('l').click(), 1500)\">Go</button>";
+    let submits = (0..40).fold(
+        "document.getElementById('f').submit()".to_string(),
+        |then, _| format!("setTimeout(() => {{ {then} }}, 20)"),
+    );
+    let pay = format!(
+        "<form id=f method=post action='/order'></form><button onclick=\"{submits}\">Go</button>"
+    );
+    let pages = serve(&[("/", home), ("/pay", &pay), TERMS]);
+    for how in ["refuse", "take over", "block"] {
+        let (mut b, seen) = pages.open(ApproveMode::Ask);
+        b.set_allow_origins(vec![pages.base.clone()]);
+        let pay = b.click(button(&seen)).unwrap();
+        let never = WaitCondition::Text("never".into());
+        b.wait_for(never, Duration::from_millis(700)).unwrap_err();
+        let asked = b.click(button(&pay)).unwrap_err();
+        assert_eq!(asked.code(), "approval_pending");
+        let told = match how {
+            "refuse" => notes(
+                b.resolve_approval(false)
+                    .unwrap_err()
+                    .observation()
+                    .unwrap(),
+            ),
+            "block" => {
+                b.set_allow_origins(vec!["http://x.test".into()]);
+                notes(
+                    b.block_pending_approval()
+                        .unwrap_err()
+                        .observation()
+                        .unwrap(),
+                )
+            }
+            _ => {
+                b.take_over().unwrap();
+                notes(&b.finish_take_over(true))
+            }
+        };
+        let refused = "a navigation in tab t1 was refused";
+        assert!(told.contains(refused), "{how}: {told}");
+        let after = b.press("Tab").unwrap();
+        assert!(!notes(&after).contains(refused));
+    }
+}
+
+#[test]
+fn a_page_sent_to_a_tab_behind_lands_there_at_one_time() {
+    let heavy = "<script>setInterval(() => {
+        let x = 0; for (let i = 0; i < 4e6; i++) x += i; window.x = x }, 100)</script>";
+    let home = "<button onclick=\"window.w = window.open('/a', 'pop')\">Go</button>
+        <a target=_blank href='/heavy'>Heavy</a>
+        <button onclick=\"setTimeout(() => w.location = '/x', 1860)\">Send</button>";
+    let run = |ms: u64| {
+        let x = format!("/x|{ms}");
+        let pings = "<script>setTimeout(() => { fetch('/ping') }, 100)</script>";
+        let pages = serve(&[
+            ("/", home),
+            ("/heavy", heavy),
+            ("/a", "<p>A</p>"),
+            (&x, pings),
+            ("/ping", ""),
+        ]);
+        let (mut b, seen) = pages.open(ApproveMode::Auto);
+        b.click(find(&seen, Role::Link, "Heavy")).unwrap();
+        let seen = b.select_tab(1).unwrap();
+        b.click(button(&seen)).unwrap();
+        let seen = b.select_tab(1).unwrap();
+        b.click(find(&seen, Role::Button, "Send")).unwrap();
+        let never = WaitCondition::Text("never".into());
+        b.wait_for(never, Duration::from_millis(2_460)).unwrap_err();
+        (pages.asked("GET /x"), pages.asked("GET /ping"))
+    };
+    assert_eq!(run(0), run(200));
+}
+
+#[test]
+fn an_empty_tab_whose_address_was_taken_back_closes() {
+    let two = "<button onclick=\"const w = window.open('/s', 'pop');
+        w.location = 'about:blank'\">Go</button>";
+    let pages = serve(&[
+        ("/", "<a target=_blank href='/two'>Two</a>"),
+        ("/two", two),
+        ("/s", "S"),
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    let two = b.click(find(&seen, Role::Link, "Two")).unwrap();
+    b.click(button(&two)).unwrap();
+    assert_eq!(tabs(&b.close_tab(2).unwrap()), "one tab");
+}
