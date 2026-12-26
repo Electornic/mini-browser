@@ -222,6 +222,11 @@ impl Frames {
         }
     }
 
+    pub(super) fn end_compositions(&mut self) {
+        let pages = self.by_node.values_mut().filter_map(|f| f.page.as_mut());
+        pages.for_each(|page| page.end_compositions());
+    }
+
     pub(super) fn composing(&self) -> bool {
         let mut pages = self.by_node.values().filter_map(|f| f.page.as_ref());
         pages.any(|page| page.is_composing())

@@ -952,6 +952,40 @@ fn a_composition_does_not_follow_the_text_elsewhere() {
         );
         assert!(!step(&mut page, commit(then)));
     }
+
+    // It ended where it was: coming back, what is typed goes after it.
+    let mut page = new_page();
+    page.js
+        .execute(
+            "var heard = []; for (const t of ['compositionstart', 'compositionend']) \
+             i.addEventListener(t, e => heard.push(t.slice(11) + e.data)); i.focus()",
+        )
+        .unwrap();
+    frame(&mut page);
+    page.address_bar_focused = false;
+    let mut want = String::new();
+    for leave in ["i.blur()", "j.focus()", ""] {
+        assert!(!step(&mut page, preedit("한")));
+        let left = if leave.is_empty() {
+            step(&mut page, to_bar())
+        } else {
+            page.js.execute(leave).unwrap();
+            step(&mut page, WindowInput::default())
+        };
+        assert!(left, "{leave}");
+        assert!(!step(&mut page, ime(&[ImeEvent::Disabled])));
+        page.js.execute("i.focus()").unwrap();
+        page.address_bar_focused = false;
+        frame(&mut page);
+        assert!(!step(&mut page, preedit("가")));
+        assert!(!step(&mut page, commit("가")));
+        want.push_str("한가");
+        assert_eq!(run(&mut page, "i.value"), format!("\"{want}\""), "{leave}");
+    }
+    // (The empty preedit before the commit ends one of its own.)
+    let heard = "start,end한,start,end,start,end가".to_string();
+    let heard = [heard.as_str(); 3].join(",");
+    assert_eq!(run(&mut page, "heard.join()"), format!("\"{heard}\""));
 }
 
 /// A load that fails leaves what is being composed in the address bar.

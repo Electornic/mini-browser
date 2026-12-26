@@ -93,7 +93,6 @@ impl TypedWith {
     /// `events` came, and typed text goes to `now`: how many of the first are
     /// still those of a composition that was left.
     fn take_events(&mut self, events: &[ImeEvent], now: Option<TypingPlace>) -> usize {
-        self.leave_unless_at(now);
         let late = self.late_events(events);
         for event in &events[late..] {
             self.open = match event {
@@ -105,16 +104,20 @@ impl TypedWith {
         late
     }
 
-    /// What is open stays behind if typed text goes to `now` instead.
-    fn leave_unless_at(&mut self, now: Option<TypingPlace>) {
+    /// What is open stays behind if typed text goes to `now` instead: whether
+    /// it does.
+    fn leave_unless_at(&mut self, now: Option<TypingPlace>) -> bool {
         let bar_left = std::mem::take(&mut self.bar_left);
-        if (bar_left || self.place != now)
-            && let Some(text) = self.open.take()
-        {
-            let emptied = false;
-            self.left = Some(Left { text, emptied });
-            self.restart = true;
+        if !bar_left && self.place == now {
+            return false;
         }
+        let Some(text) = self.open.take() else {
+            return false;
+        };
+        let emptied = false;
+        self.left = Some(Left { text, emptied });
+        self.restart = true;
+        true
     }
 
     /// Until it is started over the input method goes on with what was left,
@@ -157,7 +160,7 @@ impl BrowserState {
     /// `input` without those of a composition that was left (`None`: as it
     /// is).
     pub(super) fn take_typing(&mut self, input: &WindowInput) -> Option<WindowInput> {
-        let now = self.typing_place();
+        let now = self.leave_composition();
         let late = self.typed_with.take_events(&input.ime, now);
         (late > 0).then(|| {
             let mut input = input.clone();
@@ -168,8 +171,26 @@ impl BrowserState {
 
     /// The frame is over, and may have taken the text elsewhere.
     pub(super) fn end_typing(&mut self) {
+        self.leave_composition();
+    }
+
+    /// Where typed text goes now. A composition that is open elsewhere ends
+    /// there, with the text it has: its field hears of it no more.
+    fn leave_composition(&mut self) -> Option<TypingPlace> {
         let now = self.typing_place();
-        self.typed_with.leave_unless_at(now);
+        if self.typed_with.leave_unless_at(now) {
+            self.end_compositions();
+            // For what its handlers did.
+            self.frames.repaint = true;
+        }
+        now
+    }
+
+    pub(super) fn end_compositions(&mut self) {
+        if let Some(node) = self.composition.as_ref().map(|c| c.node) {
+            self.end_composition(node);
+        }
+        self.frames.end_compositions();
     }
 
     /// The address bar holds another address now, or all of it is selected:
