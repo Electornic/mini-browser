@@ -5678,6 +5678,55 @@ fn a_name_beside_a_field_stays_on_a_line() {
     }
 }
 
+/// A row of only buttons that is wider than its column is as wide as they are
+/// and hangs over the side that it is aligned away from, not cut on the right.
+#[test]
+fn a_row_of_buttons_too_wide_for_its_column_is_aligned() {
+    let css = "* { box-sizing: border-box; margin: 0 } button { padding: 8px 16px } \
+               .c { display: flex; flex-direction: column; width: 200px } \
+               #r { display: flex; border: 1px solid }";
+    let names = ["Overview", "Integrations", "Notifications"];
+    let buttons = names.map(|it| format!("<button>{it}</button>")).concat();
+    let last = "<button id=z>Settings</button>";
+    for (align, over) in [("center", 0.5), ("flex-end", 1.0)] {
+        let html = format!(
+            "<div class=c style=\"align-items: {align}\"><div id=r>{buttons}{last}</div></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let (r, z) = (rects(&layout, "r")[0], rects(&layout, "z")[0]);
+            assert!(r.width > 210.0, "{html}: {r:?}");
+            // (Both of what is in them.)
+            assert!(close(r.x - 1.0, (198.0 - r.width) * over), "{html}: {r:?}");
+            assert!(close(right(z) + 17.0, right(r)), "{html}: {z:?} {r:?}");
+        }
+    }
+}
+
+/// The padding of a content box is beside its percentage: a button that wants
+/// less than both is as wide as its word needs, and gives way to the text.
+#[test]
+fn a_padded_percent_button_is_as_wide_as_its_word() {
+    let css = "body { margin: 0 } .f { display: flex; width: 320px } p { margin: 0 } \
+               button { padding: 8px 24px }";
+    let text = "We use cookies to give you the best experience on our website and \
+                to see how it is used. By going on you agree to it.";
+    for says in ["width: 30%", "max-width: 25%"] {
+        let html = format!(
+            "<div class=f><p id=p>{text}</p><button style=\"{says}\">\
+             <span id=t>Subscribe</span></button></div>"
+        );
+        let [ours, theirs] = both_ways(&html, css);
+        let (p, t) = (rects(&ours, "p")[0], rects(&ours, "t"));
+        assert_eq!(t.len(), 1, "{html}: {t:?}");
+        assert!(close(right(p) + 25.0, t[0].x), "{html}: {p:?} {t:?}");
+        assert!(close(right(t[0]) + 25.0, 320.0), "{html}: {t:?}");
+        assert!(
+            close(p.width, rects(&theirs, "p")[0].width),
+            "{html}: {p:?}"
+        );
+    }
+}
+
 /// A percentage counts once in a fitted column too, and in a fitted box whose
 /// other parts get narrower.
 #[test]

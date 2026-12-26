@@ -1516,10 +1516,9 @@ struct Held {
     /// is: held where it came out wider than that.
     fits: bool,
     /// What it is at most as wide as: so many px and this share of its
-    /// container (its `%` padding).
+    /// container (its `%` padding; a button's `%` width and the edges around).
     widest: Option<(f32, f32)>,
-    /// The share of its container that it is at most (its `max-width`, a
-    /// button's `width` too).
+    /// The share of its container that it is at most (its `max-width`).
     share: Option<f32>,
 }
 
@@ -1528,7 +1527,8 @@ impl Held {
     fn room(&self, tree: &TaffyTree<NodeBoundary>) -> Option<f32> {
         let container = container_width(tree, self.id)?;
         if !self.fits {
-            return Some(container * self.share.unwrap_or(1.0));
+            let (px, share) = self.widest.unwrap_or((0.0, 1.0));
+            return Some(px + share * container);
         }
         let edges = match tree.style(self.id).ok()?.box_sizing {
             BoxSizing::BorderBox => 0.0,
@@ -2029,8 +2029,14 @@ fn hold_by_container(
                     };
                 }
                 None => {
-                    let share = item.and_then(|item| item.share).unwrap_or(1.0);
-                    style.min_size.width = LengthPercentageAuto::percent(share);
+                    style.min_size.width = match item.and_then(|item| item.widest) {
+                        // (Taffy adds the edges of a content box.)
+                        Some((_, share)) if style.box_sizing == BoxSizing::ContentBox => {
+                            LengthPercentageAuto::percent(share)
+                        }
+                        Some(_) => LengthPercentageAuto::length(room.max(0.0)),
+                        None => LengthPercentageAuto::percent(1.0),
+                    };
                 }
             }
             let container = container_width(tree, *id).unwrap_or_default();
@@ -2164,10 +2170,14 @@ fn fit_item(
         || super::flex::wraps(node)
         || !IS_FITTED.get()
         || is_stretched(node, child)
-        || !is_native_block(child)
         || super::has_content_keyword_width(child)
         || says_a_length(child, "width")
     {
+        return Some(());
+    }
+    let is_row = !in_grid && super::flex::is_flex_container(child) && is_row_flex(child);
+    // (Of the leaves only a row of texts and buttons.)
+    if !is_native_block(child) && (!is_row || super::inline::is_inline_node(child)) {
         return Some(());
     }
     let Ok(mut style) = tree.style(id).cloned() else {
@@ -2178,7 +2188,6 @@ fn fit_item(
         BoxSizing::ContentBox => 0.0,
     };
     let mut widest_held = None;
-    let is_row = !in_grid && super::flex::is_flex_container(child) && is_row_flex(child);
     if is_row
         && !(super::flex::wraps(child) && has_negative_margins(child))
         && !says_a_length(child, "min-width")
@@ -2189,6 +2198,8 @@ fn fit_item(
         style.min_size.width = LengthPercentageAuto::length(least);
         style.max_size.width = LengthPercentageAuto::percent(1.0);
         tree.set_style(id, style).ok()?;
+    } else if !is_native_block(child) {
+        return Some(());
     } else if super::flex::is_column_flex(child) && says_a_percent_width_in(child) {
         let wants = Wants::Column(children_height, room_for_lines(child));
         FITTED.with_borrow_mut(|fitted| fitted.wanted.push((id, wants)));
@@ -2334,8 +2345,8 @@ fn size_button(
         least,
         limits: None,
         fits: false,
-        widest: None,
-        share: Some(shares[0].min(shares[1])),
+        widest: Some((content_box_extra(child), shares[0].min(shares[1]))),
+        share: None,
     };
     HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
     Some(())
