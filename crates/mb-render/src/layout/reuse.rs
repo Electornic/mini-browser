@@ -219,6 +219,9 @@ pub(super) fn report() -> Option<String> {
 
 /// `tag#id.class` (two classes at most), `#text` for text.
 fn name_of(node: &StyledNode) -> String {
+    if mb_dom::profile::details_hidden() {
+        return "(not said)".into();
+    }
     match &node.node_type {
         NodeType::Element(element) => {
             let mut name = element.tag_name.to_ascii_lowercase();

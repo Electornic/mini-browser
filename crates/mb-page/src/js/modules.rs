@@ -337,7 +337,7 @@ pub(crate) fn register_import_map(
 ) {
     match parse_import_map(ctx, text, document_url) {
         Some(map) => host.borrow_mut().merge(map),
-        None => eprintln!("[module] ignored an import map that is not a JSON object"),
+        None => page_log!("[module] ignored an import map that is not a JSON object"),
     }
 }
 
@@ -392,7 +392,7 @@ impl Loader for HostLoader {
                     let text = format!(
                         "module graph over its limit ({MAX_MODULES} modules, {MAX_MODULE_DEPTH} deep) — {shown} and the rest are not loaded"
                     );
-                    eprintln!("[console.warn] {text}");
+                    page_log!("[console.warn] {text}");
                     console::push(&self.console, "warn", text);
                 }
                 return Err(Exception::throw_type(
@@ -419,7 +419,7 @@ impl Loader for HostLoader {
                 match fetched {
                     Ok(body) => body,
                     Err(err) => {
-                        eprintln!("[module] {shown}: {err:?}");
+                        page_log!("[module] {shown}: {err:?}");
                         super::insertion::note_timeout(&self.console, &shown, &err);
                         return Err(Exception::throw_type(
                             ctx,

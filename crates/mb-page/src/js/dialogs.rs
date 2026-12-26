@@ -34,7 +34,7 @@ pub(super) fn register_dialogs(ctx: &Ctx<'_>, buffer: DialogBuffer) -> Result<()
 }
 
 pub(super) fn record(buffer: &DialogBuffer, kind: String, message: String) {
-    eprintln!("[dialog.{kind}] {message}");
+    page_log!("[dialog.{kind}] {message}");
     let mut buf = buffer.borrow_mut();
     if buf.len() >= MAX_BUFFERED {
         buf.remove(0);

@@ -17,6 +17,7 @@ fn attach_section_shows_the_url_masked_token_and_copy_button() {
         &PanelInfo {
             approve: ApproveMode::Ask,
             paused: None,
+            away: None,
             allow_origins: &[],
             timeline: &[],
             waiting: Some(&waiting),
@@ -231,6 +232,7 @@ fn paused_panel_shows_the_held_call_and_resume() {
     let info = |held: Option<Option<String>>| PanelInfo {
         approve: ApproveMode::Ask,
         paused: held,
+        away: None,
         allow_origins: &[],
         timeline: &[],
         waiting: None,
@@ -384,6 +386,7 @@ fn http_panel_says_no_agent_until_the_first_call() {
     let info = |timeline: &'static [TimelineEntry]| PanelInfo {
         approve: ApproveMode::Ask,
         paused: None,
+        away: None,
         allow_origins: &[],
         timeline,
         waiting: None,
@@ -459,6 +462,7 @@ fn the_recording_card_shows_the_file_steps_and_stop() {
     let card = |file: &str, created, steps| PanelInfo {
         approve: ApproveMode::Ask,
         paused: None,
+        away: None,
         allow_origins: &[],
         timeline: &[],
         waiting: None,

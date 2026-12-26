@@ -12,7 +12,8 @@
 //
 // Everything that observes a page (tests, the agent, the corpus probe)
 // leaves `progressive_load` off and sees the images in its first frame,
-// as before.
+// as before. An agent's page in a window has it off while a call of the
+// agent's runs (`set_waits`).
 
 use super::*;
 use crate::async_runtime;
@@ -41,6 +42,19 @@ impl BrowserState {
     /// frame.
     pub fn set_progressive_load(&mut self, on: bool) {
         self.progressive_load = on;
+    }
+
+    /// Whether the page's thread stands still for what the page asks for (its
+    /// images, `fetch`, scripts, frames), or takes it in as it comes. From now
+    /// on, for what is on its way, too.
+    pub fn set_waits(&mut self, waits: bool) {
+        self.progressive_load = !waits;
+        if !self.is_embedded() {
+            self.js.set_wait_for_downloads(waits);
+        }
+        for page in self.frames.pages_mut() {
+            page.set_waits(waits);
+        }
     }
 
     /// How this browser's navigations load.

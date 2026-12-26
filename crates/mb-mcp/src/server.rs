@@ -12,10 +12,15 @@ use std::sync::mpsc::Sender;
 
 use base64::Engine as _;
 use rmcp::{
-    ErrorData as McpError, ServerHandler,
-    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
-    schemars, tool, tool_handler, tool_router,
+    ErrorData as McpError, RoleServer, ServerHandler,
+    handler::server::{router::tool::ToolRouter, tool::ToolCallContext, wrapper::Parameters},
+    model::{
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+        ServerCapabilities, ServerConfig,
+    },
+    schemars,
+    service::RequestContext,
+    tool, tool_handler, tool_router,
 };
 use serde::Deserialize;
 use tokio::sync::oneshot;
@@ -244,6 +249,27 @@ impl BrowserServer {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for BrowserServer {
+    // As the macro writes it, but over once the client cancels: the job's
+    // reply channel closes with it, which is how the worker knows that nobody
+    // waits any more (a call held for the person must not run then).
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let cancelled = context.ct.clone();
+        let call = ToolCallContext::new(self, request, context);
+        tokio::select! {
+            result = self.tool_router.call(call) => result,
+            () = cancelled.cancelled() => {
+                if let Some(wake) = self.wake.get() {
+                    wake();
+                }
+                Err(McpError::internal_error("cancelled", None))
+            }
+        }
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_instructions(prompts::SERVER_INSTRUCTIONS)
@@ -306,5 +332,52 @@ fn to_result(reply: Reply) -> CallToolResult {
             }
             CallToolResult::error(content)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rmcp::ServiceExt;
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    #[tokio::test]
+    async fn a_call_the_client_cancels_is_waited_for_by_nobody() {
+        let (jobs, taken) = std::sync::mpsc::channel();
+        let server = BrowserServer::new(jobs, Default::default());
+        let (client, end) = tokio::io::duplex(1 << 16);
+        let service = tokio::spawn(async move {
+            let running = server.serve(tokio::io::split(end)).await.unwrap();
+            let _ = running.waiting().await;
+        });
+        let (read, mut write) = tokio::io::split(client);
+        let mut lines = BufReader::new(read).lines();
+        let mut say = async |method: &str, rest: &str| {
+            let line = format!("{{\"jsonrpc\":\"2.0\",\"method\":\"{method}\"{rest}}}\n");
+            write.write_all(line.as_bytes()).await.unwrap();
+        };
+        say(
+            "initialize",
+            r#","id":1,"params":{"protocolVersion":"2025-06-18","capabilities":{},
+               "clientInfo":{"name":"t","version":"0"}}"#
+                .replace('\n', "")
+                .as_str(),
+        )
+        .await;
+        lines.next_line().await.unwrap().unwrap();
+        say("notifications/initialized", "").await;
+        let back = r#","id":2,"params":{"name":"back","arguments":{}}"#;
+        say("tools/call", back).await;
+        let job = tokio::task::spawn_blocking(move || taken.recv_timeout(WAIT));
+        let mut job = job.await.unwrap().unwrap();
+        assert!(!job.reply.is_closed());
+        let cancelled = r#","params":{"requestId":2}"#;
+        say("notifications/cancelled", cancelled).await;
+        let closed = tokio::time::timeout(WAIT, job.reply.closed()).await;
+        assert!(closed.is_ok());
+        service.abort();
     }
 }

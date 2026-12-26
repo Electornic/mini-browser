@@ -11,7 +11,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::BrowserState;
+use super::{BrowserState, TabOwner};
 use crate::chrome::CHROME_HEIGHT;
 use crate::input::WindowInput;
 use crate::view::DocumentView;
@@ -35,6 +35,7 @@ impl BrowserState {
     /// it first, so that a page that measures on `visibilitychange` reads
     /// what is shown.
     pub(super) fn come_to_front(&mut self, (width, height): (usize, usize)) {
+        self.by_nobody();
         self.sync_fonts();
         self.resize_page(width, height);
         self.poll_pending_navigation();
@@ -58,6 +59,7 @@ impl BrowserState {
         if self.pending_navigation.is_none() {
             return false;
         }
+        self.by_nobody();
         let before = (self.document_generation, self.script_viewport);
         self.script_viewport = page_area(width, height);
         self.poll_pending_navigation();
@@ -70,6 +72,7 @@ impl BrowserState {
 
     /// What a page behind does once a second at most.
     pub(super) fn tick_behind(&mut self) {
+        self.by_nobody();
         self.sync_fonts();
         self.begin_going_behind();
         // The size it was last laid out at: what the window has become
@@ -88,6 +91,12 @@ impl BrowserState {
         self.update_frames(&view, &WindowInput::default());
         self.drain_activation_queue();
         self.run_frame_navigations();
+    }
+
+    /// What runs now, no input of a person's is behind: in an agent's page the
+    /// gate takes it for the agent's.
+    pub(super) fn by_nobody(&mut self) {
+        self.input_from_agent = self.owner == TabOwner::Agent;
     }
 
     /// How long until it has something to do, `None`: not before `rang` —

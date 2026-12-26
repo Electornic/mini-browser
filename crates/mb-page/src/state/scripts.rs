@@ -167,7 +167,7 @@ impl BrowserState {
                 let line = format!(
                     "document.write(): more than {MAX_WRITES} scripts wrote into this document; the rest is dropped"
                 );
-                eprintln!("[console.warn] {line}");
+                page_log!("[console.warn] {line}");
                 self.js.report_console_warning(line);
             }
             *written += 1;
@@ -405,7 +405,7 @@ impl BrowserState {
         let result = self.js.execute_script(&source, &url, Some(node));
         crate::js::note_script_run(result.is_ok(), nomodule);
         if let Err(err) = result {
-            eprintln!("script error: {err}");
+            page_log!("script error: {err}");
             // Like a browser's "Uncaught …" line: the agent sees it in
             // the page block's `console:` (never a trusted note — the
             // summary quotes page source).
@@ -426,7 +426,7 @@ impl BrowserState {
             }
             js::ModuleOutcome::Pending => true,
             js::ModuleOutcome::Threw(err) => {
-                eprintln!("script error: {err}");
+                page_log!("script error: {err}");
                 self.js.report_uncaught(&label, &err);
                 true
             }

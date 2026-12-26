@@ -883,7 +883,7 @@ impl Surfaces {
                 canvas2d::MAX_CANVAS_PIXELS,
                 canvas2d::MAX_DOCUMENT_PIXELS,
             );
-            eprintln!("[console.warn] {text}");
+            page_log!("[console.warn] {text}");
             console::push(&self.console, "warn", text);
         }
     }

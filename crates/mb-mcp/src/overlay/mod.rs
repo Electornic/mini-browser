@@ -135,6 +135,9 @@ pub struct PanelInfo<'a> {
     /// The person paused the agent: the call waiting for them to resume
     /// (`Some(None)` = paused, nothing waiting).
     pub paused: Option<Option<String>>,
+    /// The person is in a tab of their own: the call waiting for them to come
+    /// back. What `waiting` asks is not shown there.
+    pub away: Option<Option<String>>,
     pub allow_origins: &'a [String],
     pub timeline: &'a [TimelineEntry],
     /// A request waiting for the person (approval / password handoff).
@@ -213,6 +216,8 @@ pub enum WindowAction {
     /// The narrow window's agent bar (or the sheet's handle): open / fold
     /// the sheet.
     ToggleSheet,
+    /// From a tab of the person's to the agent's.
+    ShowAgentTab,
 }
 
 /// The observation window's appearance (board 10): follow the OS, or pin

@@ -12,21 +12,25 @@
 // A page that panics the engine takes only its own tab down (docs/tabs.md
 // "2b단계"): whatever runs a page here is guarded, and the page is replaced
 // by an error page.
+//
+// A window that shows an agent's work has one tab of the agent's (`agent`) and
+// the person's beside it (docs/tabs.md "에이전트와 안전").
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::{
-    BrowserState, ImeRequest, Session, StartOptions, lifecycle::document_title,
+    BrowserState, ImeRequest, Session, StartOptions, empty_tab, lifecycle::document_title,
     new_tabs::TabRequest, start_state,
 };
 use crate::{
+    chrome::ChromeExtras,
     input::{ImeEvent, TabKey, WindowInput},
     net::Url,
     palette, profile,
     render::FrameScene,
-    tab_strip::{self, StripPart, TabLabel, TabStrip, part_at},
+    tab_strip::{self, StripPart, TabLabel, TabMark, TabStrip},
     view::DocumentView,
 };
 
@@ -66,6 +70,9 @@ pub struct Tabs {
     front: usize,
     /// Makes the page of a new tab.
     new_page: NewPage,
+    agent: Option<AgentTab>,
+    /// What the embedder adds to the chrome of the page in front.
+    extras: ChromeExtras,
     next_id: u32,
     /// The `×` or `+` the button went down on: it acts on the release, if
     /// that is there too.
@@ -85,6 +92,16 @@ pub struct Tabs {
     /// The strip that was last seen to lay out: the window's width and the
     /// titles of the tabs behind.
     checked: (usize, Vec<String>),
+}
+
+/// The tab an agent works in. It stays open.
+struct AgentTab {
+    id: u32,
+    /// Makes its page anew, for one that panicked the engine.
+    new_page: NewPage,
+    /// The person has something to answer there.
+    asks: bool,
+    crashed: bool,
 }
 
 struct Tab {
@@ -168,6 +185,8 @@ impl Tabs {
             tabs: vec![Tab::new(0, None, page)],
             front: 0,
             new_page: Box::new(new_page),
+            agent: None,
+            extras: ChromeExtras::default(),
             next_id: 1,
             strip_press: None,
             held_elsewhere: false,
@@ -178,6 +197,90 @@ impl Tabs {
             clock_ms: 0,
             checked: (0, Vec::new()),
         }
+    }
+
+    /// A window on an agent's `page`. The tabs opened beside it are the
+    /// person's: empty ones, that share nothing with it. `new_page` makes the
+    /// agent's page anew should it panic the engine.
+    pub fn beside_agent(
+        page: BrowserState,
+        system_fonts: bool,
+        new_page: impl Fn(&Session) -> BrowserState + 'static,
+    ) -> Self {
+        let mut tabs = Self::new(page, move |session| empty_tab(session, system_fonts));
+        tabs.agent = Some(AgentTab {
+            id: tabs.tabs[0].id,
+            new_page: Box::new(new_page),
+            asks: false,
+            crashed: false,
+        });
+        tabs
+    }
+
+    fn agent_index(&self) -> Option<usize> {
+        let id = self.agent.as_ref()?.id;
+        self.tabs.iter().position(|tab| tab.id == id)
+    }
+
+    /// The page the agent works in, whichever is in front.
+    pub fn agent(&self) -> Option<&BrowserState> {
+        self.agent_index().map(|index| &self.tabs[index].page)
+    }
+
+    pub fn agent_mut(&mut self) -> Option<&mut BrowserState> {
+        self.agent_index().map(|index| &mut self.tabs[index].page)
+    }
+
+    /// The agent's tab is the one in front.
+    pub fn agent_in_front(&self) -> bool {
+        self.agent_index() == Some(self.front)
+    }
+
+    /// The agent's tab is the one in front, and its page has been told so: a
+    /// frame of it was drawn since.
+    pub fn shows_agent(&self) -> bool {
+        self.agent_in_front() && !self.front().is_hidden()
+    }
+
+    /// Show the agent's tab.
+    pub fn show_agent(&mut self, input: &mut WindowInput) {
+        if let Some(index) = self.agent_index() {
+            self.show(index, input);
+        }
+    }
+
+    /// Whether the person has something to answer in the agent's tab: the
+    /// strip says so.
+    pub fn set_agent_asks(&mut self, asks: bool) {
+        if let Some(agent) = &mut self.agent {
+            agent.asks = asks;
+        }
+    }
+
+    /// Whether the agent's page has panicked the engine since the last call,
+    /// in a frame of the person's or behind.
+    pub fn take_agent_crash(&mut self) -> bool {
+        let agent = self.agent.as_mut();
+        agent.is_some_and(|agent| std::mem::take(&mut agent.crashed))
+    }
+
+    /// What is left of the agent's page is not to be used again: a new one
+    /// takes its place, on nothing. The agent's own work panicked it.
+    pub fn renew_agent(&mut self) {
+        let Some(index) = self.agent_index() else {
+            return;
+        };
+        if let Some(agent) = &self.agent {
+            let mut page = (agent.new_page)(&self.session);
+            page.set_hidden(index != self.front);
+            let old = std::mem::replace(&mut self.tabs[index].page, page);
+            self.closed.push(old);
+        }
+    }
+
+    /// What the embedder adds to the chrome, from the next frame on.
+    pub fn set_extras(&mut self, extras: ChromeExtras) {
+        self.extras = extras;
     }
 
     pub fn session(&self) -> &Session {
@@ -195,9 +298,12 @@ impl Tabs {
             tabs: self.labels(),
             front: self.front,
             hovered: self.hovered,
+            kept: self.agent_index(),
+            reserved: self.extras.strip_reserved,
         };
         let page = &mut self.tabs[self.front].page;
         page.tab_strip = Some(strip);
+        page.chrome_extras = self.extras;
         page
     }
 
@@ -252,7 +358,7 @@ impl Tabs {
             });
             let shown = match scene {
                 None => None,
-                Some(scene) if guarded(|| draw(&scene)).is_some() => self.on_front(|page| Shown {
+                Some(scene) if self.draws(|| draw(&scene)) => self.on_front(|page| Shown {
                     ime: page.ime_request(),
                     next: page.next_frame_delay(clock_ms),
                     retired: page.take_retired_view(),
@@ -289,10 +395,41 @@ impl Tabs {
         }
     }
 
+    /// Take in the loads the page in front waits for, if they are in, ahead of the
+    /// frame that would: the embedder has input for the page there was.
+    pub fn land_front(&mut self) {
+        let landed = self.on_front(BrowserState::land);
+        if landed.is_none() {
+            self.crash(self.front, true);
+        }
+    }
+
+    /// Drawing what the last frame made of the page in front panicked, and the
+    /// embedder drew it itself. As in [`Self::frame`]: a title gives way, or
+    /// an error page takes its place.
+    pub fn drawing_failed(&mut self, width: usize, draw: &mut dyn FnMut(&FrameScene)) {
+        if !self.drop_bad_titles(width, draw) {
+            self.held_elsewhere = true;
+            self.crash(self.front, true);
+        }
+    }
+
     /// Runs `work` on the page in front. `None`: it panicked.
     fn on_front<R>(&mut self, work: impl FnOnce(&mut BrowserState) -> R) -> Option<R> {
-        let page = &mut self.tabs[self.front].page;
+        self.on(self.front, work)
+    }
+
+    fn on<R>(&mut self, index: usize, work: impl FnOnce(&mut BrowserState) -> R) -> Option<R> {
+        let page = &mut self.tabs[index].page;
+        let _quiet = self.session.quiet_for(page.owner);
         guarded(|| work(page))
+    }
+
+    /// Whether `draw`, of what the page in front made, gets through without a
+    /// panic.
+    pub fn draws(&self, draw: impl FnOnce()) -> bool {
+        let _quiet = self.session.quiet_for(self.front().owner);
+        guarded(draw).is_some()
     }
 
     /// The page of tab `index` panicked the engine: what is left of it may be
@@ -314,8 +451,21 @@ impl Tabs {
         let window = old.window;
         // (The tabs it asked for go with it.)
         old.tab_requests.clear();
-        eprintln!("[tabs] the engine panicked in a tab; its page is replaced");
-        let page = guarded(|| (self.new_page)(&self.session));
+        let policy = old.agent_policy.clone();
+        let size = old.script_viewport;
+        let waits = !old.progressive_load;
+        let _quiet = self.session.quiet_for(owner);
+        page_log!("[tabs] the engine panicked in a tab; its page is replaced");
+        let agent = self.agent.as_mut();
+        let agent = agent.filter(|agent| agent.id == self.tabs[index].id);
+        let new_page = match agent {
+            Some(agent) => {
+                agent.crashed = true;
+                &agent.new_page
+            }
+            None => &self.new_page,
+        };
+        let page = guarded(|| new_page(&self.session));
         // The start page lists titles of other sites.
         let mut page = page.unwrap_or_else(|| {
             let session = self.session.clone();
@@ -329,6 +479,13 @@ impl Tabs {
                 },
             )
         });
+        if owner == TabOwner::Agent {
+            // (What was refused stays refused.)
+            page.agent_policy = policy;
+            page.can_ask = false;
+            page.set_waits(waits);
+            page.set_viewport(size.0 as usize, size.1 as usize);
+        }
         page.back_stack = back;
         page.forward_stack = forward;
         page.address_input = address;
@@ -352,7 +509,17 @@ impl Tabs {
 
     /// What each tab goes by.
     fn labels(&self) -> Vec<TabLabel> {
-        self.tabs.iter().map(|tab| tab.page.tab_label()).collect()
+        let agent = self.agent.as_ref();
+        let mark = |id| match agent.filter(|agent| agent.id == id) {
+            Some(agent) if agent.asks => TabMark::Asking,
+            Some(_) => TabMark::Agent,
+            None => TabMark::None,
+        };
+        let label = |tab: &Tab| TabLabel {
+            mark: mark(tab.id),
+            ..tab.page.tab_label()
+        };
+        self.tabs.iter().map(label).collect()
     }
 
     /// Lay the strip out before a frame does, when it changed: a title of a
@@ -378,7 +545,11 @@ impl Tabs {
             tabs: vec![TabLabel::default(); self.tabs.len()],
             front: self.front,
             hovered: None,
+            kept: None,
+            reserved: 0.0,
         };
+        // (Whose title it is shows only once it fails.)
+        let _quiet = self.session.quiet_for(TabOwner::Person);
         let mut drawn = |strip: &TabStrip| {
             let commands = || tab_strip::commands(strip, width as f32);
             guarded(|| draw(&FrameScene::from_commands(commands()))).is_some()
@@ -505,13 +676,14 @@ impl Tabs {
                 continue;
             }
             let label = tab.page.tab_label();
-            let ran = guarded(|| {
-                let landed = tab.page.land_behind(size);
+            let ran = self.on(index, |page| {
+                let landed = page.land_behind(size);
                 if landed || due {
-                    tab.page.tick_behind();
+                    page.tick_behind();
                 }
                 landed
             });
+            let tab = &mut self.tabs[index];
             if ran == Some(false) && !due {
                 continue;
             }
@@ -559,7 +731,26 @@ impl Tabs {
 
     fn part_under(&self, input: &WindowInput, window_width: usize) -> Option<StripPart> {
         let point = input.mouse_position?;
-        part_at(window_width as f32, self.count(), self.front, point)
+        let (width, reserved) = (window_width as f32, self.extras.strip_reserved);
+        let tabs = (self.count(), self.front);
+        if reserved > 0.0 {
+            return tab_strip::folded_part_at(width, reserved, tabs, point);
+        }
+        match tab_strip::part_at(width, tabs.0, tabs.1, point)? {
+            StripPart::Close(index) if Some(index) == self.agent_index() => {
+                Some(StripPart::Tab(index))
+            }
+            part => Some(part),
+        }
+    }
+
+    /// The tab to show for the number in a folded strip: the agent's, when it
+    /// asks something behind, else the next.
+    fn next_wanted(&self) -> usize {
+        let asks = self.agent.as_ref().is_some_and(|agent| agent.asks);
+        let asking = self.agent_index().filter(|_| asks);
+        let asking = asking.filter(|index| *index != self.front);
+        asking.unwrap_or((self.front + 1) % self.count())
     }
 
     fn press_key(&mut self, key: TabKey, input: &mut WindowInput) -> bool {
@@ -600,6 +791,10 @@ impl Tabs {
                     self.held_elsewhere = true;
                     self.strip_press = Some((StripPart::New, 0));
                 }
+                Some(StripPart::Count) => {
+                    self.held_elsewhere = true;
+                    self.show(self.next_wanted(), input);
+                }
                 // The front tab itself, or nothing: a press on the chrome,
                 // which takes the focus off the address bar.
                 _ => {}
@@ -625,7 +820,8 @@ impl Tabs {
 
     /// Open a tab at the right end and show it.
     fn open(&mut self, input: &mut WindowInput) {
-        if self.count() >= MAX_TABS {
+        let person = self.count() - usize::from(self.agent.is_some());
+        if person >= MAX_TABS {
             self.tabs[self.front].page.tell_full();
             return;
         }
@@ -680,6 +876,7 @@ impl Tabs {
             any = true;
             // A script doesn't close the window the tabs are in.
             if self.count() == 1 {
+                let _quiet = self.session.quiet_for(TabOwner::Person);
                 let Some(page) = guarded(|| (self.new_page)(&self.session)) else {
                     break;
                 };
@@ -702,6 +899,7 @@ impl Tabs {
                 if !self.session.windows().is_open(window.id()) {
                     return None;
                 }
+                let _quiet = self.session.quiet_for(TabOwner::Person);
                 let page = guarded(|| {
                     let mut page = (self.new_page)(&self.session);
                     page.set_hidden(true);
@@ -722,11 +920,10 @@ impl Tabs {
                 front,
             } => {
                 let to = self.with_window(window)?;
-                let tab = &mut self.tabs[to];
-                tab.behind.left = true;
-                let went = guarded(|| match load {
-                    Some(load) => tab.page.go_for_another(load, size),
-                    None => tab.page.go_blank(),
+                self.tabs[to].behind.left = true;
+                let went = self.on(to, |page| match load {
+                    Some(load) => page.go_for_another(load, size),
+                    None => page.go_blank(),
                 });
                 if went.is_none() {
                     self.crash(to, true);
@@ -753,6 +950,11 @@ impl Tabs {
     /// Close tab `index`. The last one stays and the answer is true: it is
     /// the window that closes.
     fn close(&mut self, index: usize, input: &mut WindowInput) -> bool {
+        if self.agent_index() == Some(index) {
+            let page = &mut self.tabs[index].page;
+            page.set_status("the agent's tab stays open", palette::Tone::Muted);
+            return false;
+        }
         if self.count() == 1 {
             return true;
         }
@@ -788,7 +990,8 @@ impl Tabs {
                 input.ime.drain(..=emptied);
             }
         }
-        let left = guarded(|| {
+        let left = self.on(index, |page| {
+            page.by_nobody();
             page.leave_front();
             page.set_hidden(true);
         });
@@ -832,6 +1035,7 @@ impl BrowserState {
         TabLabel {
             title,
             favicon: self.favicon.clone(),
+            mark: TabMark::None,
         }
     }
 

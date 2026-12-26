@@ -24,6 +24,11 @@ pub(crate) enum ToolError {
     StillWaiting(Waiting),
     /// The person paused the agent from the window.
     Paused,
+    /// The person is in a tab of their own.
+    PersonAway,
+    /// Another page came in before the call could run: while the person was
+    /// away, or it was still loading. It was not run. The page now.
+    PageMoved((String, String)),
 }
 
 impl ToolError {
@@ -42,6 +47,8 @@ impl ToolError {
             }
             ToolError::StillWaiting(_) => "still_waiting",
             ToolError::Paused => "paused",
+            ToolError::PersonAway => "person_away",
+            ToolError::PageMoved(_) => "page_changed",
         }
     }
 
@@ -68,6 +75,12 @@ impl ToolError {
             ToolError::Paused => {
                 "The person watching paused the agent from the browser window; nothing was done."
                     .into()
+            }
+            ToolError::PersonAway => {
+                "The person watching is in another tab of the browser window. Your tab waits until they are back in it.".into()
+            }
+            ToolError::PageMoved(_) => {
+                "Nothing was done: your tab is not on the page you last saw, or is on its way to another. The observation below is the page now.".into()
             }
             ToolError::Busy(waiting) | ToolError::StillWaiting(waiting) => {
                 let prefix = if matches!(self, ToolError::Busy(_)) {
@@ -132,6 +145,12 @@ impl ToolError {
             ToolError::Paused => {
                 "Call the same tool with the same arguments again to wait until they resume (it runs then), or tell the user the browser is paused."
             }
+            ToolError::PersonAway => {
+                "Call the same tool with the same arguments again to wait until they come back, or tell the user you need the browser window's agent tab and stop."
+            }
+            ToolError::PageMoved(_) => {
+                "Read the observation (earlier ids are invalid), then decide what to do."
+            }
         };
         hint.to_string()
     }
@@ -139,7 +158,9 @@ impl ToolError {
     fn observation_blocks(&self) -> Option<(String, String)> {
         match self {
             ToolError::Agent(e) => e.observation().map(Observation::to_blocks),
-            ToolError::TakenOver(blocks) | ToolError::NotDone(blocks) => Some(blocks.clone()),
+            ToolError::TakenOver(blocks)
+            | ToolError::NotDone(blocks)
+            | ToolError::PageMoved(blocks) => Some(blocks.clone()),
             _ => None,
         }
     }
@@ -157,6 +178,8 @@ impl ToolError {
                 | "wait_timeout"
                 | "wait_interrupted"
                 | "paused"
+                | "person_away"
+                | "page_changed"
         )
     }
 

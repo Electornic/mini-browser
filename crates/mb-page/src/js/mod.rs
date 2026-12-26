@@ -655,7 +655,7 @@ impl JsRuntime {
             // 10th survey diagnostics (survey only): after every engine
             // global, before any page script.
             if let Some(prelude) = &survey_hooks_config.prelude {
-                survey_hooks::run_prelude(&ctx, prelude, |line| eprintln!("{line}"));
+                survey_hooks::run_prelude(&ctx, prelude, |line| page_log!("{line}"));
             }
         });
         if survey_hooks_config.interrupts() {
@@ -663,7 +663,7 @@ impl JsRuntime {
                 &runtime,
                 survey_hooks_config.watchdog,
                 survey_hooks_config.stop_at,
-                |line| eprintln!("{line}"),
+                |line| page_log!("{line}"),
             );
         }
 
@@ -886,12 +886,12 @@ impl JsRuntime {
             let installer: Function<'_> = match ctx.eval(INLINE_HANDLERS_BOOT) {
                 Ok(f) => f,
                 Err(err) => {
-                    eprintln!("[inline handlers] bootstrap failed: {err:?}");
+                    page_log!("[inline handlers] bootstrap failed: {err:?}");
                     return;
                 }
             };
             if let Err(err) = installer.call::<_, ()>((ids, events, bodies, on_window)) {
-                eprintln!("[inline handlers] install failed: {err:?}");
+                page_log!("[inline handlers] install failed: {err:?}");
             }
         });
     }

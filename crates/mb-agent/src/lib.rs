@@ -23,6 +23,7 @@ mod observation;
 pub mod reach;
 mod role;
 mod text;
+mod window;
 
 pub use browser::{
     AgentBrowser, AgentConfig, ClockMode, PendingWait, SUPPORTED_KEYS, Screenshot, WaitCondition,
@@ -36,3 +37,4 @@ pub use observation::{
     Scope, ValueChange, observe,
 };
 pub use role::Role;
+pub use window::WindowFrame;
