@@ -5443,6 +5443,41 @@ fn a_percentage_of_a_column_that_fits_its_text_counts_once() {
             }
         }
     }
+    for (before, after) in [
+        ("<div>", "</div>"),
+        ("<a href=x>", "</a>"),
+        ("<section><div>", "</div></section>"),
+        ("<div class=c><div>", "</div></div>"),
+    ] {
+        for (outer, end) in [
+            ("", ""),
+            ("<div class=c style=\"align-items: center\">", "</div>"),
+        ] {
+            let html = format!(
+                "<div class=c style=\"width: 600px; align-items: center\">{outer}<div id=o class=c>{before}<canvas id=t width=400 height=100 style=\"width: 50%\"></canvas>{after}<h3>hi</h3></div>{end}</div>"
+            );
+            for layout in both_ways(&html, css) {
+                let (o, t) = (rects(&layout, "o")[0], rects(&layout, "t")[0]);
+                assert!(
+                    close(o.width, 400.0) && close(t.width, 200.0),
+                    "{html}: {o:?} {t:?}"
+                );
+            }
+        }
+    }
+    // The edges of a content box are beside such a limit.
+    for style in ["", "width: fit-content; align-self: center"] {
+        let html = format!(
+            "<div class=c style=\"width: 600px; align-items: center\"><div id=o class=c style=\"align-items: center\"><p id=t style=\"max-width: 80%; padding: 0 40px; {style}\">Some short text</p><p>hi</p></div></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let (o, t) = (rects(&layout, "o")[0], rects(&layout, "t")[0]);
+            assert!(
+                t.height < 25.0 && close(t.x - o.x, o.x + o.width - t.x - t.width),
+                "{html}: {o:?} {t:?}"
+            );
+        }
+    }
     // Its percentage edges are part of the room it has.
     let layout = lay_out(
         "<div id=o class=c style=\"position: absolute; right: 0\"><p id=t style=\"margin-left: auto; padding: 0 10%\">Some words here</p></div>",

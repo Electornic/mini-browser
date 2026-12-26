@@ -2287,8 +2287,8 @@ fn holds_a_percent_width(node: &StyledNode) -> bool {
     has_a_percent_width_in(node) && !holds_a_player(node)
 }
 
-/// Whether an item of `column`, or of a column in it, says that it is so much
-/// of its width.
+/// Whether an item of `column`, or what is in a column or a block in it, says
+/// that it is so much of its width.
 fn says_a_percent_width_in(column: &StyledNode) -> bool {
     column.children.iter().any(says_a_percent_width) && !holds_a_player(column)
 }
@@ -2296,7 +2296,8 @@ fn says_a_percent_width_in(column: &StyledNode) -> bool {
 fn says_a_percent_width(item: &StyledNode) -> bool {
     has_percent(item, "width")
         || !says_a_length(item, "width")
-            && super::flex::is_column_flex(item)
+            && (super::flex::is_column_flex(item)
+                || !matches!(display_value(item), Display::Flex | Display::Grid))
             && item.children.iter().any(says_a_percent_width)
 }
 
@@ -2785,7 +2786,11 @@ fn build_taffy_node(
                         boundary.in_fitted_row.set(is_fitted);
                         let fits = super::flex::is_column_flex(node)
                             && !(is_stretched(node, child) && !super::flex::wraps(node));
-                        boundary.fits_in_column.set(fits && fills_a_block(boundary));
+                        let fills = fills_a_block(boundary);
+                        boundary.fits_in_column.set(fits && fills);
+                        if fits && (fills || super::has_content_keyword_width(child)) {
+                            leave_percent_limits_to_the_leaf(tree, child, id);
+                        }
                     }
                     size_grid_of_shares(tree, node, child, id, children_height)?;
                     // Taffy finds the least width of an item by laying out
@@ -3082,6 +3087,32 @@ fn add_edges_to_percent_width(tree: &mut TaffyTree<NodeBoundary>, item: &StyledN
     without(&mut style.max_size.width);
     if let Some(Value::Length(basis, Unit::Px)) = item.value("flex-basis") {
         style.flex_basis = Dimension::length(*basis);
+    }
+    let _ = tree.set_style(id, style);
+}
+
+/// Takes the percentage limits off taffy's style of a content box with edges
+/// that isn't stretched in its column: taffy has them as its border box's, and
+/// cuts the edges out of its text. The leaf keeps to them itself.
+#[inline(never)]
+fn leave_percent_limits_to_the_leaf(
+    tree: &mut TaffyTree<NodeBoundary>,
+    item: &StyledNode,
+    id: NodeId,
+) {
+    if content_box_extra(item) <= 0.0 || !has_percent_limits(item) {
+        return;
+    }
+    let Ok(mut style) = tree.style(id).cloned() else {
+        return;
+    };
+    for (name, width) in [
+        ("min-width", &mut style.min_size.width),
+        ("max-width", &mut style.max_size.width),
+    ] {
+        if has_percent(item, name) {
+            *width = LengthPercentageAuto::auto();
+        }
     }
     let _ = tree.set_style(id, style);
 }
