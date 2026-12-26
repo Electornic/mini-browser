@@ -144,9 +144,13 @@ fn widen_squeezed(layout_box: &mut LayoutBox, cb: ContainingBlock, parent_width:
         return false;
     };
     let outer = outer_rect(layout_box);
+    // (Where the walk of changes ended may be above it: nothing in it counts
+    // as unchanged.)
     let at = |available| {
-        with_containing_block_height(Some(cb.height), || {
-            layout_out_of_flow_in_block(node, outer.x, outer.y, available)
+        super::reuse::with_under(true, || {
+            with_containing_block_height(Some(cb.height), || {
+                layout_out_of_flow_in_block(node, outer.x, outer.y, available)
+            })
         })
     };
     let is_percent = |names: &[&str]| names.iter().any(|name| has_percent(node, name));
@@ -313,8 +317,10 @@ fn resolve_inset_height(layout_box: &mut LayoutBox, cb: ContainingBlock) {
     }
     let outer = outer_rect(layout_box);
     let mut cursor = outer.y;
-    let mut relaid = with_containing_block_height(Some(cb.height), || {
-        layout_node(&forced, outer.x, &mut cursor, outer.width)
+    let mut relaid = super::reuse::with_under(true, || {
+        with_containing_block_height(Some(cb.height), || {
+            layout_node(&forced, outer.x, &mut cursor, outer.width)
+        })
     });
     if let BoxType::BlockNode(n)
     | BoxType::FlexNode(n)

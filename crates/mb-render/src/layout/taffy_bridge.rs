@@ -1424,7 +1424,7 @@ fn measure_boundary(
         // Up to a 64th of a pixel: taffy grows a grid's columns from their
         // least width to their largest by the difference, and stops before
         // the last one when a sum of the two came out a rounding short.
-        width = (width * 64.0).ceil() / 64.0;
+        width = (width / super::GRID_STEP).ceil() * super::GRID_STEP;
     }
     Size {
         width,
@@ -2501,7 +2501,7 @@ fn build_taffy_node(
                         let mut width = width - edges_outside(child, &style);
                         if IN_GRID.get() {
                             // (As `measure_boundary` rounds what is beside it.)
-                            width = (width * 64.0).ceil() / 64.0;
+                            width = (width / super::GRID_STEP).ceil() * super::GRID_STEP;
                         }
                         if keeps_a_minimum(node, child, &style, is_fitted) {
                             style.min_size.width = LengthPercentageAuto::length(width);

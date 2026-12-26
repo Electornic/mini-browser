@@ -2158,6 +2158,43 @@ fn a_whole_layout_takes_the_unchanged_sections_from_the_last_frame() {
     }
 }
 
+/// An absolute box that is laid out again in its containing block, after the
+/// walk of what changed: what is in it has the new text and the new styles.
+#[test]
+fn an_absolute_box_laid_out_twice_takes_nothing_from_the_last_frame() {
+    let css = ".row { position: relative; display: flex; height: 200px } .big { font-size: 24px } \
+               .in { width: 260px } .c { display: flex; flex-direction: column; align-items: center } \
+               .modal { position: fixed; top: 10px; bottom: 10px; left: 10px; width: 280px }";
+    let between = |class: &str, text: &str, more: &str| {
+        format!(
+            "<body><div class=\"row {class}\"><div><div style=\"position: absolute; left: 0; right: 0\">\
+             <div class=in><p>{text}</p></div></div></div>{more}</div></body>"
+        )
+    };
+    let right = |text: &str, more: &str| {
+        format!(
+            "<body><div class=c><div><div><div style=\"position: absolute; right: 0\">\
+             <p>Signed in as somebody.with.a.long.name@example.com today</p>\
+             <div class=in><p>{text}</p></div></div></div><p style=\"width: 100%\">Words</p>\
+             <img width=100 height=20></div>{more}</div></body>"
+        )
+    };
+    let modal = |text: &str, more: &str| {
+        format!(
+            "<body><p>Page</p><div class=modal><div class=in><p>{text}</p></div></div>{more}</body>"
+        )
+    };
+    let more = "<p>added</p>";
+    for pages in [
+        [between("", "Old", ""), between("", "New text", more)],
+        [between("", "Old", ""), between("big", "Old", "")],
+        [right("Old", ""), right("New text", more)],
+        [modal("Old", ""), modal("New text", more)],
+    ] {
+        reused_steps(&pages, css);
+    }
+}
+
 #[test]
 fn random_frames_with_the_layout_cache_stay_the_whole_builds() {
     // A fixed pseudo-random walk (no rand crate): each step moves one or

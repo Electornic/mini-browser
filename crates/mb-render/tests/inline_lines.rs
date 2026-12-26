@@ -5727,6 +5727,43 @@ fn a_padded_percent_button_is_as_wide_as_its_word() {
     }
 }
 
+/// What a grid's column is rounded up by is no room beside a float: a box that
+/// clips would be there with none of its text to be seen.
+#[test]
+fn a_grid_column_as_wide_as_its_float_has_no_room_beside_it() {
+    let css = "body { margin: 0 } p { margin: 0 } .v { overflow: hidden } td { padding: 0 } \
+               table { width: 100%; border-spacing: 0 } b { float: left; white-space: nowrap }";
+    let cart = |price: &str| {
+        format!(
+            "<table><tr><td><img style=\"float: left\" width=100 height=50>\
+             <div class=v><span id=v>it</span></div></td>\
+             <td style=\"white-space: nowrap\">{price}</td></tr></table>"
+        )
+    };
+    let named =
+        |label: &str| format!("<div><b>{label}</b><div class=v><span id=v>it</span></div></div>");
+    for size in [12, 13, 14, 15] {
+        for text in [
+            "1,000",
+            "12,900 won",
+            "Subtotal amount",
+            "Shipping",
+            "Total",
+        ] {
+            for inner in [cart(text), named(text)] {
+                let html = format!(
+                    "<div style=\"width: 10px; font-size: {size}px\">\
+                     <div style=\"display: grid; grid-template-columns: 1fr\">{inner}</div></div>"
+                );
+                for layout in both_ways(&html, css) {
+                    let v = rects(&layout, "v");
+                    assert!(v.len() == 1 && close(v[0].x, 0.0), "{html}: {v:?}");
+                }
+            }
+        }
+    }
+}
+
 /// A percentage counts once in a fitted column too, and in a fitted box whose
 /// other parts get narrower.
 #[test]

@@ -469,6 +469,10 @@ pub fn collapsed_text(node: &StyledNode, raw: &str) -> String {
 /// finite (the taffy bridge's max-content proxy is the same).
 pub(super) const MAX_CONTENT_WIDTH: f32 = 1.0e6;
 
+/// What the bridge rounds the widths up to that taffy makes a grid's columns
+/// of: a column may be this much wider than what it holds.
+const GRID_STEP: f32 = 1.0 / 64.0;
+
 /// `width` is `max-content` or `fit-content` on a box the legacy path
 /// sizes by them (`block::content_keyword_width`): not a replaced element,
 /// a grid or a table, whose intrinsic widths the generic measure doesn't

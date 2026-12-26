@@ -859,8 +859,10 @@ fn layout_beside_floats(
         let next = floats::next_edge(y);
         // An `auto` width takes what room there is, however little — but
         // none at all is no room (a `width: 100%` float, never cleared,
-        // before an `overflow: hidden` box).
-        let no_room = (specified.is_none() || shrinks) && to - from <= floats::FIT_EPSILON;
+        // before an `overflow: hidden` box). What a grid's column is rounded
+        // up by is none either.
+        let no_room =
+            (specified.is_none() || shrinks) && to - from <= floats::FIT_EPSILON + super::GRID_STEP;
         let too_wide = width.max(table_needs) + edges > (to - from).max(0.0) + floats::FIT_EPSILON;
         if !alone && next.is_some() && (no_room || too_wide) {
             // With more room further down it may be shorter: found out by
