@@ -485,6 +485,8 @@ impl JsRuntime {
             // registration so the wrappers (and future per-instance
             // prototype links) can reference the prototypes.
             dom_globals::register_dom_globals(&ctx).expect("dom globals should register");
+            scroll::register_history_scroll(&ctx, scroll_model.clone())
+                .expect("history scroll should register");
             window::register_window_aliases(&ctx, location_url.clone())
                 .expect("window aliases should register");
             element::register_element_hooks(
@@ -1016,6 +1018,19 @@ impl JsRuntime {
     /// `replaceState` and same-document traversal (always same-origin).
     pub fn location_href(&self) -> String {
         self.location_url.borrow().clone()
+    }
+
+    /// Keep where the page is scrolled with its history entry, which is
+    /// about to be left (`pushState` and traversal do it themselves).
+    pub fn keep_history_scroll(&self) {
+        self.context.with(|ctx| {
+            if let Ok(hook) = ctx
+                .globals()
+                .get::<_, Function<'_>>("__mb_history_keep_scroll")
+            {
+                let _ = hook.call::<_, ()>(());
+            }
+        });
     }
 
     /// Same-document navigation to `href` (the current URL with a new

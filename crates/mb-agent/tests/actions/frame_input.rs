@@ -360,6 +360,22 @@ fn a_link_to_a_place_in_a_frame_loads_nothing() {
     }
 }
 
+/// The frame's own document goes there, the page around it stays.
+#[test]
+fn a_link_in_a_frame_scrolls_the_frame_to_its_place() {
+    for link in ["jump", "low"] {
+        let (_server, mut b) = open(ApproveMode::Deny, "/in-frame/contents");
+        let link = id(&mut b, link);
+        b.click(link).unwrap();
+        let outer = b.state().scroll_offset;
+        let frames: Vec<_> = b.state().frames().collect();
+        let frame = frames[0].page.unwrap();
+        // (As far down as it goes: the place is the last line.)
+        assert!(frame.scroll_offset > 1000.0, "{}", frame.scroll_offset);
+        assert_eq!(outer, 0.0);
+    }
+}
+
 /// The frame is painted before the page hears what its link asked for.
 #[test]
 fn a_frame_sent_to_a_place_is_painted_again() {

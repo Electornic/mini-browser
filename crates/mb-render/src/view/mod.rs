@@ -37,8 +37,8 @@ pub use links::collect_link_targets;
 use links::collect_link_targets_into;
 pub use partial::{PartialOutcome, Updated, rounding_gap, same_but_rounding, update_document_view};
 pub use scroll::{
-    ScrollAlign, ScrollPlan, ScrollState, apply_scroll, node_page_rect, scroll_plan,
-    scroll_plan_from, scrolled_links,
+    ScrollAlign, ScrollPlan, ScrollState, apply_scroll, fragment_place, node_page_rect,
+    scroll_plan, scroll_plan_from, scrolled_links,
 };
 pub use transforms::{TransformTable, transformed_bounds};
 

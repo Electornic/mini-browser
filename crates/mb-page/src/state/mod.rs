@@ -1038,10 +1038,16 @@ impl BrowserState {
         }
 
         self.update_frames(&document_view, input);
+        // Held by nobody but the cache: a link to a place in the page lays
+        // it out again, and only then in part (`scroll_to_fragment`).
+        drop(document_view);
         // The frame's one drain (after input, timers and rAF).
         self.drain_activation_queue();
         self.run_frame_navigations();
-        document_view
+        match self.current_view() {
+            Some(view) => view,
+            None => self.build_or_reuse_view(viewport_width, viewport_height, active),
+        }
     }
 
     // Tab: next focusable element after the focused one, in document order,

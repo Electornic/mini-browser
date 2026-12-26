@@ -98,6 +98,38 @@ impl ScrollModel {
         }
         shift
     }
+
+    /// Scroll the page to `y`: seen at once, queued for the host.
+    fn scroll_page(&mut self, y: f64) {
+        let new_y = axis(y, self.page.1, self.page_max.1);
+        if new_y != self.page.1 {
+            self.page.1 = new_y;
+            self.writes.push(ScrollWrite::Page(new_y));
+        }
+    }
+
+    /// Scroll the container `node` to (`x`, `y`), as [`Self::scroll_page`].
+    fn scroll_box(&mut self, node: NodeId, x: f64, y: f64) {
+        let Some(info) = self.boxes.get(&node).copied() else {
+            return; // not a scroll container: stays at 0
+        };
+        let old = self.offsets.get(&node).copied().unwrap_or((0.0, 0.0));
+        let new = (axis(x, old.0, info.max.0), axis(y, old.1, info.max.1));
+        if new != old {
+            self.offsets.insert(node, new);
+            self.writes.push(ScrollWrite::Box(node, new));
+        }
+    }
+}
+
+/// A script's new offset on one axis: within the range. A non-finite one
+/// keeps the old (Robustness 2).
+fn axis(v: f64, old: f32, max: f32) -> f32 {
+    if v.is_finite() {
+        (v as f32).clamp(0.0, max.max(0.0))
+    } else {
+        old
+    }
 }
 
 /// `<html>` — the scrolling element (standards mode).
@@ -108,6 +140,44 @@ fn is_root_element(document: &Document, id: NodeId) -> bool {
         && document
             .element_data(id)
             .is_some_and(|e| e.tag_name.eq_ignore_ascii_case("html"))
+}
+
+/// What the history stack (`boot/history_boot.js`) keeps with an entry it
+/// leaves, and returns to: the page's `scrollY`, then `id, x, y` of every
+/// scrolled container.
+pub(super) fn register_history_scroll(ctx: &Ctx<'_>, model: SharedScroll) -> Result<()> {
+    let globals = ctx.globals();
+    let m = model.clone();
+    globals.set(
+        "__mb_scroll_keep",
+        Func::from(move || -> Vec<f64> {
+            let model = m.borrow();
+            let mut kept = vec![f64::from(model.page.1)];
+            for (id, (x, y)) in &model.offsets {
+                kept.extend([f64::from(id.raw()), f64::from(*x), f64::from(*y)]);
+            }
+            kept
+        }),
+    )?;
+    globals.set(
+        "__mb_scroll_return",
+        Func::from(move |kept: Vec<f64>| {
+            let mut model = model.borrow_mut();
+            let Some((&page, kept)) = kept.split_first() else {
+                return;
+            };
+            model.scroll_page(page);
+            // (Unscrolled then: not among the kept.)
+            let mut offsets: BTreeMap<NodeId, (f64, f64)> =
+                model.offsets.keys().map(|id| (*id, (0.0, 0.0))).collect();
+            for &[id, x, y] in kept.as_chunks::<3>().0 {
+                offsets.insert(NodeId::from_raw(id as u32), (x, y));
+            }
+            for (id, (x, y)) in offsets {
+                model.scroll_box(id, x, y);
+            }
+        }),
+    )
 }
 
 pub(super) fn register_scroll(
@@ -145,31 +215,10 @@ pub(super) fn register_scroll(
         "__mb_scroll_set",
         Func::from(move |id: i64, x: f64, y: f64| {
             let mut model = m.borrow_mut();
-            // A non-finite axis keeps its value (Robustness 2).
-            let axis = |v: f64, old: f32, max: f32| {
-                if v.is_finite() {
-                    (v as f32).clamp(0.0, max.max(0.0))
-                } else {
-                    old
-                }
-            };
             if page(id) {
-                let new_y = axis(y, model.page.1, model.page_max.1);
-                if new_y != model.page.1 {
-                    model.page.1 = new_y;
-                    model.writes.push(ScrollWrite::Page(new_y));
-                }
-                return;
-            }
-            let node = NodeId::from_raw(id as u32);
-            let Some(info) = model.boxes.get(&node).copied() else {
-                return; // not a scroll container: stays at 0
-            };
-            let old = model.offsets.get(&node).copied().unwrap_or((0.0, 0.0));
-            let new = (axis(x, old.0, info.max.0), axis(y, old.1, info.max.1));
-            if new != old {
-                model.offsets.insert(node, new);
-                model.writes.push(ScrollWrite::Box(node, new));
+                model.scroll_page(y);
+            } else {
+                model.scroll_box(NodeId::from_raw(id as u32), x, y);
             }
         }),
     )?;

@@ -1,6 +1,12 @@
 
 (function () {
-    // entries[index] is the current entry. Each: { state, url }.
+    var takeScroll = globalThis.__mb_scroll_keep;
+    var returnScroll = globalThis.__mb_scroll_return;
+    delete globalThis.__mb_scroll_keep;
+    delete globalThis.__mb_scroll_return;
+
+    // entries[index] is the current entry. Each: { state, url, scroll }
+    // (`scroll`: where the page and its boxes were when it was left).
     var entries = [{ state: null, url: null }];
     var index = 0;
 
@@ -43,6 +49,8 @@
         if (entries[index].url == null) entries[index].url = globalThis.location.href;
     }
 
+    function keepScroll() { entries[index].scroll = takeScroll(); }
+
     function push(state, resolved) {
         // Drop any forward entries, then append.
         entries.length = index + 1;
@@ -52,6 +60,7 @@
 
     history.pushState = function (state, title, url) {
         bindCurrentUrl();
+        keepScroll();
         var resolved = (url == null) ? globalThis.location.href : moveTo(url, 'pushState');
         push(state, resolved);
     };
@@ -62,14 +71,16 @@
     };
 
     // Returns whether it moved. Traversing between entries that differ
-    // only in the fragment also fires hashchange (after popstate, as
-    // browsers do).
+    // only in the fragment also returns to where the page was scrolled and
+    // fires hashchange (after popstate, as browsers do). An app's own
+    // entries (another path) show another view, whose place only it knows.
     function go(delta) {
         delta = delta | 0;
         if (delta === 0) return false;
         var target = index + delta;
         if (target < 0 || target >= entries.length) return false;
         bindCurrentUrl();
+        keepScroll();
         var from = globalThis.location.href;
         index = target;
         var entry = entries[index];
@@ -77,6 +88,9 @@
         var to = globalThis.location.href;
         globalThis.__mb_dispatch_global('window', 'popstate', { state: entry.state });
         if (withoutHash(from) === withoutHash(to) && hashOf(from) !== hashOf(to)) {
+            if (entry.scroll && entries[index] === entry && history.scrollRestoration !== 'manual') {
+                returnScroll(entry.scroll);
+            }
             globalThis.__mb_dispatch_global('window', 'hashchange', { oldURL: from, newURL: to });
         }
         return true;
@@ -95,6 +109,7 @@
         Object.defineProperty(globalThis, name, { value: fn, enumerable: false });
     }
     hostHook('__mb_history_traverse', go);
+    hostHook('__mb_history_keep_scroll', keepScroll);
     hostHook('__mb_history_can_traverse', function (delta) {
         var target = index + (delta | 0);
         return delta !== 0 && target >= 0 && target < entries.length;
