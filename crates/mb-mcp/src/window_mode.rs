@@ -301,7 +301,7 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             }
 
             if worker.away_now() {
-                person.nowhere = None;
+                (person.nowhere, person.typed) = (None, None);
             } else {
                 if acts(&page_input) {
                     worker.browser().land_front();
@@ -310,8 +310,7 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
                 let state = worker.browser().state();
                 let at = page_input.mouse_position;
                 let under = at.map_or_else(Vec::new, |at| state.frame_serials_at(at));
-                let in_address_bar = state.address_bar_focused;
-                if person.let_go_early(&mut page_input, &page, &under, in_address_bar) {
+                if person.let_go_early(&mut page_input, &page, &under) {
                     frame.restart_ime();
                 }
             }
@@ -788,6 +787,8 @@ struct Person {
     moved: Option<Instant>,
     /// And each document in a frame of it.
     frames: BTreeMap<u32, Instant>,
+    /// When they last typed, if there may be more of it to come.
+    typed: Option<Instant>,
     /// What they type goes nowhere: it is for where a press would have put them
     /// that was let go, or the rest of what they typed as the page went. When
     /// something last did.
@@ -818,8 +819,9 @@ impl Person {
         };
         let acted = shown.acts != page.acts;
         let (frame, _) = page.focus;
+        let left_bar = shown.address_bar && !page.address_bar;
         let moved = shown.document != page.document
-            || (acted && shown.focus != page.focus)
+            || (acted && (left_bar || shown.focus != page.focus))
             || (frame != 0 && !shown.frames.contains(&frame));
         (acted || shown.document != page.document, moved)
     }
@@ -834,6 +836,11 @@ impl Person {
         for serial in &page.frames {
             self.frames.entry(*serial).or_insert(now);
         }
+        // (The rest of what they are typing is not for where it would go now.)
+        if moved && !page.address_bar {
+            let typing = self.typed.filter(|last| now - *last < TYPING_PAUSE);
+            self.nowhere = self.nowhere.or(typing);
+        }
         self.page = Some(page);
     }
 
@@ -845,7 +852,6 @@ impl Person {
         input: &mut WindowInput,
         page: &worker::Picture,
         under: &[u32],
-        in_address_bar: bool,
     ) -> bool {
         let came = came(input);
         let early = |since: Option<Instant>| since.is_some_and(|since| came < since);
@@ -857,7 +863,7 @@ impl Person {
                 .mouse_position
                 .is_some_and(|(_, y)| y >= CHROME_HEIGHT);
             let new = |frame: &u32| self.frames.get(frame).is_none_or(|since| came < *since);
-            self.nowhere = None;
+            (self.nowhere, self.typed) = (None, None);
             if on_page && (acted || under.iter().any(new)) {
                 self.nowhere = Some(Instant::now());
                 input.left_mouse_pressed = false;
@@ -872,8 +878,13 @@ impl Person {
         // (Who pauses sees what they type in.)
         let paused = |last: Instant| came.saturating_duration_since(last) >= TYPING_PAUSE;
         self.nowhere = self.nowhere.filter(|last| acted || moved || !paused(*last));
-        let lost = self.nowhere.is_some() || (moved && !in_address_bar);
-        if !lost || !has_keys(input) {
+        let lost = self.nowhere.is_some() || (moved && !page.address_bar);
+        if !has_keys(input) {
+            return false;
+        }
+        // (Enter ends it, and what it brings is what they asked for.)
+        self.typed = (!input.enter_pressed).then_some(came);
+        if !lost {
             return false;
         }
         self.nowhere = Some(Instant::now());
@@ -907,11 +918,12 @@ fn pressed(buttons: &[overlay::Button], input: &WindowInput) -> Option<overlay::
 
 /// The keys for what has the focus, or that move it. (Up and down only scroll,
 /// as the wheel does.)
-fn keys(input: &mut WindowInput) -> [&mut bool; 3] {
+fn keys(input: &mut WindowInput) -> [&mut bool; 4] {
     [
         &mut input.enter_pressed,
         &mut input.backspace_pressed,
         &mut input.tab_pressed,
+        &mut input.escape_pressed,
     ]
 }
 
@@ -1866,6 +1878,7 @@ mod tests {
             document,
             frames: BTreeSet::new(),
             focus: (0, None),
+            address_bar: false,
             acts,
         }
     }
@@ -1881,7 +1894,7 @@ mod tests {
 
     /// (press, keys) of `input` that get to `page`.
     fn left(person: &mut Person, mut input: WindowInput, page: worker::Picture) -> (bool, bool) {
-        person.let_go_early(&mut input, &page, &[], false);
+        person.let_go_early(&mut input, &page, &[]);
         (input.left_mouse_pressed, has_keys(&input))
     }
 
@@ -1939,11 +1952,43 @@ mod tests {
             back_pressed: true,
             ..on_page(false, after(0))
         };
-        person.let_go_early(&mut back, &page(2, 0), &[], false);
+        person.let_go_early(&mut back, &page(2, 0), &[]);
         assert!(back.back_pressed);
         // In the address bar it stays theirs.
-        let mut url = typed(early);
-        assert!(!person.let_go_early(&mut url, &page(3, 0), &[], true) && has_keys(&url));
+        let bar = |acts, address_bar| worker::Picture {
+            address_bar,
+            ..page(3, acts)
+        };
+        assert_eq!(left(&mut person, typed(early), bar(0, true)), (false, true));
+        // Not once a call took them out of it; they may leave it themselves.
+        let mut there = Person::default();
+        there.sees(bar(0, true));
+        assert_eq!(left(&mut there, typed(early), bar(0, false)), (false, true));
+        assert_eq!(
+            left(&mut there, typed(early), bar(1, false)),
+            (false, false)
+        );
+        // Nor the rest of what they typed there, though that has been shown.
+        for enter in [false, true] {
+            let mut there = Person::default();
+            there.sees(bar(0, true));
+            let mut word = typed(Instant::now());
+            word.enter_pressed = enter;
+            assert_eq!(left(&mut there, word, bar(0, true)), (false, true));
+            there.sees(bar(1, false));
+            let later = typed(after(300));
+            assert_eq!(left(&mut there, later, bar(1, false)), (false, enter));
+            let later = typed(after(1_500));
+            assert_eq!(left(&mut there, later, bar(1, false)), (false, true));
+        }
+        // Escape is a key for what has the focus too.
+        let mut escape = WindowInput {
+            escape_pressed: true,
+            ..on_page(false, early)
+        };
+        person.let_go_early(&mut escape, &page(3, 0), &[]);
+        assert!(!escape.escape_pressed);
+        person.nowhere = None;
         // A call took the focus; Korean the same. That the input method went off
         // is nobody typing.
         let elsewhere = worker::Picture {
@@ -1955,10 +2000,10 @@ mod tests {
             ..on_page(false, early)
         };
         let mut off = ime(ImeEvent::Disabled);
-        assert!(!person.let_go_early(&mut off, &elsewhere, &[], false));
+        assert!(!person.let_go_early(&mut off, &elsewhere, &[]));
         assert!(off.ime.len() == 1 && person.nowhere.is_none());
         let mut korean = ime(ImeEvent::Commit("한".into()));
-        assert!(person.let_go_early(&mut korean, &elsewhere, &[], false));
+        assert!(person.let_go_early(&mut korean, &elsewhere, &[]));
         assert!(korean.ime.is_empty());
     }
 
@@ -1974,7 +2019,7 @@ mod tests {
         let early = Instant::now();
         let press = |person: &mut Person, under: &[u32], came| {
             let mut input = on_page(true, came);
-            person.let_go_early(&mut input, &with(2, 0), under, false);
+            person.let_go_early(&mut input, &with(2, 0), under);
             input.left_mouse_pressed
         };
         assert!(!press(&mut person, &[2], early));

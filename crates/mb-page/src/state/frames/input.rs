@@ -38,6 +38,7 @@ pub(super) fn is_for_what_shows(input: &WindowInput) -> bool {
         || input.enter_pressed
         || input.backspace_pressed
         || input.tab_pressed
+        || input.escape_pressed
         || !input.typed.is_empty()
         || !input.ime.is_empty()
 }

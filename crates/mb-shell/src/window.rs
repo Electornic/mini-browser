@@ -752,7 +752,7 @@ struct PendingInput {
     mouse_position: Option<(f32, f32)>,
     left_held: bool,
     /// Where the middle button went down (physical pixels).
-    middle_down: Option<(f32, f32)>,
+    middle_down: Option<((f32, f32), Instant)>,
     middle_clicked: bool,
     modifiers: ModifiersState,
     ime: Vec<ImeEvent>,
@@ -794,12 +794,17 @@ impl PendingInput {
         self.late = Some((now + (now - started).min(HANDED_OVER), started));
     }
 
-    /// A press or a key comes.
-    fn note_when(&mut self) {
+    /// When what the window hands over now came.
+    fn arrival(&self) -> Instant {
         let now = Instant::now();
         let late = self.late.filter(|(until, _)| now < *until);
-        self.came
-            .get_or_insert(late.map_or(now, |(_, started)| started));
+        late.map_or(now, |(_, started)| started)
+    }
+
+    /// A press or a key comes.
+    fn note_when(&mut self) {
+        let arrival = self.arrival();
+        self.came.get_or_insert(arrival);
     }
 
     /// The pointer goes elsewhere or the wheel turns: a press or release no
@@ -810,18 +815,19 @@ impl PendingInput {
         }
     }
 
-    /// The middle button: a click if it goes up about where it went down.
+    /// The middle button: a click if it goes up about where it went down, for
+    /// what showed then.
     fn press_middle(&mut self, down: bool, scale: f32) {
         let near = |a: (f32, f32), b: (f32, f32)| {
             (a.0 - b.0).abs() <= MIDDLE_SLOP * scale && (a.1 - b.1).abs() <= MIDDLE_SLOP * scale
         };
         if down {
-            self.middle_down = self.mouse_position;
-        } else if let Some((down, up)) = self.middle_down.take().zip(self.mouse_position)
+            self.middle_down = self.mouse_position.map(|at| (at, self.arrival()));
+        } else if let Some(((down, came), up)) = self.middle_down.take().zip(self.mouse_position)
             && near(down, up)
         {
             self.split_frame(scale);
-            self.note_when();
+            self.came.get_or_insert(came);
             self.middle_clicked = true;
         }
     }
@@ -1545,6 +1551,13 @@ mod tests {
         assert_eq!(pending.next_input(1.0).came, Some(started));
         assert!(pending.next_input(1.0).came.unwrap() >= shown);
         assert_eq!(pending.next_input(1.0).came, None);
+        // The middle button clicks as it goes up, for what it went down on.
+        pending.move_pointer(Some((1.0, 2.0)), 1.0);
+        pending.press_middle(true, 1.0);
+        let down = Instant::now();
+        pending.press_middle(false, 1.0);
+        let click = pending.next_input(1.0);
+        assert!(click.middle_clicked && click.came.unwrap() <= down);
     }
 
     #[test]

@@ -663,6 +663,7 @@ impl Worker {
             document: self.document(),
             frames: self.browser.state().frame_serials(),
             focus: self.browser.state().focus_at(),
+            address_bar: self.browser.state().address_bar_focused,
             acts: self.acts,
         }
     }
@@ -1438,10 +1439,13 @@ impl Worker {
         request: &Request,
         op: impl FnOnce(&mut AgentBrowser) -> Result<T, ToolError>,
     ) -> Result<T, ToolError> {
-        let document = self.document();
+        let before = self.picture();
         match catch_unwind(AssertUnwindSafe(|| op(&mut self.browser))) {
             Ok(result) => {
-                let acted = MeantFor::of(request).acts() || self.document() != document;
+                let after = self.picture();
+                let acted = MeantFor::of(request).acts()
+                    || after.document != before.document
+                    || after.address_bar != before.address_bar;
                 self.acts += u64::from(acted);
                 result
             }
@@ -1543,6 +1547,8 @@ pub struct Picture {
     pub frames: BTreeSet<u32>,
     /// `BrowserState::focus_at`.
     pub focus: (u32, Option<NodeId>),
+    /// The keys go to the address bar instead.
+    pub address_bar: bool,
     /// How many times a call did something to the page.
     pub acts: u64,
 }
