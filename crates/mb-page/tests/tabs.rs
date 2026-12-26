@@ -693,3 +693,57 @@ fn changing_tabs_is_no_act_on_the_page_left() {
     assert_eq!(events.len(), 1, "{events:?}");
     assert!(!shell.tabs.front().has_pending_navigation());
 }
+
+/// Back and forward show the address of the page they show, not the one it
+/// was left for.
+#[test]
+fn back_and_forward_show_the_pages_own_address() {
+    fn settle(page: &mut BrowserState) {
+        frame(page);
+        let started = std::time::Instant::now();
+        while page.has_pending_navigation() {
+            assert!(started.elapsed().as_secs() < 10);
+            std::thread::sleep(Duration::from_millis(5));
+            frame(page);
+        }
+        frame(page);
+    }
+    fn act(page: &mut BrowserState, input: WindowInput) -> String {
+        let _ = page.display_list(800, 600, &input);
+        settle(page);
+        page.address_input.clone()
+    }
+    let (port, _release) =
+        serve("<body style='margin: 0'><a href='/b' style='display: block; height: 200px'>go</a>");
+    let at = |path: &str| format!("http://127.0.0.1:{port}{path}");
+    let typed = |path: &str| WindowInput {
+        focus_address_bar: true,
+        typed: at(path),
+        enter_pressed: true,
+        ..WindowInput::default()
+    };
+    let link = || WindowInput {
+        mouse_position: Some((50.0, CHROME_HEIGHT + 50.0)),
+        left_mouse_pressed: true,
+        ..WindowInput::default()
+    };
+    let back = || WindowInput {
+        back_pressed: true,
+        ..WindowInput::default()
+    };
+    let forward = || WindowInput {
+        forward_pressed: true,
+        ..WindowInput::default()
+    };
+    let mut page = tab(&Session::default(), None);
+    assert_eq!(act(&mut page, typed("/a")), at("/a"));
+    assert_eq!(act(&mut page, link()), at("/b"));
+    assert_eq!(act(&mut page, typed("/c")), at("/c"));
+    assert_eq!(act(&mut page, back()), at("/b"));
+    assert_eq!(act(&mut page, back()), at("/a"));
+    // The start page has no address.
+    assert_eq!(act(&mut page, back()), "");
+    for path in ["/a", "/b", "/c"] {
+        assert_eq!(act(&mut page, forward()), at(path));
+    }
+}

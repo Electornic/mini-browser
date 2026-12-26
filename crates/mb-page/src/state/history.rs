@@ -15,11 +15,13 @@ impl BrowserState {
     pub fn snapshot(&self) -> HistoryEntry {
         // History snapshots include the decoded image cache and pre-fetched
         // script bodies so back/forward feels immediate — no re-fetching.
-        // An error page has no URL: it goes by the address that failed, not by
-        // what was typed there since.
-        let address = self.failed_address.as_ref().unwrap_or(&self.address_input);
+        // The address is the page's own: the bar has what was typed or pressed
+        // to leave it by now. An error page has no URL and goes by the one that
+        // failed; the start page has none at all.
+        let url = self.current_url.as_ref().map(|url| url.to_string());
+        let address = url.or_else(|| self.failed_address.clone());
         HistoryEntry {
-            address_input: address.clone(),
+            address_input: address.unwrap_or_default(),
             document_html: self.document_html.clone(),
             stylesheet: self.base_stylesheet.clone(),
             link_sheets: self.link_sheets.clone(),
