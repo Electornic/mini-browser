@@ -197,19 +197,25 @@ fn align_self_value(node: &StyledNode) -> Option<AlignSelf> {
 
 fn parse_align_items(kw: &str) -> Option<AlignItems> {
     match kw {
-        "flex-start" | "start" => Some(AlignItems::FLEX_START),
-        "flex-end" | "end" => Some(AlignItems::FLEX_END),
+        "flex-start" => Some(AlignItems::FLEX_START),
+        "flex-end" => Some(AlignItems::FLEX_END),
+        "start" | "self-start" => Some(AlignItems::START),
+        "end" | "self-end" => Some(AlignItems::END),
         "center" => Some(AlignItems::CENTER),
         "baseline" => Some(AlignItems::BASELINE),
         "stretch" => Some(AlignItems::STRETCH),
+        // (On an item it isn't what its container says: that is `auto`.)
+        "normal" => Some(AlignItems::NORMAL),
         _ => None,
     }
 }
 
 fn align_content_value(node: &StyledNode) -> Option<AlignContent> {
     match keyword(node.value("align-content"))? {
-        "flex-start" | "start" => Some(AlignContent::FLEX_START),
-        "flex-end" | "end" => Some(AlignContent::FLEX_END),
+        "flex-start" => Some(AlignContent::FLEX_START),
+        "flex-end" => Some(AlignContent::FLEX_END),
+        "start" => Some(AlignContent::START),
+        "end" => Some(AlignContent::END),
         "center" => Some(AlignContent::CENTER),
         "stretch" => Some(AlignContent::STRETCH),
         "space-between" => Some(AlignContent::SPACE_BETWEEN),
@@ -220,9 +226,14 @@ fn align_content_value(node: &StyledNode) -> Option<AlignContent> {
 }
 
 fn justify_content_value(node: &StyledNode) -> Option<JustifyContent> {
+    let is_column = super::flex::is_column_flex(node);
     match keyword(node.value("justify-content"))? {
-        "flex-start" | "start" => Some(JustifyContent::FLEX_START),
-        "flex-end" | "end" => Some(JustifyContent::FLEX_END),
+        "flex-start" => Some(JustifyContent::FLEX_START),
+        "flex-end" => Some(JustifyContent::FLEX_END),
+        // (A column's main axis has no left or right: both are `start`.)
+        "right" if !is_column => Some(JustifyContent::END),
+        "start" | "left" | "right" => Some(JustifyContent::START),
+        "end" => Some(JustifyContent::END),
         "center" => Some(JustifyContent::CENTER),
         "space-between" => Some(JustifyContent::SPACE_BETWEEN),
         "space-around" => Some(JustifyContent::SPACE_AROUND),
@@ -2153,7 +2164,7 @@ impl Drop for RestoreInGrid {
 fn is_stretched(column: &StyledNode, child: &StyledNode) -> bool {
     let align = align_self_value(child).or_else(|| align_items_value(column));
     let is_auto = |name: &str| keyword(child.value(name)) == Some("auto");
-    align.is_none_or(|it| it == AlignItems::STRETCH)
+    align.is_none_or(AlignItems::is_stretch_or_normal)
         && !is_auto("margin-left")
         && !is_auto("margin-right")
 }
@@ -2207,7 +2218,7 @@ fn fits_its_content(container: &StyledNode, child: &StyledNode, is_fitted: bool)
         return inherits && width.has_percent();
     }
     let is_column = super::flex::is_column_flex(container);
-    let stretches = |align: Option<AlignItems>| align.is_none_or(|it| it == AlignItems::STRETCH);
+    let stretches = |align: Option<AlignItems>| align.is_none_or(AlignItems::is_stretch_or_normal);
     let aligned = || !stretches(align_self_value(child).or_else(|| align_items_value(container)));
     let is_auto = |name: &str| keyword(child.value(name)) == Some("auto");
     // (A column that wraps looks for how wide its lines are first.)

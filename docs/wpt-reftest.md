@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`shrink-55`**(69.8% — 아래 "줄 앞뒤 공백을 뺀 폭"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`shrink-128`**(71.0% — 아래 "옛 배치의 맞춤 말"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -413,6 +413,14 @@ scripts/wpt-canvas.sh update <라벨>      # → scripts/wpt-canvas-expectations
 **실사이트 영향**: 소스에 줄바꿈이 있는 버튼·메뉴·탭·표 칸이 한두 칸씩 좁아진다(Chrome 쪽으로). 폭이 모자라 다음 줄로 넘어가던 메뉴가 한 줄에 들어가기도 한다. 좁은 칸의 긴 영어 낱말·URL 은 쪼개지는 대신 칸 밖으로 나가고, 좁은 화면의 표는 옆으로 넘친다(둘 다 Chrome 과 같음).
 
 남은 것: 줄어든 상자 안의 그리드·표가 안쪽 공백을 아직 세는 것(main 과 같음), 음수 `text-indent` 와 음수 여백으로 끝나는 줄(Chrome 상자는 그만큼 더 좁다 — 일부러 넓게 둔다, [gotchas/layout.md](gotchas/layout.md)).
+
+## 옛 배치의 맞춤 말 (2026-12-26, 클라우드 리눅스)
+
+taffy 가 못 맡는 서브트리를 배치하는 `flex.rs` 가 `justify-content` 의 `end`·`right`·`space-around`·`space-evenly`, `align-items`·`align-self` 의 `start`·`end`·`self-*`·`baseline` 을 읽지 않았고, `*-reverse` 를 앞에서부터 놓았다. clien 의 오른쪽 위 설정 버튼이 `justify-content: end` 인 36px 칸에서 오른쪽으로 넘쳐 화면 밖에 있던 것이 이것이다. taffy 쪽도 `right`·`self-*` 를 읽지 않았고, 거꾸로 가는 상자에서 `start`·`end` 를 `flex-start`·`flex-end` 로 다뤘다.
+
+1,427 → **1,444**(71.0%). 새로 통과 19. 새로 깨짐 2: `flexbox-safe-overflow-position-003`·`-004` 는 `safe` 를 읽지 않아서 깨진다(거꾸로 가는 상자를 앞에서부터 놓던 버그 덕에 통과했다).
+
+남은 것: `safe`·`unsafe`, 옛 배치의 `baseline`(앞에 맞춤).
 
 ## 못 한 것·알아 둘 것
 

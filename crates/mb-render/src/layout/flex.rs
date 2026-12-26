@@ -25,7 +25,12 @@ enum JustifyContent {
     FlexStart,
     Center,
     FlexEnd,
+    /// `start` and `end`: the container's, whichever way its items run.
+    Start,
+    End,
     SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +39,10 @@ enum AlignItems {
     FlexStart,
     Center,
     FlexEnd,
+    /// `start` and `end`: the container's sides, which `wrap-reverse` doesn't
+    /// swap.
+    Start,
+    End,
 }
 
 pub(super) fn layout_flex_children(
@@ -377,17 +386,33 @@ pub(super) fn layout_flex_children(
         let leftover_main = container_main_size - used - gaps(line.len());
         let item_count = line.len();
         let (start_offset, between) = match justify {
+            JustifyContent::Start => (0.0, 0.0),
+            JustifyContent::End => (leftover_main, 0.0),
+            // Items that run backwards start at the end. (What sticks out at the
+            // start can't be scrolled to yet, so in a scroll box nothing does.)
+            JustifyContent::FlexStart if reversed && scrolls(container, direction) => {
+                (leftover_main.max(0.0), 0.0)
+            }
+            JustifyContent::FlexStart if reversed => (leftover_main, 0.0),
             JustifyContent::FlexStart => (0.0, 0.0),
-            JustifyContent::Center => (leftover_main / 2.0, 0.0),
-            // (Those of a reversed one, laid out forwards here, end at the
-            // start: what sticks out does so past the end.)
-            JustifyContent::FlexEnd if reversed => (leftover_main.max(0.0), 0.0),
+            JustifyContent::FlexEnd if reversed => (0.0, 0.0),
             JustifyContent::FlexEnd => (leftover_main, 0.0),
+            JustifyContent::Center => (leftover_main / 2.0, 0.0),
             JustifyContent::SpaceBetween if item_count > 1 => {
                 (0.0, leftover_main.max(0.0) / (item_count - 1) as f32)
             }
             // Single-item space-between collapses to flex-start (no gap to distribute).
+            JustifyContent::SpaceBetween if reversed => (leftover_main.max(0.0), 0.0),
             JustifyContent::SpaceBetween => (0.0, 0.0),
+            // (With no space to share, both start at the start: `safe center`.)
+            JustifyContent::SpaceAround => {
+                let share = leftover_main.max(0.0) / item_count.max(1) as f32;
+                (share / 2.0, share)
+            }
+            JustifyContent::SpaceEvenly => {
+                let share = leftover_main.max(0.0) / (item_count + 1) as f32;
+                (share, share)
+            }
         };
         let (line_size, mut line_offset) = (line_sizes[k], line_offsets[k]);
         if reverse {
@@ -395,7 +420,13 @@ pub(super) fn layout_flex_children(
             line_offset = container_cross_size - line_offset - line_size;
         }
         let mut cursor = start_offset;
-        for (idx_in_line, &(i, child)) in line.iter().enumerate() {
+        for idx_in_line in 0..item_count {
+            let at = if reversed {
+                item_count - 1 - idx_in_line
+            } else {
+                idx_in_line
+            };
+            let (i, child) = line[at];
             let align = align_self(child, align);
             // Stretch grows the item's content cross size to fill its line,
             // but only when the item didn't declare its own cross size —
@@ -412,12 +443,13 @@ pub(super) fn layout_flex_children(
                 false => line_size - cross_size,
             };
             let from_start = match align {
-                AlignItems::FlexStart | AlignItems::Stretch => 0.0,
+                AlignItems::FlexStart | AlignItems::Stretch | AlignItems::Start => 0.0,
                 AlignItems::Center => room / 2.0,
-                AlignItems::FlexEnd => room,
+                AlignItems::FlexEnd | AlignItems::End => room,
             };
             // `wrap-reverse` also swaps cross-start and cross-end in a line.
-            let cross_offset = if reverse {
+            let sides = matches!(align, AlignItems::Start | AlignItems::End);
+            let cross_offset = if reverse && !sides {
                 room - from_start
             } else {
                 from_start
@@ -1104,11 +1136,16 @@ fn align_items(node: &StyledNode) -> AlignItems {
 }
 
 fn align_items_value(value: Option<&Value>) -> AlignItems {
-    match value {
-        Some(Value::Keyword(keyword)) if keyword == "flex-start" => AlignItems::FlexStart,
-        Some(Value::Keyword(keyword)) if keyword == "center" => AlignItems::Center,
-        Some(Value::Keyword(keyword)) if keyword == "flex-end" => AlignItems::FlexEnd,
-        Some(Value::Keyword(keyword)) if keyword == "stretch" => AlignItems::Stretch,
+    let Some(Value::Keyword(keyword)) = value else {
+        return AlignItems::Stretch;
+    };
+    match keyword.as_str() {
+        // (Baselines aren't lined up here; such an item isn't stretched.)
+        "flex-start" | "baseline" => AlignItems::FlexStart,
+        "flex-end" => AlignItems::FlexEnd,
+        "start" | "self-start" => AlignItems::Start,
+        "end" | "self-end" => AlignItems::End,
+        "center" => AlignItems::Center,
         // CSS default for align-items is `stretch`.
         _ => AlignItems::Stretch,
     }
@@ -1225,6 +1262,16 @@ pub(super) fn layout_flex_item(
     }
 }
 
+/// Whether what is too long for `node` along its main axis can be scrolled to.
+fn scrolls(node: &StyledNode, direction: FlexDirection) -> bool {
+    let axis = match direction {
+        FlexDirection::Row => "overflow-x",
+        FlexDirection::Column => "overflow-y",
+    };
+    matches!(node.value(axis).or_else(|| node.value("overflow")),
+        Some(Value::Keyword(keyword)) if keyword == "auto" || keyword == "scroll")
+}
+
 /// `flex` or `inline-flex` — the legacy path read only `flex`, so an
 /// `inline-flex` box was laid out as a block of stacked children (compat
 /// round 7 3c, live-qa F1: github's tabs spread across the whole row).
@@ -1233,9 +1280,9 @@ pub(super) fn is_flex_container(node: &StyledNode) -> bool {
 }
 
 fn flex_direction(node: &StyledNode) -> FlexDirection {
-    // `column-reverse` is a column too: the legacy flex keeps the forward
-    // order (taffy reverses it), but the axis — and so the measured width
-    // — is the column's (Codex review on PR #7; it read as a row).
+    // `column-reverse` is a column too: its items run backwards, but the
+    // axis — and so the measured width — is the column's (Codex review on
+    // PR #7; it read as a row).
     // `row-reverse` likewise stays a row.
     match node.value("flex-direction") {
         Some(Value::Keyword(keyword)) if keyword == "column" || keyword == "column-reverse" => {
@@ -1246,10 +1293,20 @@ fn flex_direction(node: &StyledNode) -> FlexDirection {
 }
 
 fn justify_content(node: &StyledNode) -> JustifyContent {
-    match node.value("justify-content") {
-        Some(Value::Keyword(keyword)) if keyword == "center" => JustifyContent::Center,
-        Some(Value::Keyword(keyword)) if keyword == "flex-end" => JustifyContent::FlexEnd,
-        Some(Value::Keyword(keyword)) if keyword == "space-between" => JustifyContent::SpaceBetween,
+    let Some(Value::Keyword(keyword)) = node.value("justify-content") else {
+        return JustifyContent::FlexStart;
+    };
+    match keyword.as_str() {
+        "center" => JustifyContent::Center,
+        "flex-end" => JustifyContent::FlexEnd,
+        "start" | "left" => JustifyContent::Start,
+        "end" => JustifyContent::End,
+        // (A column's main axis has no left or right: both are `start`.)
+        "right" if flex_direction(node) == FlexDirection::Row => JustifyContent::End,
+        "right" => JustifyContent::Start,
+        "space-between" => JustifyContent::SpaceBetween,
+        "space-around" => JustifyContent::SpaceAround,
+        "space-evenly" => JustifyContent::SpaceEvenly,
         _ => JustifyContent::FlexStart,
     }
 }

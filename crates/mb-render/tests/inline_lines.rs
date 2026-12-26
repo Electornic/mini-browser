@@ -5199,6 +5199,115 @@ fn a_centred_item_that_is_too_wide_sticks_out_on_both_sides() {
     }
 }
 
+/// The alignment words that aren't of flexbox alone say where items are too, on
+/// both paths: clien's settings button is at the `end` of a box that shows only
+/// what fits, and was past its right side.
+#[test]
+fn items_are_where_any_alignment_word_says() {
+    // One 50px item in a box of 200 by 100: its x and y.
+    for (style, x, y) in [
+        ("justify-content: end", 150.0, 0.0),
+        ("justify-content: right", 150.0, 0.0),
+        ("justify-content: start", 0.0, 0.0),
+        ("justify-content: left", 0.0, 0.0),
+        ("justify-content: space-around", 75.0, 0.0),
+        ("justify-content: space-evenly", 75.0, 0.0),
+        ("flex-direction: column; justify-content: end", 0.0, 50.0),
+        ("flex-direction: column; justify-content: right", 0.0, 0.0),
+        (
+            "flex-direction: row-reverse; justify-content: end",
+            150.0,
+            0.0,
+        ),
+        (
+            "flex-direction: row-reverse; justify-content: start",
+            0.0,
+            0.0,
+        ),
+        ("align-items: end", 0.0, 50.0),
+        ("align-items: self-end", 0.0, 50.0),
+        ("flex-direction: column; align-items: end", 150.0, 0.0),
+        ("flex-wrap: wrap-reverse; align-items: start", 0.0, 0.0),
+        ("flex-wrap: wrap-reverse; align-items: end", 0.0, 50.0),
+        // No room: what is at the end sticks out at the start, and what shares
+        // the room is at the start.
+        ("width: 20px; justify-content: end", -30.0, 0.0),
+        ("width: 20px; justify-content: space-around", 0.0, 0.0),
+    ] {
+        let html = format!(
+            "<div style=\"display: flex; width: 200px; height: 100px; {style}\"><div id=b style=\"flex: none; width: 50px; height: 50px\"></div></div>"
+        );
+        for layout in both_ways(&html, "") {
+            let b = rects(&layout, "b")[0];
+            assert!(
+                (b.x - x).abs() < 0.5 && (b.y - y).abs() < 0.5,
+                "{html}: {b:?}"
+            );
+        }
+    }
+    // Three of 20px share the 140 that are left.
+    for (word, expected) in [
+        ("space-around", [23.3, 90.0, 156.7]),
+        ("space-evenly", [35.0, 90.0, 145.0]),
+    ] {
+        let item = "<div id=b style=\"width: 20px; height: 10px\"></div>";
+        let html = format!(
+            "<div style=\"display: flex; width: 200px; justify-content: {word}\">{}</div>",
+            item.repeat(3)
+        );
+        for layout in both_ways(&html, "") {
+            for (b, x) in rects(&layout, "b").iter().zip(expected) {
+                assert!((b.x - x).abs() < 0.5, "{html}: {b:?}");
+            }
+        }
+    }
+    // An item that isn't stretched is as wide as its text. (With taffy one that
+    // holds only text fills its column yet.)
+    for word in ["start", "baseline"] {
+        let html = format!(
+            "<div style=\"display: flex; flex-direction: column; width: 200px; align-items: {word}\"><div id=b>Hi</div></div>"
+        );
+        let b = rects(&legacy(&html, ""), "b")[0];
+        assert!(b.width < 50.0, "{html}: {b:?}");
+    }
+}
+
+/// A reversed row or column runs backwards from its end, on both paths: only
+/// taffy did. In a box that scrolls, what is too long stays where the scroll
+/// reaches.
+#[test]
+fn a_reversed_container_runs_from_its_end() {
+    let items = "<div id=b style=\"flex: none; width: 50px; height: 50px\"></div>".repeat(3);
+    for (style, expected) in [
+        ("", [150.0, 100.0, 50.0]),
+        ("justify-content: flex-end", [100.0, 50.0, 0.0]),
+        ("justify-content: start", [100.0, 50.0, 0.0]),
+        ("justify-content: end", [150.0, 100.0, 50.0]),
+        ("justify-content: center", [125.0, 75.0, 25.0]),
+        ("justify-content: space-between", [150.0, 75.0, 0.0]),
+        ("gap: 10px", [150.0, 90.0, 30.0]),
+    ] {
+        for (direction, is_row) in [("row-reverse", true), ("column-reverse", false)] {
+            let html = format!(
+                "<div style=\"display: flex; flex-direction: {direction}; width: 200px; height: 200px; {style}\">{items}</div>"
+            );
+            for layout in both_ways(&html, "") {
+                for (b, at) in rects(&layout, "b").iter().zip(expected) {
+                    let main = if is_row { b.x } else { b.y };
+                    assert!((main - at).abs() < 0.5, "{html}: {b:?}");
+                }
+            }
+        }
+    }
+    for (overflow, last) in [("visible", -50.0), ("auto", 0.0)] {
+        let html = format!(
+            "<div style=\"display: flex; flex-direction: column-reverse; height: 100px; overflow-y: {overflow}\">{items}</div>"
+        );
+        let b = rects(&legacy(&html, ""), "b")[2];
+        assert!((b.y - last).abs() < 0.5, "{html}: {b:?}");
+    }
+}
+
 /// One with an `auto` margin across sticks out at the end only (css-flexbox
 /// §8.1), so that the start of a tall dialog can be scrolled to. So does one in
 /// a line of its own that could wrap, and those of a reversed row.

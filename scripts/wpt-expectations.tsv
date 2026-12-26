@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-72 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-128 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -21,7 +21,7 @@ css/css-flexbox/abspos/flex-abspos-staticpos-margin-003.html	FAIL
 css/css-flexbox/abspos/flexbox-abspos-child-001a.html	PASS
 css/css-flexbox/abspos/flexbox-abspos-child-001b.html	PASS
 css/css-flexbox/abspos/flexbox-abspos-child-002.html	FAIL
-css/css-flexbox/abspos/flexbox_absolute-atomic.html	FAIL
+css/css-flexbox/abspos/flexbox_absolute-atomic.html	PASS
 css/css-flexbox/abspos/flexbox_inline-abspos.html	BLANK
 css/css-flexbox/abspos/position-absolute-005.html	PASS
 css/css-flexbox/abspos/position-absolute-006.html	PASS
@@ -263,10 +263,10 @@ css/css-flexbox/flex-container-margin.html	PASS
 css/css-flexbox/flex-container-max-content-001.html	FAIL
 css/css-flexbox/flex-container-min-content-001.html	FAIL
 css/css-flexbox/flex-cross-size-border-box-001.html	PASS
-css/css-flexbox/flex-direction-column-reverse.html	FAIL
+css/css-flexbox/flex-direction-column-reverse.html	PASS
 css/css-flexbox/flex-direction-column.html	PASS
 css/css-flexbox/flex-direction-modify.html	PASS
-css/css-flexbox/flex-direction-row-reverse.html	FAIL
+css/css-flexbox/flex-direction-row-reverse.html	PASS
 css/css-flexbox/flex-direction-row-vertical.html	FAIL
 css/css-flexbox/flex-direction-with-element-insert.html	PASS
 css/css-flexbox/flex-direction.html	PASS
@@ -392,8 +392,8 @@ css/css-flexbox/flexbox-align-self-baseline-horiz-005.xhtml	PASS
 css/css-flexbox/flexbox-align-self-baseline-horiz-006.xhtml	FAIL
 css/css-flexbox/flexbox-align-self-baseline-horiz-007.xhtml	FAIL
 css/css-flexbox/flexbox-align-self-baseline-horiz-008.xhtml	FAIL
-css/css-flexbox/flexbox-align-self-horiz-001-block.xhtml	FAIL
-css/css-flexbox/flexbox-align-self-horiz-001-table.xhtml	FAIL
+css/css-flexbox/flexbox-align-self-horiz-001-block.xhtml	PASS
+css/css-flexbox/flexbox-align-self-horiz-001-table.xhtml	PASS
 css/css-flexbox/flexbox-align-self-horiz-002.xhtml	FAIL
 css/css-flexbox/flexbox-align-self-horiz-003.xhtml	FAIL
 css/css-flexbox/flexbox-align-self-horiz-004.xhtml	FAIL
@@ -483,8 +483,8 @@ css/css-flexbox/flexbox-flex-direction-column.htm	PASS
 css/css-flexbox/flexbox-flex-direction-default.htm	PASS
 css/css-flexbox/flexbox-flex-direction-row-reverse.htm	PASS
 css/css-flexbox/flexbox-flex-direction-row.htm	PASS
-css/css-flexbox/flexbox-flex-flow-001.html	FAIL
-css/css-flexbox/flexbox-flex-flow-002.html	FAIL
+css/css-flexbox/flexbox-flex-flow-001.html	PASS
+css/css-flexbox/flexbox-flex-flow-002.html	PASS
 css/css-flexbox/flexbox-flex-wrap-default.htm	PASS
 css/css-flexbox/flexbox-flex-wrap-flexing-002.html	PASS
 css/css-flexbox/flexbox-flex-wrap-flexing-003.html	FAIL
@@ -561,8 +561,8 @@ css/css-flexbox/flexbox-root-node-001a.html	PASS
 css/css-flexbox/flexbox-root-node-001b.html	PASS
 css/css-flexbox/flexbox-safe-overflow-position-001.html	FAIL
 css/css-flexbox/flexbox-safe-overflow-position-002.html	FAIL
-css/css-flexbox/flexbox-safe-overflow-position-003.html	PASS
-css/css-flexbox/flexbox-safe-overflow-position-004.html	PASS
+css/css-flexbox/flexbox-safe-overflow-position-003.html	FAIL
+css/css-flexbox/flexbox-safe-overflow-position-004.html	FAIL
 css/css-flexbox/flexbox-safe-overflow-position-005.html	FAIL
 css/css-flexbox/flexbox-safe-overflow-position-006.html	FAIL
 css/css-flexbox/flexbox-single-line-clamp-1.html	PASS
@@ -632,7 +632,7 @@ css/css-flexbox/flexbox_block.html	BLANK
 css/css-flexbox/flexbox_box-clear.html	PASS
 css/css-flexbox/flexbox_columns-flexitems-2.html	PASS
 css/css-flexbox/flexbox_columns-flexitems.html	PASS
-css/css-flexbox/flexbox_direction-column-reverse.html	FAIL
+css/css-flexbox/flexbox_direction-column-reverse.html	PASS
 css/css-flexbox/flexbox_direction-column.html	PASS
 css/css-flexbox/flexbox_direction-row-reverse.html	PASS
 css/css-flexbox/flexbox_display.html	PASS
@@ -738,8 +738,8 @@ css/css-flexbox/flexbox_flex-natural-variable-zero-basis.html	FAIL
 css/css-flexbox/flexbox_flex-natural.html	PASS
 css/css-flexbox/flexbox_flex-none-wrappable-content.html	PASS
 css/css-flexbox/flexbox_flex-none.html	PASS
-css/css-flexbox/flexbox_flow-column-reverse-wrap-reverse.html	FAIL
-css/css-flexbox/flexbox_flow-column-reverse-wrap.html	FAIL
+css/css-flexbox/flexbox_flow-column-reverse-wrap-reverse.html	PASS
+css/css-flexbox/flexbox_flow-column-reverse-wrap.html	PASS
 css/css-flexbox/flexbox_flow-column-wrap-reverse.html	PASS
 css/css-flexbox/flexbox_flow-column-wrap.html	PASS
 css/css-flexbox/flexbox_flow-row-wrap-reverse.html	PASS
@@ -759,18 +759,18 @@ css/css-flexbox/flexbox_justifycontent-end-rtl.html	PASS
 css/css-flexbox/flexbox_justifycontent-end.html	PASS
 css/css-flexbox/flexbox_justifycontent-flex-end.html	PASS
 css/css-flexbox/flexbox_justifycontent-flex-start.html	FAIL
-css/css-flexbox/flexbox_justifycontent-left-001.html	FAIL
-css/css-flexbox/flexbox_justifycontent-left-002.html	FAIL
-css/css-flexbox/flexbox_justifycontent-right-001.html	FAIL
-css/css-flexbox/flexbox_justifycontent-right-002.html	FAIL
+css/css-flexbox/flexbox_justifycontent-left-001.html	PASS
+css/css-flexbox/flexbox_justifycontent-left-002.html	PASS
+css/css-flexbox/flexbox_justifycontent-right-001.html	PASS
+css/css-flexbox/flexbox_justifycontent-right-002.html	PASS
 css/css-flexbox/flexbox_justifycontent-spacearound-negative.html	PASS
-css/css-flexbox/flexbox_justifycontent-spacearound-only.html	FAIL
-css/css-flexbox/flexbox_justifycontent-spacearound.html	FAIL
+css/css-flexbox/flexbox_justifycontent-spacearound-only.html	PASS
+css/css-flexbox/flexbox_justifycontent-spacearound.html	PASS
 css/css-flexbox/flexbox_justifycontent-spacebetween-negative.html	PASS
 css/css-flexbox/flexbox_justifycontent-spacebetween-only.html	PASS
 css/css-flexbox/flexbox_justifycontent-spacebetween.html	PASS
-css/css-flexbox/flexbox_justifycontent-start-rtl.html	FAIL
-css/css-flexbox/flexbox_justifycontent-start.html	FAIL
+css/css-flexbox/flexbox_justifycontent-start-rtl.html	PASS
+css/css-flexbox/flexbox_justifycontent-start.html	PASS
 css/css-flexbox/flexbox_justifycontent-stretch.html	PASS
 css/css-flexbox/flexbox_margin-auto-overflow.html	PASS
 css/css-flexbox/flexbox_margin-auto.html	FAIL
@@ -778,7 +778,7 @@ css/css-flexbox/flexbox_margin-left-ex.html	FAIL
 css/css-flexbox/flexbox_margin.html	PASS
 css/css-flexbox/flexbox_nested-flex.html	FAIL
 css/css-flexbox/flexbox_object.html	PASS
-css/css-flexbox/flexbox_order-abspos-space-around.html	FAIL
+css/css-flexbox/flexbox_order-abspos-space-around.html	PASS
 css/css-flexbox/flexbox_order-box.html	FAIL
 css/css-flexbox/flexbox_order-noninteger-invalid.html	BLANK
 css/css-flexbox/flexbox_order.html	FAIL
