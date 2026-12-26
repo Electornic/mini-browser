@@ -750,11 +750,24 @@ fn back_and_forward_show_the_pages_own_address() {
     page.js
         .execute("history.pushState(null, '', '/c/2')")
         .unwrap();
-    let type_there = WindowInput {
-        focus_address_bar: true,
-        typed: "x".into(),
+    let typed = |text: &str| WindowInput {
+        typed: text.into(),
         ..WindowInput::default()
     };
-    assert_eq!(act(&mut page, type_there), "x");
+    let ime = |event| WindowInput {
+        ime: vec![event],
+        ..WindowInput::default()
+    };
+    let to_bar = WindowInput {
+        focus_address_bar: true,
+        ..WindowInput::default()
+    };
+    act(&mut page, to_bar);
+    assert_eq!(act(&mut page, typed("x")), "x");
+    act(&mut page, ime(ImeEvent::Preedit("한".into(), None)));
     assert_eq!(act(&mut page, back()), at("/c"));
+    // What is typed on replaces it, to another document as well.
+    assert_eq!(act(&mut page, ime(ImeEvent::Commit("한".into()))), "한");
+    assert_eq!(act(&mut page, back()), at("/b"));
+    assert_eq!(act(&mut page, typed("y")), "y");
 }

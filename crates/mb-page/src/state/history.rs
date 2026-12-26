@@ -91,6 +91,7 @@ impl BrowserState {
         if let Some(previous) = self.back_stack.pop() {
             self.forward_stack.push(self.snapshot());
             self.restore_entry(previous);
+            self.take_address_bar();
         }
     }
 
@@ -102,6 +103,7 @@ impl BrowserState {
         if let Some(next) = self.forward_stack.pop() {
             self.back_stack.push(self.snapshot());
             self.restore_entry(next);
+            self.take_address_bar();
         }
     }
 
@@ -116,13 +118,24 @@ impl BrowserState {
         };
         let before = fragment(&self.current_url);
         self.sync_url_from_js();
-        // (Also over what is being typed there, as for another document.)
         if let Some(url) = &self.current_url {
             self.address_input = url.to_string();
         }
-        self.address_bar_selected = false;
+        self.take_address_bar();
         if fragment(&self.current_url) != before {
             self.indicate_fragment();
+        }
+    }
+
+    /// The bar has the address of where back or forward went, not what was
+    /// being typed or composed there: with the keys still in it, the next
+    /// ones replace it.
+    fn take_address_bar(&mut self) {
+        self.address_composing = 0;
+        self.address_bar_selected = self.address_bar_focused;
+        // Not typed, for a load still on its way.
+        if let Some(pending) = &mut self.pending_navigation {
+            pending.bar = self.address_input.clone();
         }
     }
 
