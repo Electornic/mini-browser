@@ -29,7 +29,7 @@
 | 폼 | `try_submit_form` ([lifecycle.rs](../crates/mb-page/src/state/lifecycle.rs)) | ✅ G1: POST(`application/x-www-form-urlencoded`) → `NavigationRequest` → `load_remote_document_request`. 303 은 ureq 가 GET 으로 따라감. method 는 get/post/dialog 만(그 외 GET). 폼 데이터 수집도 고침: 체크 안 된 checkbox/radio·submit 버튼·disabled 제외, `<select>` 선택값, 손 안 댄 `<textarea>` 텍스트 |
 | 입력 요소 | `<input>` · `<textarea>` 포커스·캐럿·편집 | ✅ G1: password 는 `•` 로 그림(`field_display_value`, 캐럿도 같은 텍스트 기준), checkbox/radio 13px 상자 + 체크 표시, 클릭·`<label>` 클릭으로 토글(radio 는 같은 form·name 그룹 해제, `input`/`change` 발화, preventDefault 존중). `<select>` 고르기는 아직 |
 | 안정 판단 | `JsRuntime::has_pending_work()` + `BrowserState::has_pending_navigation()` | ✅ G1: `JsRuntime::next_timer_deadline()` / `clock_now_ms()` 추가 → settle 이 "50ms 안에 올 타이머"만 기다림 |
-| 대화상자 | ✅ G1 `js/dialogs.rs`: `alert`/`confirm`(→false)/`prompt`(→null)/`window.open`(→null — 사람 창에서는 탭을 연다, [tabs.md](tabs.md)), 호출 기록 → 관찰의 `dialog:` 줄 | — |
+| 대화상자 | ✅ G1 `js/dialogs.rs`: `alert`/`confirm`(→false)/`prompt`(→null)/`window.open`(누름 없이 부른 것 → null, [tabs.md](tabs.md)), 호출 기록 → 관찰의 `dialog:` 줄 | — |
 | 인라인 핸들러 | ✅ G1: HTML `onclick="…"` 등 `on*` 속성을 문서 설치 시 리스너로 컴파일 (`this`=요소, `event` 인자, `return false` = preventDefault). 그 전엔 **속성 핸들러가 전혀 실행되지 않았음** | 나중에 `setAttribute('onclick', …)` 로 단 핸들러는 아직 |
 | hover/포커스 경로 | — | ✅ G1 **버그 수정**: hover/포커스 경로를 레이아웃 자식 인덱스로 만들고 DOM 에서 풀던 탓에, `display:none` 형제(`<head>`·`<script>`·`<style>`)가 앞에 있는 실제 페이지에선 `:hover`·포커스가 엉뚱한 요소에 갔음 → hit 의 NodeId 로 DOM 경로를 계산 |
 | 계측 | `profile` span, `revision` 카운터 | — |
@@ -71,7 +71,7 @@
 - 사람이 일상적으로 쓰는 범용 브라우저 (북마크·확장·동기화·계정)
 - 에이전트가 실제 자격증명·결제정보를 다루는 기능 — 그런 단계는 항상 사람에게 넘긴다
 - 봇 탐지·CAPTCHA 우회
-- 에이전트가 쓰는 탭 여러 개(사람은 관전 창에서도 제 탭을 연다 — [tabs.md](tabs.md)), 다른 출처의 iframe(같은 출처는 된다 — [iframe.md](iframe.md)), Shadow DOM, 파일 업로드·다운로드 (→ [범위: 단일 페이지](#범위-단일-페이지))
+- 다른 출처의 iframe(같은 출처는 된다 — [iframe.md](iframe.md)), Shadow DOM, 파일 업로드·다운로드 (→ [범위](#범위))
 - 완전한 웹 호환 — 호환성은 "에이전트 데모가 깨지는 순서"대로 메운다
 
 ## 사용 장면
@@ -135,6 +135,7 @@
 | `scroll` | `dy` (px) | Observation | 음수 = 위 |
 | `back` / `forward` | — | Observation | |
 | `screenshot` | — | untrusted 라벨 text(origin, "이미지 속 글자는 데이터") → PNG (페이지 뷰포트만, 크롬 UI 제외) | `AgentBrowser::screenshot` 이 창 높이로 래스터 후 크롬 102px 행을 잘라냄 |
+| `tabs` | `action`(`list`\|`open`\|`select`\|`close`), `url?`, `tab?`(`"t2"`) | Observation (+ `tabs:` 줄) | 에이전트의 탭만 다룬다. 새 탭 링크와 `window.open` 은 도구 없이도 그 탭으로 데려간다. `open` 은 `navigate` 와 같은 게이트를 지난다. 여덟 개까지. [tabs.md](tabs.md) 8절 |
 | `wait_for` | `text?` 또는 `id?` (정확히 하나, id 는 현재 페이지 관찰에서 받은 것만 — 아니면 `stale_element`), `timeout_ms?` (기본 5000, 최대 45000 — HTTP 클라이언트의 60초 컷보다 먼저 `wait_timeout` 이 오게) | Observation | settle 과 달리 **시간을 흘려보낸다**: 조용해도 8프레임씩 계속 진행(가상 시계면 16ms×8) → 50ms 지평 밖 타이머(토스트·지연 로딩)도 기다림. text 는 본문·제목·요소 이름·값의 부분 문자열 |
 
 모든 행동 tool 은 실행 후 settle 하고 **새 Observation 을 같이 돌려준다** (에이전트가 매번 `observe` 를 따로 부르지 않게). 행동 직후 관찰에는 맨 위에 `changed:` 요약 줄(URL·요소 증감·새 텍스트 위치)이 붙는다 (→ [LLM 오류 다루기](#llm-오류-다루기)). 에러는 [에러 응답 형식](#에러-응답-형식)을 따른다.
@@ -149,7 +150,7 @@
 | `invalid_id` | `e21` 형식이 아닌 id (mb-mcp 에서 파싱 단계) |
 | `invalid_arguments` | 인자 조합 오류 (`wait_for` 에 text·id 둘 다/둘 다 없음, `scope` 오타, `dy` 무한대) |
 | `wait_timeout` | `wait_for` 시간 초과 — 그 시점 관찰을 함께 반환 |
-| `wait_interrupted` | `wait_for` 중에 페이지가 한 것을 사람이 승인해서 기다림이 끝났고, 기다리던 것은 아직 없음 — 그 시점 관찰을 함께 반환. 아직 필요하면 다시 부른다 |
+| `wait_interrupted` | `wait_for` 중에 페이지가 한 것을 사람이 승인했거나 물음이 그 탭과 함께 없어져서 기다림이 끝났고, 기다리던 것은 아직 없음 — 그 시점 관찰을 함께 반환. 아직 필요하면 다시 부른다 |
 | `not_interactable` | 노드는 있지만 사람이 지금 누를 수 없음 — 아무것도 누르지 않음. 사유: 그려지지 않음·크기 0, `visibility: hidden`(닫힌 메뉴 등), `inert`, 클립으로 가려짐(캐러셀·스크롤 상자·sr-only), 뷰포트 가로 밖(엔진에 가로 스크롤 없음), **다른 요소가 그 점을 덮음**(가로챈 클릭 — WebDriver 의 "element click intercepted"). 사유마다 다음 행동 힌트가 다르다. 덮은 요소의 이름·링크 URL 은 페이지 문자열이라 **별도 untrusted content item** 으로만 ([누를 수 있는지](#누를-수-있는지-호환성-4차-1단계), 2026-11-28~29 호환성 4차 1단계) |
 | `handoff_required` | 비밀번호 필드 입력 등 사람이 해야 하는 단계 (headless) |
 | `approval_pending` | 승인 카드가 떠 있는 동안 들어온 다른 호출 (window + `ask`). message 가 무슨 카드인지 말함 |
@@ -158,6 +159,11 @@
 | `paused` | 사람이 창의 ⋮ 메뉴로 에이전트를 일시정지함 — 아무것도 실행 안 됨. 호출은 최대 45초 기다렸다가(`still_waiting` 과 같은 시간) 이 코드로 답하고, **같은 tool·같은 인자로 다시 부르면 재개될 때까지 이어서 기다린다**. 재개되면 붙어 있던 호출이 그때의 페이지에서 실행된다 ([⋮ 메뉴](#-메뉴-사람의-조종석)) |
 | `person_away` | 사람이 관전 창의 자기 탭에 가 있음 — 아무것도 실행 안 됨. `paused` 와 같은 길이다: 최대 45초 기다렸다가 이 코드로 답하고, 같은 tool·같은 인자로 다시 부르면 이어서 기다리고, 사람이 돌아오면 실행된다. 문구는 사람이 다른 탭에 있다는 것만 말하고 어느 탭인지는 말하지 않는다 ([탭](tabs.md#사람이-다른-탭에-있을-때)) |
 | `page_changed` | 관전 창에서, 호출이 돌기 전에 에이전트의 페이지가 다른 것으로 바뀜 — 실행하지 않고 지금 관찰을 함께 반환. 사람이 다른 탭에 있는 동안 기다리던 호출이거나, id 가 없는 호출(`press`·`back`·`forward`, id 없는 `scroll`)이 왔을 때 페이지가 에이전트가 마지막으로 본 문서가 아니거나 다음 것이 오는 중이었던 것이다. 본 적 없는 폼에 Enter 가 들어가지 않게 한다. id 가 있는 호출도, 새 페이지의 결과가 아무에게도 가지 못했으면(승인 카드가 `still_waiting` 으로 답한 뒤 사람이 승인한 때) 같다: 앞 페이지의 id 가 여기서는 다른 요소일 수 있다 |
+| `tab_switched` | 호출이 에이전트가 마지막으로 본 탭을 두고 한 것인데 지금은 다른 탭에 있음(사람이 에이전트의 탭을 바꿨거나 페이지가 탭을 닫음) — 실행하지 않고 지금 탭의 관찰을 함께 반환. `observe`·`screenshot`·`tabs` 는 그대로 돈다. `wait_for` 는 기다리는 동안 탭이 바뀌면 이 코드로 끝난다. 힌트가 호출이 안 돈 것인지, 기다림이 끝난 것인지, 사람에게 물은 데까지 돈 것인지를 말한다 |
+| `tab_closed` | 위와 같은데 사람이 그 탭을 닫음. 사람이 물음에 답하기 전에 그 탭이 닫힌 것도 이 코드이고(호출은 거기까지 돌았다), 물은 것은 보내지 않았으며 거절로 기억하지 않는다 |
+| `unknown_tab` | `tabs` 의 `tab` 이 에이전트에게 없는 번호. 사람의 탭도 이렇게 답한다(사람 탭의 번호는 어디에도 안 나온다) |
+| `tab_stays_open` | `tabs close` 로 시작한 탭을 닫으려 함 |
+| `too_many_tabs` | 에이전트의 탭이 이미 여덟 개 |
 | `taken_over` | 승인 카드에서 사람이 "I'll do it myself" 를 고르고, 그 단계를 창에서 직접 한 뒤 **넘겨줌**(2026-11-22 D4). 지금 페이지 관찰 + 넘겨받은 순간부터의 `changed:` + trusted note 를 함께 반환 — 단계는 끝났으니 반복하지 말고 그 관찰에서 이어 갈 것 ([넘겨주기](#넘겨주기와-거절-영수증-보드-9)) |
 | `handoff_declined` | 넘겨받기 카드에서 사람이 Cancel |
 | `approval_denied` | 사람이(또는 `--approve deny` 가) 위험 행동을 거절. 넘겨받은 뒤 사람이 "I won't do it" 을 눌러도 이 코드 (+ 관찰) |
@@ -302,7 +308,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 ### 정책 게이트
 
 - **판정하지 않는 것(2026-12-06 확인)**: 페이지 스크립트의 `fetch`·XHR·`sendBeacon` 은 이 게이트를 지나지 않는다 — `--approve deny` 도 `--allow-origin` 도 막지 못한다. 설계: [페이지 요청 정책](page-request-policy.md).
-- **위치**: `BrowserState` 의 이동 진입점 세 곳 — `navigate` (주소창), `navigate_to_href` (링크 클릭), `try_submit_form` (폼 제출). 지금은 `location.href =` setter 가 없어서, 사람 창의 새 탭(`state/new_tabs.rs` `may_send` — 연 페이지의 게이트에 묻는다)을 더하면 이것이 전부다. **앞으로 JS 이동 경로를 추가할 때도 반드시 같은 `policy::check` 를 통과**시킨다 (AGENTS.md 규칙으로 승격).
+- **위치**: `BrowserState` 의 이동 진입점 세 곳 — `navigate` (주소창), `navigate_to_href` (링크 클릭), `try_submit_form` (폼 제출). 지금은 `location.href =` setter 가 없어서, 새 탭(`state/new_tabs.rs` `may_send` — 연 페이지의 게이트에 묻는다)을 더하면 이것이 전부다. **앞으로 JS 이동 경로를 추가할 때도 반드시 같은 `policy::check` 를 통과**시킨다 (AGENTS.md 규칙으로 승격).
 - **리다이렉트 hop 도 같은 게이트**: 네비게이션 fetch 는 ureq 의 자동 리다이렉트를 끄고(`net::fetch_without_redirects`) 3xx 를 한 hop 씩 따라가며(`navigation::load_remote_document_guarded`), 매 hop 을 워커 스레드의 `HopGuard`(정책 사본)로 판정한다. cross-origin 여부는 **이동을 시작한 페이지** 기준. 303 → GET, 301/302 의 POST → GET, 307/308 은 method·body 유지(= Submit 으로 판정). 거절된 hop 은 **요청 자체를 하지 않고** 페이지·히스토리도 그대로 둔다 (에러 페이지 없음). 워커의 판정은 메인 스레드에서 `policy_events` 와 거절 기억에 합쳐진다. — 이전엔 첫 URL 만 판정해서, 같은 origin 링크/POST 가 302/307 로 다른 origin 에 튀면 allow-list·승인을 통째로 우회했고 307 이면 POST body 까지 넘어갔다 (G1 직후 자동 보안 리뷰로 발견).
 - **판정 대상**: 입력 출처가 Agent 인 행동만. 사람이 창에서 직접 한 행동은 게이트를 통과한다. 출처는 합성 `WindowInput` 에 붙은 태그가 이벤트 디스패치 → 이동 진입점까지 전파된다 (같은 프레임의 클릭이 일으킨 이동이면 Agent 출처). 에이전트 클릭이 일으킨 페이지 JS 가 이동을 시키는 경우도 그 프레임 안이면 Agent 출처로 본다.
   - **"사람이 한 행동" 은 누름과 키뿐이다**(2026-12-23). 사람의 누름·놓음·키가 바로 일으킨 이벤트(`click`·`input`·`change`·`focus`·`blur`·한글 조합) 안에서 시작된 이동만 사람 것이다. 사람 프레임이라도 포인터가 지나가거나(`pointermove`), 들어오고 나가거나(`over`·`enter`·`out`·`leave`), 스크롤이 일으킨 것은 타이머가 일으킨 것과 똑같이 게이트에 묻는다. 멈춘 포인터 밑에 페이지가 요소를 놓기만 해도 `pointerenter` 가 나고, 사람의 마우스가 없으면 사람 프레임은 에이전트가 마지막에 누른 자리를 싣기 때문이다. 전에는 그 안의 `form.submit()` 이 `deny`·허용 사이트·거절 기억을 모두 비켜 갔다.
@@ -322,7 +328,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
     - **Approve** → `BrowserState::resolve_held(true)` 가 보관한 요청을 **에이전트 출처로** 시작(리다이렉트 hop 도 계속 게이트) → settle → 원래 행동의 결과 관찰로 응답.
     - **Deny** → 거절 기억에 넣고 `approval_denied`.
     - **보관과 카드는 늘 짝이다**(2026-12-23). 카드가 떠 있으면 보관은 그 하나뿐이고, 카드의 글은 보관한 이동에서 만든다. 그래서 답은 늘 카드에 보인 것에 대한 답이다.
-      - 카드가 떠 있는 동안 페이지가 다른 위험한 이동을 시작하면 **덮지 않고 버린다**. 전에는 나중 것이 보관을 덮어서, 카드는 `POST /signup` 인데 승인하면 다른 요청이 나가고 거절하면 다른 것이 거절 기억에 들어갔다. 카드가 뜨기 전, 같은 호출 안에서 둘이 나면 **나중 것을 묻는다**. 브라우저에서도 나중에 시작한 이동이 앞의 것을 대신하고, 자동 저장 다음에 나오는 제출이 이렇게 물음이 된다. 물을 것 없이 바로 가는 링크나 검색 폼도 마찬가지로 앞의 물음을 거둔다(떠난 페이지의 카드를 띄우지 않는다). 단, 순서보다 급이 먼저다(`FrameAddress::rank`): 페이지가 가는 것 > 새 탭(`_blank`, 없는 이름. 갈 창이 없어 페이지가 대신 간다) > 프레임으로 보내는 것(보내면서 하는 집계. 숨은 프레임은 문서를 안 싣고 페이지가 대신 간다). 그래서 제출이 뒤따르는 광고 창에 밀리지 않고, 누른 새 탭 링크가 집계나 프레임으로 가는 자동 저장에 밀리지 않는다. 거꾸로 페이지로 가는 자동 저장 뒤에 누른 새 탭 링크는 자동 저장에 밀리고, 프레임으로 가는 제출은 뒤따르는 새 탭 링크에 밀리고, 숨은 프레임으로 가는 링크나 검색 폼은 보내면서 하는 집계(물음거리)에 밀린다(누가 누른 것인지 안 가르므로). 새 탭 둘은 서로를 대신하지 않으므로 제출이 링크에 안 밀린다. 또 `submit` 처리기가 부른 이동은 그 제출보다 앞의 것이다(`BrowserState::order`. 처리기가 한 다른 일은 그대로 돈다). 프레임 안에서도 같은 규칙이고, 물을 것 없이 다른 프레임으로 가는 것은 둘 다 둔다. 누가 누른 것인지는 가리지 않는다. 처리기, `await` 뒤, `el.click()` 까지 따라가며 가르는 규칙은 빈틈이 끝없이 나와서 뺐다(리뷰 19·20차). 같은 행동의 다른 이동이 묻지도 않고 거절됐으면 승인한 결과에 `note:` 로 알린다. 물을 것 없이 이미 나간 이동은 뒤의 것이 바꾸지 못한다. 페이지가 가는 중이면 그 뒤의 물음거리는(에이전트의 `navigate` 도) 묻지 않고 버린다. 가는 중인 바로 그 요청을 한 번 더 내는 것만 알리지 않는다. 없어졌거나 다른 문서를 싣는 중인 프레임으로 보내는 것도 묻지 않고, 앞의 물음을 거두지도 않는다. 보관한 뒤에 그 문서나 프레임이 떠났으면 카드를 띄우기 직전에 버린다(`drop_stale_held`). 못 여는 링크(`tel:`, 앱 주소, 틀린 주소)는 프레임 안의 것도 브라우저처럼 페이지를 그대로 두고, 관찰의 `console:` 줄과 상태 문구로만 알린다(페이지가 가는 중이거나 `not sent: …` 가 떠 있으면 문구는 안 덮는다). `javascript:void(0)` 처럼 아무 일도 안 하는 것은 처리기를 단 단추라 말없이 두고, 할 일이 적힌 것은 여기서 안 돌므로 알린다(코드는 안 적는다). 전에는 페이지를 오류 페이지로 바꿔서, 같은 누름에서 나온 제출이 물음도 없이 사라졌다. 묻지 않은 것은 어느 쪽이든 안 보냈다고 알린다.
+      - 카드가 떠 있는 동안 페이지가 다른 위험한 이동을 시작하면 **덮지 않고 버린다**. 전에는 나중 것이 보관을 덮어서, 카드는 `POST /signup` 인데 승인하면 다른 요청이 나가고 거절하면 다른 것이 거절 기억에 들어갔다. 카드가 뜨기 전, 같은 호출 안에서 둘이 나면 **나중 것을 묻는다**. 브라우저에서도 나중에 시작한 이동이 앞의 것을 대신하고, 자동 저장 다음에 나오는 제출이 이렇게 물음이 된다. 물을 것 없이 바로 가는 링크나 검색 폼도 마찬가지로 앞의 물음을 거둔다(떠난 페이지의 카드를 띄우지 않는다). 단, 순서보다 급이 먼저다(`FrameAddress::rank`): 페이지가 가는 것 > 새 탭(`_blank`, 없는 이름. 허락받으면 그 탭이 열리고 페이지는 남는다) > 프레임으로 보내는 것(보내면서 하는 집계. 숨은 프레임은 문서를 안 싣고 페이지가 대신 간다). 그래서 제출이 뒤따르는 광고 창에 밀리지 않고, 누른 새 탭 링크가 집계나 프레임으로 가는 자동 저장에 밀리지 않는다. 거꾸로 페이지로 가는 자동 저장 뒤에 누른 새 탭 링크는 자동 저장에 밀리고, 프레임으로 가는 제출은 뒤따르는 새 탭 링크에 밀리고, 숨은 프레임으로 가는 링크나 검색 폼은 보내면서 하는 집계(물음거리)에 밀린다(누가 누른 것인지 안 가르므로). 새 탭 둘은 서로를 대신하지 않으므로 제출이 링크에 안 밀린다. 또 `submit` 처리기가 부른 이동은 그 제출보다 앞의 것이다(`BrowserState::order`. 처리기가 한 다른 일은 그대로 돈다). 새 탭으로 가는 것과 이 페이지에서 가는 것은 둘 다 물을 것일 때만 겨룬다(하나가 그냥 가면 다른 하나는 그대로 묻는다). 프레임 안에서도 같은 규칙이고, 물을 것 없이 다른 프레임으로 가는 것은 둘 다 둔다. 누가 누른 것인지는 가리지 않는다. 처리기, `await` 뒤, `el.click()` 까지 따라가며 가르는 규칙은 빈틈이 끝없이 나와서 뺐다(리뷰 19·20차). 같은 행동의 다른 이동이 묻지도 않고 거절됐으면 승인한 결과에 `note:` 로 알린다. 물을 것 없이 이미 나간 이동은 뒤의 것이 바꾸지 못한다. 페이지가 가는 중이면 그 뒤의 물음거리는(에이전트의 `navigate` 도) 묻지 않고 버린다. 가는 중인 바로 그 요청을 한 번 더 내는 것만 알리지 않는다. 없어졌거나 다른 문서를 싣는 중인 프레임으로 보내는 것도 묻지 않고, 앞의 물음을 거두지도 않는다. 보관한 뒤에 그 문서나 프레임이 떠났으면 카드를 띄우기 직전에 버린다(`drop_stale_held`). 못 여는 링크(`tel:`, 앱 주소, 틀린 주소)는 프레임 안의 것도 브라우저처럼 페이지를 그대로 두고, 관찰의 `console:` 줄과 상태 문구로만 알린다(페이지가 가는 중이거나 `not sent: …` 가 떠 있으면 문구는 안 덮는다). `javascript:void(0)` 처럼 아무 일도 안 하는 것은 처리기를 단 단추라 말없이 두고, 할 일이 적힌 것은 여기서 안 돌므로 알린다(코드는 안 적는다). 전에는 페이지를 오류 페이지로 바꿔서, 같은 누름에서 나온 제출이 물음도 없이 사라졌다. 묻지 않은 것은 어느 쪽이든 안 보냈다고 알린다.
       - **물을 수 있는 호출이 없을 때도 버린다**(`BrowserState::can_ask`): 호출과 호출 사이의 창 프레임, 화면 찍기, 거절한 뒤, 사람이 넘겨받은 동안, `--start-url` 을 여는 동안. (시작 페이지에서 안 보낸 것은 그 결과를 아무도 못 보므로 다음 결과에 붙인다.) 전에는 카드 없이 보관만 남고 결과는 성공으로 나갔다. 카드가 홀로 뜨는 것은 [탭](tabs.md#승인-카드는-탭에-붙는다)에서 만든다.
       - 버린 이동은 거절이 아니라서 **기억하지 않는다**. 사람에게는 상태 문구 `not sent: …` 로, 에이전트에게는 다음 관찰의 `dialog: not sent "…"` 줄로 알린다. 쿼리에 폼 값이 실릴 수 있어 출처와 경로만 적고, 페이지가 되풀이해도 관찰 하나에 한 번이다. 카드에 떠 있는 바로 그 요청을 페이지가 한 번 더 보내는 것(`onclick` 의 `form.submit()` 과 기본 동작)은 같은 물음이라 알리지 않고, 나중에 나간 주소(승인했거나 사람이 직접 보냄)는 이 줄에서 뺀다.
       - **승인한 이동이 내려앉은 페이지가 또 위험한 이동을 하면**(자동 제출) 카드가 이어서 뜨고 **같은 호출이 계속 기다린다**(`Waiting::Approval { follow_up: true }`). 새 카드는 방금 누른 Approve 자리에 뜨므로, 그려진 뒤 1초 동안 단추가 흐리고 아무 답도 안 받는다(`CARD_REST`. 5a단계부터는 처음 뜬 카드, 비밀번호 카드, "Your turn" 도 그렇고, 창이 아직 안 그린 카드는 아무 답도 안 받는다. 카드가 사라진 자리의 누름도 1초 동안 페이지에 안 간다). 두 번 누르기가 못 본 물음의 답이 되지 않게 하려는 것이다. 45초 `still_waiting` 은 새 카드가 떠도 다시 재지 않는다. 호출은 처음부터 기다리고 있었기 때문이다(`Parked.since`). 승인한 것이 나간 뒤 그 호출이 오류로 끝나면(이어서 뜬 카드를 거절함, 넘겨받음, 내려앉은 페이지의 요청이 전에 거절한 것임, 리다이렉트가 막힘) message 가 "앞서 승인한 행동은 실행됐다"고 덧붙인다. 승인한 것을 돌리다 엔진이 패닉하면 "이미 나갔을 수 있다"고 적는다. 에이전트가 통째로 안 된 줄 알고 다시 하지 않게 하려는 것이다.
@@ -348,13 +354,13 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 - 예외: 현재 origin 이 **로컬 개발 호스트**(`localhost`, `127.0.0.1`, `[::1]`, `*.localhost`, `*.test`)이고 `--approve auto` 이거나 사람이 승인 카드에서 허용하면, 에이전트가 테스트 계정 비밀번호를 입력할 수 있다.
 - 어떤 경우에도 관찰·로그·스크린샷에 비밀번호 값은 남기지 않는다 (관찰은 길이만, 로그는 `"<redacted>"`, 화면은 마스킹 — 마스킹 렌더는 G1 엔진 보강).
 
-### 범위: 단일 페이지
+### 범위
 
 | 상황 | 처리 |
 |---|---|
-| 탭 여러 개 | 에이전트에게는 없음. 에이전트의 페이지는 항상 1개다. 관전 창에서 사람은 그 옆에 제 탭을 열 수 있고, 에이전트는 그 탭들을 모른다. 사람이 거기 있는 동안 호출은 기다린다(`person_away`) — [tabs.md](tabs.md) 8절 |
-| `target=_blank` 링크 | 같은 페이지에서 이동(사람 창에서는 새 탭 — [tabs.md](tabs.md) 7절. 관전 창에서 사람이 누르면 사람의 새 탭). 단 같은 호출에서 페이지가 가는 물음은 못 민다([정책 게이트](#정책-게이트)). 관찰에 `opens_new_tab` 표시는 하지 않음 |
-| `window.open` | shim: `null` 반환 + 관찰의 `dialogs` 에 기록. 사람 창에서는 누름 하나에 탭 하나를 연다([tabs.md](tabs.md) 7절) |
+| 탭 여러 개 | 에이전트는 제 탭을 여덟 개까지 갖고 한 번에 하나에서 일한다(`tabs`). 관전 창에서 사람은 그 옆에 제 탭을 열 수 있고, 에이전트는 그 탭들을 모른다. 사람이 거기 있는 동안 호출은 기다린다(`person_away`) — [tabs.md](tabs.md) 8절 |
+| `target=_blank` 링크 | 새 탭에서 열리고 에이전트가 그리로 간다([tabs.md](tabs.md) 7절. 관전 창에서 사람이 누르면 사람의 새 탭). 원래 페이지는 남아 있으므로 그 페이지가 같은 호출에서 제출한 것도 나가거나 묻는다. 누르기 전 관찰에 `opens_new_tab` 표시는 하지 않음 |
+| `window.open` | 누름 하나에 탭 하나를 연다([tabs.md](tabs.md) 7절). 누름 없이 부르면 `null` 반환 + 관찰의 `dialogs` 에 기록 |
 | `alert` / `confirm` / `prompt` | shim (G1): 블로킹 없이 즉시 반환 — `alert` → undefined, `confirm` → **false** (안전한 쪽), `prompt` → null. 호출 내용은 관찰의 `dialogs` 에 기록 (untrusted) |
 | 다운로드 (HTML 이 아닌 응답) | 이동 에러로 처리 (기존 `unexpected content type` 경로) |
 | 같은 출처 iframe | 그리고 읽고 클릭·입력한다. 프레임 안 스크립트는 아직 안 돈다 ([iframe.md](iframe.md)) |
@@ -379,7 +385,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 - **클릭 라우팅** (`window_mode::route_menu_input`, 순수 함수라 단위 테스트): ⋮ 버튼 클릭 = 열기/닫기. 열린 동안의 클릭은 **페이지·패널에 절대 안 간다**: 항목이면 실행, 메뉴 안 빈 곳이면 무시, 바깥이면 닫기. 메뉴 위에 마우스가 있으면 페이지 hover 도 끈다. ⋮ 클릭 자체도 페이지(`BrowserState`)에 넘기지 않아 `menu (todo)` 상태 문구가 안 뜬다.
 - **열림 유지**: Pause/Resume·Record/Stop 은 명령이라 누르면 닫힌다(Record 가 실패하면 열린 채 "couldn't start" 를 보여 줌). 승인 모드 세그먼트는 컨트롤이라 열린 채로 남아 바뀐 선택을 보여 준다. What the agent sees 는 메뉴를 닫고 뷰어를 연다.
 - **Escape**: 메뉴가 열려 있으면 닫기만 하고 페이지엔 안 간다. 관전 창은 이제 Escape 로 **창이 꺼지지 않는다** — `mb_shell::window::run_tabs` 가 Escape 를 `WindowInput::escape_pressed` 로 준다(재생 창만 그대로 Escape = 종료. `mb-shell` 도 탭이 생긴 뒤로는 안 닫힌다 — [tabs.md](tabs.md)). 에이전트 세션을 쥔 창이 키 하나로 닫혀 이후 호출이 전부 `browser_closed` 가 되던 함정이기도 했다. 메뉴·뷰어가 없을 때 Escape 는 사람의 키 입력으로 페이지에 간다.
-- **사람 전용**: 메뉴·패널의 조작은 `overlay::Control`(Pause / Resume / Approve(mode) / StartRecording / StopRecording) → `Worker::{pause, resume, set_approve_mode, start_recording, stop_recording}` 로만 간다. 뷰어 조작은 `overlay::WindowAction` — 창 안에서 끝나고 worker 에도 안 간다. `worker::Request` 에 대응하는 변형이 없고 MCP tool 11개 중 어느 것도 여기에 닿지 않는다 — 에이전트가 스스로 일시정지를 풀거나 승인 모드를 Allow 로 바꾸는 경로가 구조적으로 없다. 조작마다 stderr 에 한 줄(`[mb-mcp] the person paused the agent` 등).
+- **사람 전용**: 메뉴·패널의 조작은 `overlay::Control`(Pause / Resume / Approve(mode) / StartRecording / StopRecording) → `Worker::{pause, resume, set_approve_mode, start_recording, stop_recording}` 로만 간다. 뷰어 조작은 `overlay::WindowAction` — 창 안에서 끝나고 worker 에도 안 간다. `worker::Request` 에 대응하는 변형이 없고 MCP tool 12개 중 어느 것도 여기에 닿지 않는다 — 에이전트가 스스로 일시정지를 풀거나 승인 모드를 Allow 로 바꾸는 경로가 구조적으로 없다. 조작마다 stderr 에 한 줄(`[mb-mcp] the person paused the agent` 등).
 
 ### 일시정지
 
@@ -788,6 +794,7 @@ G5 를 셋으로 나눈다: **G5a** 세션 로그 + `mb-mcp replay`(결정적 �
  "approved_before":1,                                                // 같은 호출에서 앞서 승인한 카드가 있을 때만: 그 수
  "asked":["POST http://localhost:8765/pay"],                         // `wait_for` 의 카드가 물은 것(출처와 경로만)
  "person_moved":false,                                               // 이 단계 전에 사람이 창에서 페이지를 바꿈
+ "tab":2,                                                            // 에이전트의 탭이 여럿일 때만: 이 단계가 돈 탭
  "result":{"ok":true,"url":"http://127.0.0.1:8765/welcome","title":"Welcome",
            "elements":["link \"Back\"","textbox \"Email\" = \"dev＠example.test\"","textbox \"Password\" = <6 chars>"]}}
 {"type":"step","n":4,"tool":"type","args":{"id":"e24","text":"<redacted>","clear":false,"submit":false}, … ,
@@ -800,6 +807,7 @@ G5 를 셋으로 나눈다: **G5a** 세션 로그 + `mb-mcp replay`(결정적 �
 - **`result.elements`**: 행동 **후** 전체 문서(`Scope::Full`)의 상호작용 요소를 문서 순서로 `role "name"[ = "value" | = <N chars>][ [x]|[ ]]` 한 줄씩. 레이아웃·뷰포트·폰트와 무관한 것만 담아서, 창+시스템 폰트로 기록한 세션을 headless 로 재생해도 비교가 된다 (rect·스크롤·`settled` 는 넣지 않음). 비밀번호는 길이만 (관찰과 같은 규칙).
 - **텍스트**: `type` 의 `text` 는 남긴다 — 재생에 필요하고 `--log` 는 사용자가 켜는 산출물이다. 단 대상이 비밀번호 칸이면 `"<redacted>"`. (stderr 로그에는 여전히 어떤 타이핑 텍스트도 안 남긴다 — AGENTS.md 규칙과 구분.)
 - **`approve`** (2026-11-21): 사람이 창에서 승인 모드를 바꾼 뒤의 단계에만, 그 행동이 시작될 때의 모드(`auto`/`deny`/`ask`). 없으면 헤더의 `approve`. 재생은 단계마다 이 값으로 모드를 맞춘다 ([런타임 승인 모드](#런타임-승인-모드)).
+- **탭**(2026-12-26): 에이전트의 탭이 여럿일 때만 단계에 `tab`, 결과에 `tabs`(`"t1 http://…"`, `"t2 (in use)"`)를 적는다. 여럿일 때 켠 기록은 헤더에 `tabs`(번호·주소·연 탭), `tab`(그때 쓰던 것), `last_tab`(마지막으로 쓴 번호)이 있고, 재생은 그 번호로 열고 시작한다. 사람의 탭은 있다는 것도 적지 않는다. 탭이 하나면 형식이 전과 같다.
 - 시각·소요 시간은 넣지 않는다 (같은 실행 두 번이 바이트 단위로 같아야 L6 결정성 테스트가 된다).
 - 파일은 소유자만 읽기·쓰기(0600) — 에이전트가 친 텍스트와 본 페이지가 들어 있다. 대상 칸을 확인 못 한 `type` 은 비밀번호일 수도 있으므로 `<redacted>` (fail closed).
 - **창에서 켜고 끄기** (D3, 2026-11-22): ⋮ → Record this session. 같은 형식·같은 파일 규칙, 헤더 `start_url` = 켠 순간의 페이지, 첫 단계의 `person_moved` 는 켠 이후 기준 → [세션 기록 토글](#세션-기록-토글-record-this-session).
@@ -816,8 +824,8 @@ LLM 없이 로그의 단계를 그대로 다시 실행하고, 각 단계 후 결
   - 비밀번호 칸 입력(`<redacted>`)은 **실제로 입력됐던 단계만** `--secret` 을 요구한다: 에이전트가 직접 친 경우(기록이 성공) 또는 사람이 채운 경우(`person_filled`). 기록이 `handoff_required` 로 끝난 단계는 그대로 실행해 다시 `handoff_required` 가 나오는지만 본다.
   - 비밀번호 넘겨받기: 값은 로그에 없으므로 `--secret "Password=…"`(접근 이름=값) 로 받는다. 재생기가 **사람 경로**(`from_agent=false` 합성 입력)로 그 칸을 눌러 입력한다 — 에이전트 경로로 비밀번호를 치는 우회가 아니라 "기록 속 사람" 을 재현하는 것. 없으면 그 단계에서 멈추고 무엇을 넘겨야 하는지 알려 준다 (exit 3).
   - `person_moved: true` 인 단계: 사람이 창에서 한 일은 기록에 없어 재현할 수 없다 → 그 단계에서 멈추고 보고 (exit 3).
-- **`stale_element` 단계는 다시 실행하지 않는다**: 그 에러는 *에이전트가 무엇을 관찰했었나* 에 달린 것인데, 재생기는 매 단계 전체 페이지를 관찰(모든 ID 발급)하므로 다시 실행하면 화면 밖 요소 클릭이 성공해 가짜 회귀가 된다. 페이지 상태만 비교하고 `(not re-run)` 으로 표시.
-- **비교**: `ok`/에러 코드, URL, 제목, `elements` 목록, `text`. 기록된 에러가 그대로 나오면 `✓ 7 click link "…" (approval_denied, as recorded)` 처럼 기대한 에러임을 표시. 다르면 diff(사라진 줄 `-`, 생긴 줄 `+`, 최대 20줄)와 함께 회귀 지점 보고, 기본은 거기서 멈춤.
+- **`stale_element` 단계는 다시 실행하지 않는다**: 그 에러는 *에이전트가 무엇을 관찰했었나* 에 달린 것인데, 재생기는 매 단계 전체 페이지를 관찰(모든 ID 발급)하므로 다시 실행하면 화면 밖 요소 클릭이 성공해 가짜 회귀가 된다. 페이지 상태만 비교하고 `(not re-run)` 으로 표시. 실행하지 않은 `tab_switched`·`tab_closed` 도 같다.
+- **비교**: `ok`/에러 코드, URL, 제목, `elements` 목록, `text`, `tabs`. 기록된 에러가 그대로 나오면 `✓ 7 click link "…" (approval_denied, as recorded)` 처럼 기대한 에러임을 표시. 다르면 diff(사라진 줄 `-`, 생긴 줄 `+`, 최대 20줄)와 함께 회귀 지점 보고, 기본은 거기서 멈춤.
 - **출력·종료 코드**: 단계마다 `✓ 3 click button "Sign up"` 한 줄(stderr), 끝에 요약 — 중간에 멈춰도 `replay: stopped at step 10 of 10 (9 matched): needs the person`. exit 0 = 전부 일치, 1 = 회귀 지점 발견, 2 = 로그·인자 오류, 3 = 사람 입력 없이는 재현 불가.
 - `screenshot` 은 실행만 하고 비교하지 않는다 (픽셀은 폰트·배율에 달림).
 
@@ -935,8 +943,8 @@ LLM 은 틀린다 — 이건 감안한다. 목표는 "안 틀리게"가 아니�
 ### 서버 instructions 초안 (G2)
 
 ```text
-You are controlling mini-browser, a browser built for agents. You work in one
-tab. A human may be watching it and must approve risky actions.
+You are controlling mini-browser, a browser built for agents. A human may be
+watching it and must approve risky actions.
 
 Loop: call `observe` (or read the observation returned by your last action),
 pick ONE action, read the new observation, repeat.
@@ -967,7 +975,7 @@ Rules:
 - 첫 문장 = 언제 쓰는가. 둘째 = 결과로 무엇이 오는가. 그다음 = 하지 말 것.
 - 인자마다 예시 값 (`"e21"`, `"dev@example.test"`).
 - LLM 이 자주 헷갈리는 동작은 tool 로 명시적으로 만든다 — 예: 입력창 비우기는 키 조합 대신 `type(id, text, clear: true)`.
-- tool 개수는 적게 유지한다 (G2 기준 10개, 호환성 5차 1b 의 `hover` 로 11개). 비슷한 tool 이 여러 개면 고르는 단계에서 틀린다.
+- tool 개수는 적게 유지한다 (G2 기준 10개, 호환성 5차 1b 의 `hover` 로 11개, 탭 5b단계의 `tabs` 로 12개). 비슷한 tool 이 여러 개면 고르는 단계에서 틀린다.
 
 예시 (`type`):
 

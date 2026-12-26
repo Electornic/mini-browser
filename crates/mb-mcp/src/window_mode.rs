@@ -1061,6 +1061,8 @@ fn compose(
     } = worker.browser().window_frame(input, view.clock_ms);
     // (The page may have opened a tab in this frame: the next one's.)
     let here = here && !shown.switched;
+    // Nor of a question over another tab of the agent's than it is about.
+    let elsewhere = here && worker.asks_elsewhere();
     commands.extend(overlay::pills(&pills, page_width as f32));
     let scroll_y = worker.browser().state().scroll_offset;
     // Nothing of the agent's over a tab of the person's.
@@ -1075,7 +1077,7 @@ fn compose(
         elements.retain(|e| worker.waiting().is_some() && Some(e.id) == target);
     }
     // What the outlined target is waiting on (board 3).
-    let note = match worker.waiting().filter(|_| here) {
+    let note = match worker.waiting().filter(|_| here && !elsewhere) {
         // (While it only waits, the page did it by itself.)
         Some(worker::Waiting::Approval { .. }) => worker
             .asked_by_press()
@@ -1098,12 +1100,13 @@ fn compose(
     let mut buttons = Vec::new();
     let mut owned = Vec::new();
     {
-        let card_ready = here && worker.paint_card();
+        let card_ready = here && !elsewhere && worker.paint_card();
         let agent = &worker.options().agent;
         let info = overlay::PanelInfo {
             approve: agent.approve,
             paused: worker.paused().then(|| worker.held_call()),
             away: (!here).then(|| worker.held_call().filter(|_| !worker.paused())),
+            elsewhere,
             allow_origins: &agent.allow_origins,
             timeline: worker.timeline(),
             waiting: worker.waiting(),
@@ -1141,7 +1144,7 @@ fn compose(
                 view.sheet.open = false;
             }
             // (Also when the pause has asked all along.)
-            view.sheet.open |= here && view.sheet.away && worker.waiting().is_some();
+            view.sheet.open |= here && !elsewhere && view.sheet.away && worker.waiting().is_some();
             view.sheet.asked = asking;
             view.sheet.away = !here;
             let bar = overlay::agent_bar(

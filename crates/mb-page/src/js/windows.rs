@@ -17,17 +17,23 @@ use super::activation::{ActionQueue, ActivationAction, MAX_QUEUED, Opening, Queu
 use super::timers::ClockSource;
 use crate::dom::{Document, NodeId};
 
-/// How many tabs a person can have.
+/// How many tabs a person can have, and an agent.
 pub(crate) const MAX_WINDOWS: usize = 20;
+pub(crate) const MAX_AGENT_WINDOWS: usize = 8;
+/// Where the ids of an agent's windows begin: no window of the person's has
+/// one of them.
+const AGENT_IDS: u32 = 1 << 30;
 /// How long a press lets a page open a window (engine clock).
 const PRESS_MS: u64 = 5000;
 
-/// The windows of a session. A clone is the same table.
+/// The windows of a session's person, or of its agent: these never reach each
+/// other. A clone is the same table.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Windows(Rc<RefCell<Table>>);
 
 #[derive(Debug, Default)]
 struct Table {
+    agents: bool,
     last_id: u32,
     last_group: u32,
     open: BTreeMap<u32, Window>,
@@ -47,6 +53,8 @@ struct Window {
     policy: OpenerPolicy,
     /// No document has loaded in it yet.
     blank: bool,
+    /// Something is to load in it: a blank one is not there for nothing.
+    awaits: bool,
     /// A script closed it: its tab goes ([`Windows::closing`]).
     closing: bool,
 }
@@ -95,7 +103,24 @@ impl OpenerPolicy {
     }
 }
 
+impl Table {
+    fn room(&self) -> usize {
+        match self.agents {
+            true => MAX_AGENT_WINDOWS,
+            false => MAX_WINDOWS,
+        }
+    }
+}
+
 impl Windows {
+    pub(crate) fn of_an_agent() -> Self {
+        Self(Rc::new(RefCell::new(Table {
+            agents: true,
+            last_id: AGENT_IDS,
+            ..Table::default()
+        })))
+    }
+
     /// A new one, opened from `opener` if they are to reach each other.
     pub(crate) fn add(&self, opener: Option<u32>, name: &str) -> u32 {
         let table = &mut *self.0.borrow_mut();
@@ -117,6 +142,7 @@ impl Windows {
                 origin,
                 policy,
                 blank: true,
+                awaits: false,
                 closing: false,
             },
         );
@@ -132,7 +158,7 @@ impl Windows {
     }
 
     /// As good as gone: nothing finds it any more.
-    fn close(&self, id: u32) {
+    pub(crate) fn close(&self, id: u32) {
         if let Some(window) = self.0.borrow_mut().open.get_mut(&id) {
             window.closing = true;
         }
@@ -152,13 +178,31 @@ impl Windows {
         table.open.get(&id).is_some_and(|w| !w.name.is_empty())
     }
 
-    fn is_blank(&self, id: u32) -> bool {
+    pub(crate) fn is_blank(&self, id: u32) -> bool {
         self.0.borrow().open.get(&id).is_some_and(|w| w.blank)
+    }
+
+    /// Nothing is in it, and nothing on its way there.
+    pub(crate) fn is_idle(&self, id: u32) -> bool {
+        let table = self.0.borrow();
+        table.open.get(&id).is_some_and(|w| w.blank && !w.awaits)
+    }
+
+    /// Something is on its way there, or no more.
+    pub(crate) fn set_awaits(&self, id: u32, awaits: bool) {
+        if let Some(window) = self.0.borrow_mut().open.get_mut(&id) {
+            window.awaits = awaits;
+        }
     }
 
     pub(crate) fn is_full(&self) -> bool {
         let table = self.0.borrow();
-        table.open.values().filter(|w| !w.closing).count() >= MAX_WINDOWS
+        table.open.values().filter(|w| !w.closing).count() >= table.room()
+    }
+
+    /// How many there can be.
+    pub(crate) fn room(&self) -> usize {
+        self.0.borrow().room()
     }
 
     /// The window called `name` as `from` sees it: its own name, else one it
@@ -201,7 +245,7 @@ impl Windows {
         let from = from.map(|w| (w.origin.clone(), w.policy));
         if let Some(window) = table.open.get_mut(&id) {
             (window.origin, window.policy) = from.unwrap_or_default();
-            window.blank = true;
+            (window.blank, window.awaits) = (true, false);
         }
     }
 
@@ -217,7 +261,7 @@ impl Windows {
         let parts = window.policy.parts(policy, same_origin, window.blank);
         window.origin = origin;
         window.policy = policy;
-        window.blank = false;
+        (window.blank, window.awaits) = (false, false);
         if !parts {
             return id;
         }

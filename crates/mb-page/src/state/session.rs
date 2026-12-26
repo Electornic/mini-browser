@@ -2,9 +2,10 @@
 // `BrowserState` that knows nothing of the others; the few things that have
 // to be one for all of them live here.
 
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::cell::{Cell, RefCell, RefMut};
+use std::{rc::Rc, sync::Arc};
 
-use super::TabOwner;
+use super::{TabOwner, policy::AgentPolicy};
 use crate::js::{SharedCookieJar, wake::WakeSlot, windows::Windows};
 use crate::page_log::Quiet;
 
@@ -13,7 +14,7 @@ use crate::page_log::Quiet;
 #[derive(Debug, Clone, Default)]
 pub struct Session(Rc<Shared>);
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Shared {
     next_document: Cell<u64>,
     /// `document.cookie` of every page (compat round 4 D8 b): never mixed
@@ -23,14 +24,34 @@ struct Shared {
     agent_cookies: SharedCookieJar,
     /// The window's "draw a frame" hook, for every page and frame.
     wake: WakeSlot,
-    /// The tabs, as scripts can reach them.
+    /// The tabs, as scripts can reach them: the person's, and the agent's.
     windows: Windows,
+    agent_windows: Windows,
+    /// What the gate lets an agent do, and what was refused it: a tab more is
+    /// no way around that.
+    agent_policy: RefCell<AgentPolicy>,
     /// An agent's page is in a window with room for tabs: what the person
     /// opens from it in a new tab is a tab of theirs.
     person_tabs: Cell<bool>,
     /// An agent may read this program's stderr: nothing of the person's tabs
     /// goes there.
     private: Cell<bool>,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            next_document: Cell::default(),
+            cookies: SharedCookieJar::default(),
+            agent_cookies: SharedCookieJar::default(),
+            wake: WakeSlot::default(),
+            windows: Windows::default(),
+            agent_windows: Windows::of_an_agent(),
+            agent_policy: RefCell::default(),
+            person_tabs: Cell::default(),
+            private: Cell::default(),
+        }
+    }
 }
 
 impl Session {
@@ -75,8 +96,16 @@ impl Session {
         &self.0.wake
     }
 
-    pub(super) fn windows(&self) -> &Windows {
-        &self.0.windows
+    pub(super) fn windows(&self, owner: TabOwner) -> &Windows {
+        match owner {
+            TabOwner::Person => &self.0.windows,
+            TabOwner::Agent => &self.0.agent_windows,
+        }
+    }
+
+    /// The gate's rules for the agent's tabs.
+    pub fn agent_policy(&self) -> RefMut<'_, AgentPolicy> {
+        self.0.agent_policy.borrow_mut()
     }
 
     /// Install the cross-thread hook that workers call when something a

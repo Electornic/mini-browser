@@ -23,16 +23,23 @@ use mb_page::view::DocumentView;
 use crate::browser::{AgentBrowser, AgentConfig};
 
 /// The tabs, as the agent has them: the page in its own.
-pub(crate) struct AgentTabs(Tabs);
+pub(crate) struct AgentTabs(pub(crate) Tabs);
 
 impl AgentTabs {
     pub(crate) fn new(config: &AgentConfig, clock: Option<FixedClock>) -> Self {
-        let first = agent_page(config, clock.clone(), &Session::default());
+        let session = Session::default();
+        *session.agent_policy() = AgentPolicy::new(config.approve, config.allow_origins.clone());
+        let first = agent_page(config, clock.clone(), &session);
         let config = config.clone();
         let fonts = config.system_fonts;
         Self(Tabs::beside_agent(first, fonts, move |session| {
             agent_page(&config, clock.clone(), session)
         }))
+    }
+
+    /// The tab the agent works in.
+    pub(crate) fn used(&self) -> u32 {
+        self.0.used_tab().expect(STAYS)
     }
 }
 
@@ -54,7 +61,6 @@ impl DerefMut for AgentTabs {
 
 fn agent_page(config: &AgentConfig, clock: Option<FixedClock>, session: &Session) -> BrowserState {
     let mut page = agent_tab(session);
-    page.agent_policy = AgentPolicy::new(config.approve, config.allow_origins.clone());
     page.set_system_fonts(config.system_fonts);
     // Scripts of the first page already see the agent's page area.
     page.set_viewport(config.viewport_width, config.viewport_height);
@@ -81,16 +87,21 @@ impl AgentBrowser {
     pub fn open_window(&mut self) {
         self.windowed = true;
         self.state.0.session().keep_private();
-        self.state.set_waits(false);
+        self.forget_told();
     }
 
-    /// The agent's tab is in front, as its page knows. Else the person is in
+    /// A tab of the agent's is in front, as its page knows. Else the person is in
     /// one of theirs: no call of the agent's is to run.
     pub fn shows_agent(&self) -> bool {
         self.state.0.shows_agent()
     }
 
-    /// The agent's tab is the one the window shows.
+    /// How many tabs the window has, the person's too: not for the agent.
+    pub fn all_tabs(&self) -> usize {
+        self.state.0.count()
+    }
+
+    /// A tab of the agent's is the one the window shows.
     pub fn has_front(&self) -> bool {
         self.state.0.agent_in_front()
     }
@@ -101,9 +112,10 @@ impl AgentBrowser {
         self.state.0.session().set_person_tabs(!step);
     }
 
-    /// The person has something to answer in the agent's tab.
+    /// The person has something to answer: the strip marks the tab in which.
     pub fn set_asks_person(&mut self, asks: bool) {
-        self.state.0.set_agent_asks(asks);
+        let tab = self.question_tab().unwrap_or(self.tab);
+        self.state.0.set_agent_asks(asks.then_some(tab));
     }
 
     /// What the window adds to the chrome of the page in front.
@@ -114,7 +126,9 @@ impl AgentBrowser {
     /// Do what the person's input asks of the tabs, and take it out of
     /// `input`.
     pub fn route(&mut self, input: &mut WindowInput) -> Routed {
-        self.state.0.route(input, self.config.viewport_width)
+        let routed = self.state.0.route(input, self.config.viewport_width);
+        self.follow();
+        routed
     }
 
     /// A frame of the tab in front, with the person's input ([`Self::route`]
@@ -134,6 +148,7 @@ impl AgentBrowser {
         let shown = self.state.0.frame(size, clock_ms, &input, &mut |scene| {
             commands = scene.clone().into_commands();
         });
+        self.follow();
         WindowFrame { commands, shown }
     }
 
@@ -143,10 +158,17 @@ impl AgentBrowser {
         self.state.0.land_front();
     }
 
-    /// The person goes to the agent's tab. (`input`: what they did besides, as
-    /// for [`Self::route`].)
+    /// The person goes to the tab the agent works in, or asks them something
+    /// in. (`input`: what they did besides, as for [`Self::route`].)
     pub fn show_agent_tab(&mut self, input: &mut WindowInput) {
-        self.state.0.show_agent(input);
+        let tab = self.question_tab().unwrap_or(self.tab);
+        self.state.0.show_agent(tab, input);
+        self.follow();
+    }
+
+    /// The tab in front is the one the question is about.
+    pub fn shows_question(&self) -> bool {
+        self.shows_agent() && self.question_tab().is_none_or(|tab| tab == self.tab)
     }
 
     /// Whether `draw`, of what the last frame made, gets through without a
@@ -165,12 +187,18 @@ impl AgentBrowser {
 
     /// Whether the engine panicked in the agent's page since the last call
     /// though no call of the agent's ran it: an error page is there now.
-    pub fn take_crash(&mut self) -> bool {
-        let crashed = self.state.0.take_agent_crash();
-        if crashed {
-            self.forget_page();
+    /// `Some(true)`: whatever waits for the person's answer is over with it.
+    pub fn take_crash(&mut self) -> Option<bool> {
+        let tab = self.state.0.take_agent_crash()?;
+        let asks = self.question_tab();
+        if asks.is_some_and(|asks| asks != tab) {
+            // (That goes on in its own tab.)
+            self.reported.remove(&tab);
+            return Some(false);
         }
-        crashed
+        self.drop_question();
+        self.forget_page();
+        Some(true)
     }
 
     /// After the frame is shown: the tabs behind get their turn.
@@ -178,6 +206,7 @@ impl AgentBrowser {
         self.caught_up = false;
         let size = self.window_size();
         self.state.0.run_behind(size);
+        self.follow();
     }
 
     /// When a tab behind has something to do.
@@ -193,27 +222,37 @@ impl AgentBrowser {
 
     /// The engine panicked on the agent's page in a call of the agent's: a new
     /// one takes its place, come from `site`, and nothing of the old is left.
-    /// The person's tabs stay as they are.
-    pub fn restart(&mut self, site: Option<Url>) {
-        self.state.0.renew_agent();
+    /// The person's tabs stay as they are. The number of the tab, if it was
+    /// another one than the agent works in: then only that one is new, with an
+    /// error page.
+    pub fn restart(&mut self, site: Option<Url>) -> Option<u32> {
+        self.end_running();
+        let other = self.state.0.renew_agent();
         self.state.0.take_agent_crash();
+        self.drop_question();
+        self.follow();
+        if let Some(other) = other {
+            self.reported.remove(&other);
+            self.forget_told();
+            return self.number_of(other);
+        }
         self.forget_page();
         self.set_approve_mode(self.config.approve);
         self.set_allow_origins(self.config.allow_origins.clone());
         self.set_viewport(self.config.viewport_width, self.config.viewport_height);
-        self.state.set_waits(!self.windowed);
+        self.forget_told();
         if let Some(site) = site {
             self.state.continue_from(site);
         }
         self.settle();
-        self.state.can_ask = false;
         if !self.windowed {
             // (No frame comes after which to free them.)
             self.take_closed().0.into_iter().for_each(discard);
         }
+        None
     }
 
-    fn window_size(&self) -> (usize, usize) {
+    pub(crate) fn window_size(&self) -> (usize, usize) {
         let height = self.config.viewport_height + CHROME_HEIGHT as usize;
         (self.config.viewport_width, height)
     }

@@ -1285,7 +1285,7 @@ fn a_page_that_panics_the_rebuilt_browser_too_leaves_a_working_one() {
         tried_at = Some(browser.viewport());
         panic!("the same page again")
     });
-    assert!(!opened);
+    assert!(matches!(opened, ToolError::Crashed { reopened: false }));
     assert_eq!(tried_at, Some((400, 300)));
     assert_eq!(worker.browser().viewport(), (400, 300));
     assert!(worker.browser().state().current_url.is_none());

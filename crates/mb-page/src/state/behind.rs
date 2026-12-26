@@ -79,6 +79,7 @@ impl BrowserState {
         // since is for when it is seen.
         let (width, page_height) = self.script_viewport;
         let (width, height) = (width as usize, (page_height + CHROME_HEIGHT) as usize);
+        let address = self.current_url.clone();
         self.poll_deferred_loads();
         self.js.drain_pending_jobs();
         self.finish_load_when_ready();
@@ -91,6 +92,7 @@ impl BrowserState {
         self.update_frames(&view, &WindowInput::default());
         self.drain_activation_queue();
         self.run_frame_navigations();
+        self.moved_unseen |= self.current_url != address;
     }
 
     /// What runs now, no input of a person's is behind: in an agent's page the

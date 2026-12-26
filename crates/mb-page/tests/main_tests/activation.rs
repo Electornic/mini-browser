@@ -266,7 +266,7 @@ fn element_click_inside_script_does_not_reenter_runtime() {
 #[test]
 fn script_click_navigation_outside_allowlist_is_blocked_in_person_frame() {
     let mut b = act_page(r#"<a id="away" href="http://elsewhere.test/">Away</a>"#);
-    b.agent_policy.allow_origins = vec!["http://127.0.0.1:9".into()];
+    b.session().agent_policy().allow_origins = vec!["http://127.0.0.1:9".into()];
     act_js(
         &mut b,
         "requestAnimationFrame(function () { document.getElementById('away').click(); })",
@@ -297,7 +297,7 @@ fn script_click_navigation_outside_allowlist_is_blocked_in_person_frame() {
 #[test]
 fn an_address_typed_without_its_scheme_goes_through_the_gate() {
     let mut b = act_page("<p>here</p>");
-    b.agent_policy.allow_origins = vec!["http://127.0.0.1:9".into()];
+    b.session().agent_policy().allow_origins = vec!["http://127.0.0.1:9".into()];
     act_key(
         &mut b,
         input::WindowInput {

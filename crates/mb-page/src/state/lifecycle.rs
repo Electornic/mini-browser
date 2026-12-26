@@ -261,7 +261,20 @@ impl BrowserState {
     /// Whether what the agent (or a script: `from_agent`) starts now can
     /// become a question. If not, nothing has to wait for one.
     pub(super) fn may_ask(&self, from_agent: bool) -> bool {
-        self.can_ask && from_agent && self.agent_policy.approve == ApproveMode::Ask
+        self.can_ask && from_agent && self.session.agent_policy().approve == ApproveMode::Ask
+    }
+
+    fn would_pass(&self, kind: GatedKind, url: &net::Url, request: &NavigationRequest) -> bool {
+        let action = super::policy::GatedAction {
+            kind,
+            method: request.method.clone(),
+            target: url.clone(),
+        };
+        let mut policy = self.session.agent_policy().clone();
+        let site = self.site_left();
+        let decision =
+            super::policy::decide(&mut policy, self.input_from_agent, site.as_ref(), &action);
+        matches!(decision, PolicyDecision::Allowed | PolicyDecision::Approved)
     }
 
     fn start_navigation(
@@ -279,10 +292,7 @@ impl BrowserState {
         let waiting = self.waiting_form.as_ref();
         let leaves = self.pending_navigation.is_some()
             || waiting.is_some_and(|waiting| waiting.opening.form != form);
-        // (A form on its way from an agent's page doesn't go to a tab of the
-        // person's as well.)
-        let apart = matches!(to, Destination::Tab(_))
-            && !(form.is_some() && self.owner == super::TabOwner::Agent);
+        let apart = matches!(to, Destination::Tab(_));
         if leaves && !apart {
             self.drop_lost(kind, url, &request);
             return;
@@ -296,6 +306,7 @@ impl BrowserState {
                 request,
                 error_title,
                 form,
+                from_agent: None,
             };
             self.send_to_tab(name, load);
             return;
@@ -314,7 +325,13 @@ impl BrowserState {
             _ => false,
         };
         let here = here && !self.is_embedded();
-        let waits = here && self.opens_tabs && form.is_some();
+        // (Where there is something to ask, the gate tells which one counts.)
+        // (One the gate refuses keeps nothing else back.)
+        let waits = here
+            && self.opens_tabs
+            && form.is_some()
+            && !asks
+            && self.would_pass(kind, &url, &request);
         if here && !waits {
             self.navigate_page(kind, url, request, error_title);
             return;
@@ -418,6 +435,16 @@ impl BrowserState {
         request: NavigationRequest,
         error_title: &'static str,
     ) {
+        let guard = self.hop_guard();
+        self.spawn_guarded(request, error_title, guard);
+    }
+
+    pub(super) fn spawn_guarded(
+        &mut self,
+        request: NavigationRequest,
+        error_title: &'static str,
+        guard: HopGuard,
+    ) {
         // Caller already established `pending_navigation.is_none()` and
         // resolved the target string. The worker owns the blocking
         // `load_remote_document` call; the receiver lands on
@@ -428,9 +455,9 @@ impl BrowserState {
         self.tab_requests.retain(|request| {
             !matches!(request, TabRequest::Go { window, load: None, .. } if *window == own)
         });
+        self.sent_unseen = self.is_hidden();
         let (sender, receiver) = mpsc::channel();
         let wake = self.session.wake().clone();
-        let guard = self.hop_guard();
         let options = self.load_options();
         let going = request.clone();
         async_runtime::handle().spawn_blocking(move || {
@@ -489,6 +516,7 @@ impl BrowserState {
             return;
         };
 
+        self.sent_unseen = self.is_hidden();
         let (sender, receiver) = mpsc::channel();
         let request = NavigationRequest::get(url.to_string());
         let going = request.clone();
@@ -550,7 +578,8 @@ impl BrowserState {
         // record; refusals also join its memory.
         for event in result.hop_events {
             if matches!(event.decision, PolicyDecision::Denied { .. }) {
-                self.agent_policy.record_rule_refusal(&event.action);
+                let mut policy = self.session.agent_policy();
+                policy.record_rule_refusal(&event.action);
             }
             self.policy_events.push(event);
         }
@@ -560,10 +589,14 @@ impl BrowserState {
             // page, no history entry.
             LoadOutcome::Refused => {
                 self.set_status("blocked by policy", crate::palette::Tone::Stop);
+                // (A tab that was opened for it has nothing to show.)
+                self.windows().set_awaits(self.window, false);
+                self.leave_blank(self.window);
                 return;
             }
         };
         let failed = result.is_err();
+        self.moved_unseen = self.sent_unseen;
         match kind {
             PendingKind::Refresh => self.commit_refresh(result, &address),
             PendingKind::Navigate { error_title } => {
@@ -578,7 +611,7 @@ impl BrowserState {
     // Snapshot of the gate for a navigation worker (see `HopGuard`).
     pub(super) fn hop_guard(&self) -> HopGuard {
         HopGuard {
-            policy: self.agent_policy.clone(),
+            policy: self.session.agent_policy().clone(),
             from_agent: self.input_from_agent,
             origin_page: self.site_left(),
             events: Vec::new(),

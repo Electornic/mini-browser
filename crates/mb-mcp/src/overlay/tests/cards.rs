@@ -11,6 +11,7 @@ fn approval_card_offers_three_answers_with_hit_boxes() {
             approve: ApproveMode::Ask,
             paused: None,
             away: None,
+            elsewhere: false,
             allow_origins: &[],
             timeline: &[],
             waiting: Some(&waiting),
@@ -67,6 +68,7 @@ fn handoff_card_offers_done_and_cancel() {
             approve: ApproveMode::Ask,
             paused: None,
             away: None,
+            elsewhere: false,
             allow_origins: &[],
             timeline: &[],
             waiting: Some(&waiting),
@@ -95,6 +97,7 @@ fn panel_with(waiting: Option<&Waiting>, refusal: Option<&Refusal>) -> (Vec<Stri
             approve: ApproveMode::Ask,
             paused: None,
             away: None,
+            elsewhere: false,
             allow_origins: &[],
             timeline: &[],
             waiting,
@@ -192,6 +195,41 @@ fn wrap_breaks_long_actions_into_lines() {
 }
 
 #[test]
+fn a_question_of_another_tab_is_answered_there() {
+    let waiting = Waiting::Handoff { id: "e24".into() };
+    let painted = |elsewhere| {
+        let info = PanelInfo {
+            approve: ApproveMode::Ask,
+            paused: None,
+            away: None,
+            elsewhere,
+            allow_origins: &[],
+            timeline: &[],
+            waiting: Some(&waiting),
+            card_ready: true,
+            waited: Duration::ZERO,
+            page_wait: None,
+            attach: None,
+            copied: false,
+            refusal: None,
+            recording: None,
+        };
+        let (_, buttons) = panel(&info, 900.0, 300.0, 700.0);
+        let actions: Vec<_> = buttons.into_iter().map(|button| button.action).collect();
+        (needs_person(&info), actions)
+    };
+    let go = PanelAction::Window(WindowAction::ShowAgentTab);
+    let answers = |actions: &[PanelAction]| {
+        let answers = |action: &&PanelAction| matches!(action, PanelAction::Answer(_));
+        actions.iter().filter(answers).count()
+    };
+    let (sheet_opens, there) = painted(true);
+    assert!(!sheet_opens && there.contains(&go) && answers(&there) == 0);
+    let (sheet_opens, here) = painted(false);
+    assert!(sheet_opens && !here.contains(&go) && answers(&here) == 2);
+}
+
+#[test]
 fn a_card_greys_its_buttons_while_they_rest() {
     let waiting = Waiting::Approval {
         action: "POST http://127.0.0.1:8765/later".into(),
@@ -208,6 +246,7 @@ fn a_card_greys_its_buttons_while_they_rest() {
                 approve: ApproveMode::Ask,
                 paused: None,
                 away: None,
+                elsewhere: false,
                 allow_origins: &[],
                 timeline: &[],
                 waiting: Some(waiting),

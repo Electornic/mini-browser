@@ -3,16 +3,17 @@
 // scripts do with `window.open`. A page only notes it down here; the tabs do
 // it once the page has run (`tabs.rs` `Tabs::serve`).
 //
-// Only a person's tab has all of this. An agent's page has no window
-// (`window` is 0): links for a new tab open in the page itself, as they always
-// did, except those the person opens there (`opens_for_person`).
+// What an agent's page asks for goes through the policy gate first, as seen
+// from that page: held or refused, it makes no tab. What the person opens there
+// is a tab of theirs, if the two pages are not to reach each other
+// (`opens_for_person`).
 
 use super::frames::{Destination, FrameNavigation};
-use super::policy::{GatedKind, origin_of};
+use super::policy::{GatedKind, HopGuard, origin_of};
 use super::{BrowserState, HistoryEntry, TabOwner};
 use crate::dom::NodeId;
 use crate::input::{ImeEvent, WindowInput};
-use crate::js::windows::{MAX_WINDOWS, Promised, Windows};
+use crate::js::windows::{Promised, Windows};
 use crate::js::{self, WindowAction};
 use crate::navigation::NavigationRequest;
 use crate::net::Url;
@@ -27,6 +28,9 @@ pub(super) struct Load {
     pub(super) error_title: &'static str,
     /// The form it sends, and the document that is in.
     pub(super) form: Option<(u64, NodeId)>,
+    /// The agent's doing, and the site it leaves: what redirects are judged
+    /// by.
+    pub(super) from_agent: Option<Option<Url>>,
 }
 
 impl Load {
@@ -45,8 +49,10 @@ impl Load {
 
 #[derive(Debug)]
 pub(super) enum TabRequest {
-    /// A new tab. `front`: shown at once, if the page that asks is.
+    /// A new tab of `owner`'s. `front`: shown at once, if the page that asks
+    /// is.
     Open {
+        owner: TabOwner,
         window: Promised,
         load: Option<Load>,
         front: bool,
@@ -60,6 +66,32 @@ pub(super) enum TabRequest {
     Focus(u32),
 }
 
+impl TabRequest {
+    fn window(&self) -> Option<u32> {
+        match self {
+            Self::Open { window, .. } => Some(window.id()),
+            Self::Go { window, .. } => Some(*window),
+            Self::Focus(_) => None,
+        }
+    }
+
+    fn load(&self) -> &Option<Load> {
+        match self {
+            Self::Open { load, .. } | Self::Go { load, .. } => load,
+            Self::Focus(_) => &None,
+        }
+    }
+}
+
+/// What the gate said to a load for a tab.
+#[derive(Clone, Copy, PartialEq)]
+enum Gate {
+    Open,
+    /// Once the person says so.
+    Held,
+    Shut,
+}
+
 /// What an empty tab has for a document.
 const BLANK_PAGE: &str = "<body></body>";
 
@@ -71,24 +103,35 @@ impl HistoryEntry {
 
 impl BrowserState {
     /// Whose tab it is. A person's is a window of its session, as scripts see
-    /// it. (An agent's page keeps to itself: its links ask first, and a new
-    /// tab would be a way around that.)
+    /// it. (An agent's page is once it has tabs around it: [`Tabs`].)
+    ///
+    /// [`Tabs`]: super::Tabs
     pub(super) fn own_by(&mut self, owner: TabOwner) {
         self.owner = owner;
         if owner == TabOwner::Person {
-            let window = self.session.windows().add(None, "");
-            self.join_tabs(window);
+            self.have_tabs();
         }
+    }
+
+    /// This page is a tab, one that no script opened.
+    pub(super) fn have_tabs(&mut self) {
+        let window = self.windows().add(None, "");
+        self.join_tabs(window);
+    }
+
+    /// The windows this page can be one of.
+    pub(super) fn windows(&self) -> &Windows {
+        self.session.windows(self.owner)
     }
 
     /// This page is in tab `window` of its session.
     pub(super) fn join_tabs(&mut self, window: u32) {
         if self.window != window {
-            self.session.windows().remove(self.window);
+            self.windows().remove(self.window);
         }
         self.window = window;
         self.opens_tabs = true;
-        self.js.set_window(window, self.session.windows().clone());
+        self.js.set_window(window, self.windows().clone());
     }
 
     /// The document that was just put in has its tab, before its scripts run.
@@ -96,7 +139,7 @@ impl BrowserState {
         if self.window == 0 {
             return;
         }
-        let windows: &Windows = self.session.windows();
+        let windows = self.windows().clone();
         if self.blank {
             windows.emptied(self.window);
         } else {
@@ -104,7 +147,7 @@ impl BrowserState {
             let origin = origin.unwrap_or_default();
             self.window = windows.landed(self.window, origin, self.opener_policy);
         }
-        self.js.set_window(self.window, windows.clone());
+        self.js.set_window(self.window, windows);
     }
 
     /// Nothing is in this tab yet: it was opened for a page that is on its
@@ -127,8 +170,22 @@ impl BrowserState {
         entry
     }
 
+    /// This is to be a page of the agent's in a window of `size`, opened from
+    /// another of its.
+    pub(super) fn come_from(&mut self, from: &Self, size: (usize, usize)) {
+        self.resize_page(size.0, size.1);
+        self.set_waits(!from.progressive_load);
+        // (Until the call that opened it takes it up.)
+        self.can_ask = false;
+        self.asks_only.clone_from(&from.asks_only);
+        if let Some(site) = from.site_left() {
+            self.continue_from(site);
+        }
+    }
+
     /// Another tab empties this one, for what it loads next.
     pub(super) fn go_blank(&mut self) {
+        self.moved_unseen = true;
         if self.pending_navigation.take().is_some() {
             self.set_status("", Tone::Muted);
         }
@@ -178,14 +235,21 @@ impl BrowserState {
     /// `load` for the tab called `name`, or a new one (`self.opening` says
     /// how it may).
     pub(super) fn send_to_tab(&mut self, name: &str, load: Load) {
-        if !self.may_send(&load) {
-            return;
-        }
         let opening = self.opening.clone();
-        let windows = self.session.windows().clone();
+        // As in browsers: `_blank` ties nothing unless it says so.
+        let tied = !opening.behind
+            && match opening.opener {
+                Some(tied) => tied,
+                None => !name.is_empty(),
+            };
+        let owner = match opening.window.is_none() && !tied && self.opens_for_person() {
+            true => TabOwner::Person,
+            false => self.owner,
+        };
+        let windows = self.session.windows(owner).clone();
         let found = match opening.window {
             Some(_) => None,
-            None if opening.behind => None,
+            None if opening.behind || owner != self.owner => None,
             None => windows.find(self.window, name),
         };
         // (The tab the form's last submission was to open does for this one.)
@@ -207,56 +271,193 @@ impl BrowserState {
                 self.tell_refused();
                 return;
             }
-            reuses = name.is_empty() && self.has_unnamed_submission();
+            reuses = name.is_empty() && self.has_unnamed_submission(owner);
             if !reuses && windows.is_full() {
-                self.tell_full();
+                self.tell_full(owner);
                 return;
             }
         }
+        let gate = self.gate_for_tab(&load);
+        if gate == Gate::Shut {
+            if let Some(window) = found {
+                self.leave_blank(window);
+            }
+            return;
+        }
         let unnamed = self.take_back_submission();
         if let Some(window) = opening.window {
-            self.ask_for_tab(TabRequest::Open {
+            let request = TabRequest::Open {
+                owner,
                 window,
                 load: Some(load),
                 front: opening.live,
-            });
+            };
+            self.ask_once_let(gate, request);
             return;
         }
         if let Some(window) = found {
-            self.ask_for_tab(TabRequest::Go {
+            let request = TabRequest::Go {
                 window,
                 load: Some(load),
                 front: opening.live,
-            });
+            };
+            self.ask_once_let(gate, request);
             return;
         }
         if let Some((window, front)) = unnamed
             && reuses
         {
-            self.ask_for_tab(TabRequest::Open {
+            let request = TabRequest::Open {
+                owner,
                 window,
                 load: Some(load),
                 front: front && !opening.behind,
-            });
+            };
+            self.ask_once_let(gate, request);
             return;
         }
         self.js.use_press();
-        // As in browsers: `_blank` ties nothing unless it says so.
-        let tied = !opening.behind
-            && match opening.opener {
-                Some(tied) => tied,
-                None => !name.is_empty(),
-            };
         let (opener, name) = if tied {
             (Some(self.window), name)
         } else {
             (None, "")
         };
-        self.ask_for_tab(TabRequest::Open {
+        let request = TabRequest::Open {
+            owner,
             window: Promised::new(&windows, opener, name),
             load: Some(load),
             front: opening.live && !opening.behind,
-        });
+        };
+        self.ask_once_let(gate, request);
+    }
+
+    /// The agent opens `url` in a tab more, from this one. False: it has as
+    /// many as it can.
+    pub fn open_agent_tab(&mut self, url: Url) -> bool {
+        let windows = self.windows().clone();
+        if windows.is_full() {
+            return false;
+        }
+        let previous = std::mem::replace(&mut self.input_from_agent, true);
+        let load = Load {
+            kind: GatedKind::Navigate,
+            request: NavigationRequest::get(url.to_string()),
+            url,
+            error_title: "navigation failed",
+            form: None,
+            from_agent: None,
+        };
+        let gate = self.gate_for_tab(&load);
+        if gate != Gate::Shut {
+            let request = TabRequest::Open {
+                owner: self.owner,
+                window: Promised::new(&windows, None, ""),
+                load: Some(load),
+                front: true,
+            };
+            self.ask_once_let(gate, request);
+        }
+        self.input_from_agent = previous;
+        true
+    }
+
+    /// Replay: an empty tab of the agent's, as `window.open` makes one.
+    pub fn open_empty_agent_tab(&mut self) {
+        let request = TabRequest::Open {
+            owner: self.owner,
+            window: Promised::new(self.windows(), Some(self.window), ""),
+            load: None,
+            front: false,
+        };
+        self.ask_for_tab(request);
+    }
+
+    /// Where this page is, or was to be when it failed, or is on its way to.
+    pub fn address(&self) -> Option<String> {
+        let going = self.pending_navigation.as_ref();
+        let going = going.map(|pending| pending.request.url.clone());
+        let here = self.current_url.as_ref().map(|url| url.to_string());
+        going.or(here).or_else(|| self.failed_address.clone())
+    }
+
+    /// Nothing has loaded in this tab, or is about to.
+    pub fn is_empty_tab(&self) -> bool {
+        self.blank && self.pending_navigation.is_none()
+    }
+
+    /// Note `request`, now or once the person lets what it sends go.
+    fn ask_once_let(&mut self, gate: Gate, mut request: TabRequest) {
+        if let TabRequest::Open { load, .. } | TabRequest::Go { load, .. } = &mut request
+            && let Some(load) = load
+        {
+            let agents = self.input_from_agent || gate == Gate::Held;
+            load.from_agent = agents.then(|| self.site_left());
+        }
+        // (A question about the same window that this one took the place of.)
+        if let Some(earlier) = self.replaced.take() {
+            request = self.instead_of(earlier, request);
+        }
+        if gate == Gate::Held {
+            self.hold_tab(request);
+            return;
+        }
+        // One address for a window: not the one the person is to be asked
+        // about any more, but for a form.
+        if let TabRequest::Go { window, load, .. } = &request
+            && self.holds_for(*window)
+        {
+            let sends = |load: &Option<Load>| load.as_ref().is_some_and(|l| l.form.is_some());
+            let held = self.held_navigation.as_ref();
+            let held = held.and_then(|held| held.tab.as_ref()?.load().as_ref());
+            if held.is_some_and(|held| held.form.is_some()) && !sends(load) {
+                return;
+            }
+            if let Some(held) = self.held_navigation.take()
+                && let Some(earlier) = held.tab
+            {
+                self.drop_unasked(&held.action);
+                request = self.instead_of(earlier, request);
+            }
+        }
+        self.ask_for_tab(request);
+    }
+
+    /// What `request` is to load is on its way to its window, or no more.
+    pub(super) fn expect(&self, request: &TabRequest, comes: bool) {
+        if let Some(window) = request.window().filter(|_| request.load().is_some()) {
+            self.windows().set_awaits(window, comes);
+        }
+    }
+
+    /// `later` takes the place of `earlier`: also in the window that one was
+    /// to open.
+    fn instead_of(&self, earlier: TabRequest, later: TabRequest) -> TabRequest {
+        match (earlier, later) {
+            (
+                TabRequest::Open {
+                    owner,
+                    window,
+                    front: shown,
+                    ..
+                },
+                TabRequest::Go {
+                    window: to,
+                    load,
+                    front,
+                },
+            ) if window.id() == to => TabRequest::Open {
+                owner,
+                window,
+                load,
+                front: front || shown,
+            },
+            (earlier, later) => {
+                if earlier.window() != later.window() {
+                    self.drop_tab(Some(earlier));
+                }
+                later
+            }
+        }
     }
 
     /// Note `request` for the tabs. What a window is to load is asked for once
@@ -264,12 +465,14 @@ impl BrowserState {
     /// ([`Load::that_counts`]) — also when the window itself is asked for after
     /// it.
     fn ask_for_tab(&mut self, mut request: TabRequest) {
+        self.expect(&request, true);
         let asked = &mut self.tab_requests;
         match &mut request {
             TabRequest::Open {
                 window,
                 load,
                 front,
+                ..
             } => {
                 let id = window.id();
                 let earlier = asked
@@ -299,6 +502,7 @@ impl BrowserState {
                         window,
                         load,
                         front,
+                        ..
                     } if window.id() == *to => Some((load, front)),
                     TabRequest::Go {
                         window,
@@ -330,7 +534,7 @@ impl BrowserState {
         self.frame_navigations.retain_mut(|one| !is_its(one));
         let at = self.submission_for_a_tab()?;
         if let TabRequest::Open { window, load, .. } = &mut self.tab_requests[at]
-            && self.session.windows().is_named(window.id())
+            && self.session.windows(self.owner).is_named(window.id())
         {
             *load = None;
             return None;
@@ -353,11 +557,11 @@ impl BrowserState {
         })
     }
 
-    /// That was to open a tab nothing else can find.
-    fn has_unnamed_submission(&self) -> bool {
+    /// That was to open a tab of `whose` nothing else can find.
+    fn has_unnamed_submission(&self, whose: TabOwner) -> bool {
         self.submission_for_a_tab().is_some_and(|at| {
-            matches!(&self.tab_requests[at], TabRequest::Open { window, .. }
-                if !self.session.windows().is_named(window.id()))
+            matches!(&self.tab_requests[at], TabRequest::Open { owner, window, .. }
+                if *owner == whose && !self.windows().is_named(window.id()))
         })
     }
 
@@ -394,20 +598,22 @@ impl BrowserState {
         let front = self.opening.live;
         match action {
             WindowAction::Open { window, url } => {
-                let load = if is_blank(&url) {
-                    None
+                let (load, gate) = if is_blank(&url) {
+                    (None, Gate::Open)
                 } else {
                     // (One that doesn't open: the page's stand-in is closed.)
-                    let Some(load) = self.load_for(&url, TITLE) else {
+                    let Some((load, gate)) = self.load_for(&url, TITLE) else {
                         return;
                     };
-                    Some(load)
+                    (Some(load), gate)
                 };
-                self.ask_for_tab(TabRequest::Open {
+                let request = TabRequest::Open {
+                    owner: self.owner,
                     window,
                     load,
                     front,
-                });
+                };
+                self.ask_once_let(gate, request);
             }
             WindowAction::Go { window: None, url } if is_about_blank(&url) => {
                 self.ask_for_tab(TabRequest::Go {
@@ -423,11 +629,15 @@ impl BrowserState {
                 let blank = is_about_blank(&url);
                 let load = (!blank).then(|| self.load_for(&url, TITLE));
                 if load.as_ref().is_none_or(Option::is_some) {
-                    self.ask_for_tab(TabRequest::Go {
+                    let (load, gate) = load.flatten().unzip();
+                    let request = TabRequest::Go {
                         window,
-                        load: load.flatten(),
+                        load,
                         front,
-                    });
+                    };
+                    self.ask_once_let(gate.unwrap_or(Gate::Open), request);
+                } else {
+                    self.leave_blank(window);
                 }
             }
             WindowAction::Go { window: None, url } => self.navigate_in(&url, ""),
@@ -442,12 +652,12 @@ impl BrowserState {
                 self.tab_requests.push(TabRequest::Focus(window));
             }
             WindowAction::Focus(_) => {}
-            WindowAction::Full => self.tell_full(),
+            WindowAction::Full => self.tell_full(self.owner),
             WindowAction::Refused => self.tell_refused(),
         }
     }
 
-    fn load_for(&mut self, href: &str, error_title: &'static str) -> Option<Load> {
+    fn load_for(&mut self, href: &str, error_title: &'static str) -> Option<(Load, Gate)> {
         let url = self.resolve_or_report(href, error_title)?;
         let load = Load {
             kind: GatedKind::Navigate,
@@ -455,19 +665,60 @@ impl BrowserState {
             url,
             error_title,
             form: None,
+            from_agent: None,
         };
-        self.may_send(&load).then_some(load)
+        let gate = self.gate_for_tab(&load);
+        (gate != Gate::Shut).then_some((load, gate))
     }
 
     /// The policy gate, asked as the page that opens or sends the tab. (A
-    /// person's page passes it. One an agent has gets tabs in step 5: what is
-    /// held or refused then makes none.)
-    fn may_send(&mut self, load: &Load) -> bool {
-        self.gate(load.kind, &load.url, &load.request, load.error_title, None)
+    /// person's page passes it.)
+    fn gate_for_tab(&mut self, load: &Load) -> Gate {
+        self.for_a_frame = Some(self.new_tab_address());
+        let open = self.gate(load.kind, &load.url, &load.request, load.error_title, None);
+        self.for_a_frame = None;
+        if open {
+            Gate::Open
+        } else if self.waits_for_tab() {
+            Gate::Held
+        } else {
+            Gate::Shut
+        }
     }
 
-    pub(super) fn tell_full(&mut self) {
-        self.set_status(format!("{MAX_WINDOWS} tabs are open"), Tone::Stop);
+    /// The person still has to say whether something goes to window `id`.
+    pub(super) fn holds_for(&self, id: u32) -> bool {
+        let held = self.held_navigation.as_ref();
+        let held = held.and_then(|held| held.tab.as_ref());
+        held.is_some_and(|tab| tab.window() == Some(id))
+    }
+
+    /// The window `request` is for can still be gone to.
+    pub(super) fn has_window(&self, request: &TabRequest) -> bool {
+        let owner = match request {
+            TabRequest::Open { owner, .. } => *owner,
+            _ => self.owner,
+        };
+        let windows = self.session.windows(owner);
+        request.window().is_some_and(|id| windows.is_open(id))
+    }
+
+    /// Nothing comes for window `id` that was opened empty: it goes.
+    pub(super) fn leave_blank(&self, id: u32) {
+        let idle = self.windows().is_idle(id) && !self.holds_for(id);
+        if self.owner == TabOwner::Agent && idle {
+            self.windows().close(id);
+        }
+    }
+
+    pub(super) fn tell_full(&mut self, owner: TabOwner) {
+        let room = self.session.windows(owner).room();
+        self.set_status(format!("{room} tabs are open"), Tone::Stop);
+        // (How many the person has is not for the agent to know.)
+        if owner == TabOwner::Agent {
+            let what = format!("no new tab: {room} are open already");
+            self.js.record_dialog("open", &what);
+        }
     }
 
     fn tell_refused(&mut self) {
@@ -480,19 +731,26 @@ impl BrowserState {
     /// also when the first is still on its way: a pop-up that shows
     /// "loading" until its page knows the address. `size`: the window's.
     pub(super) fn go_for_another(&mut self, load: Load, size: (usize, usize)) {
-        let previous = std::mem::replace(&mut self.input_from_agent, false);
+        let agents = load.from_agent.is_some();
+        let previous = std::mem::replace(&mut self.input_from_agent, agents);
         let was_loading = self.pending_navigation.take().is_some();
         if load.kind == GatedKind::Navigate && self.is_same_document_fragment(&load.url) {
             if was_loading {
                 self.set_status("loaded", Tone::Muted);
             }
+            self.moved_unseen = true;
             self.lay_out_to_go(size);
             self.navigate_to_fragment(load.url);
         } else {
             self.address_input = load.url.to_string();
             self.address_bar_selected = false;
             self.address_bar_focused = false;
-            self.spawn_navigation(load.request, load.error_title);
+            let guard = HopGuard {
+                origin_page: load.from_agent.unwrap_or_else(|| self.site_left()),
+                ..self.hop_guard()
+            };
+            self.spawn_guarded(load.request, load.error_title, guard);
+            self.sent_unseen = true;
         }
         self.input_from_agent = previous;
     }
