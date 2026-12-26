@@ -628,6 +628,7 @@ fn navigated(port: u16, path: &str) -> BrowserState {
         status_text: "loaded".into(),
         status_color: mb_page::palette::Tone::Muted,
         content_language: loaded.content_language,
+        opener_policy: Default::default(),
     });
     browser
 }
@@ -1797,6 +1798,7 @@ fn navigate_window(browser: &mut BrowserState, port: u16, path: &str) {
         status_text: "loaded".into(),
         status_color: mb_page::palette::Tone::Muted,
         content_language: loaded.content_language,
+        opener_policy: Default::default(),
     });
 }
 

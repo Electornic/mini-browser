@@ -165,10 +165,15 @@ impl BrowserState {
                     path.insert(0, node);
                     Destination::Path(path)
                 }
-                Destination::Named(name) => match self.destination(&name) {
-                    Destination::Here => Destination::Path(Vec::new()),
-                    found => found,
-                },
+                Destination::Named(name) => {
+                    let ours = std::mem::replace(&mut self.opening, navigation.opening);
+                    let found = self.destination(&name);
+                    self.opening = ours;
+                    match found {
+                        Destination::Here => Destination::Path(Vec::new()),
+                        found => found,
+                    }
+                }
                 stays => stays,
             };
             navigation.document = self.document_generation;
@@ -228,6 +233,7 @@ impl BrowserState {
             };
             self.opening = opening;
             self.send_to_tab(name, load);
+            self.opening = js::Opening::default();
             return;
         }
         // What it is for: the frame as it is now, or the page. (Something

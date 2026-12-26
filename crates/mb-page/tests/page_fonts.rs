@@ -64,6 +64,7 @@ fn page(font_data: Vec<PageFont>) -> HistoryEntry {
         status_color: Tone::Ink,
         content_language: None,
         link_sheets: HashMap::new(),
+        opener_policy: Default::default(),
     }
 }
 

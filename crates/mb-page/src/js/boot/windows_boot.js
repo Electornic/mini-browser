@@ -4,6 +4,7 @@
     function take(name) { var f = g[name]; delete g[name]; return f; }
     var openHook = take('__mb_window_open');
     var isOpen = take('__mb_window_is_open');
+    var isBlank = take('__mb_window_is_blank');
     var act = take('__mb_window_act');
     // Records the address for the console and answers `null`.
     var refuse = g.open;
@@ -54,13 +55,19 @@
         if (known[id]) return known[id];
         var w = create(null);
         function go(url) { act(id, GO, '' + url); }
+        // (Blank, it is its opener's: pages look whether there is something
+        // in it already.)
+        function address() {
+            if (isBlank(id)) return 'about:blank';
+            throw securityError();
+        }
         var location = create(null);
         method(location, 'assign', go);
         method(location, 'replace', go);
         method(location, 'reload', function () {});
-        method(location, 'toString', function () { throw securityError(); });
+        method(location, 'toString', address);
         defineProperty(location, 'href', {
-            get: function () { throw securityError(); }, set: go, enumerable: true,
+            get: address, set: go, enumerable: true,
         });
         defineProperty(w, 'location', {
             get: function () { return location; }, set: go, enumerable: true,

@@ -857,6 +857,7 @@ fn commit_navigation_pushes_previous_snapshot_onto_back_stack() {
         status_text: String::new(),
         status_color: crate::palette::Tone::Ink,
         content_language: None,
+        opener_policy: Default::default(),
     };
 
     state.commit_navigation(next);
@@ -886,6 +887,7 @@ fn commit_navigation_clears_forward_stack() {
         status_text: String::new(),
         status_color: crate::palette::Tone::Ink,
         content_language: None,
+        opener_policy: Default::default(),
     });
 
     state.commit_navigation(HistoryEntry {
@@ -901,6 +903,7 @@ fn commit_navigation_clears_forward_stack() {
         status_text: String::new(),
         status_color: crate::palette::Tone::Ink,
         content_language: None,
+        opener_policy: Default::default(),
     });
 
     assert!(state.forward_stack.is_empty());
@@ -929,6 +932,7 @@ fn go_back_restores_previous_and_routes_current_to_forward_stack() {
         status_text: String::new(),
         status_color: crate::palette::Tone::Ink,
         content_language: None,
+        opener_policy: Default::default(),
     });
     assert_eq!(state.address_input, "next");
 
@@ -961,6 +965,7 @@ fn go_forward_undoes_go_back() {
         status_text: String::new(),
         status_color: crate::palette::Tone::Ink,
         content_language: None,
+        opener_policy: Default::default(),
     });
     state.go_back();
 
@@ -1012,6 +1017,7 @@ fn restore_entry_resets_scroll_and_selection() {
         status_text: String::new(),
         status_color: crate::palette::Tone::Ink,
         content_language: None,
+        opener_policy: Default::default(),
     });
 
     assert_eq!(state.scroll_offset, 0.0);
@@ -1215,6 +1221,7 @@ fn apply_input_back_pressed_pops_back_stack() {
         status_text: String::new(),
         status_color: crate::palette::Tone::Ink,
         content_language: None,
+        opener_policy: Default::default(),
     });
     let input = input::WindowInput {
         back_pressed: true,

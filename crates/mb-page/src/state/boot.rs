@@ -242,6 +242,7 @@ fn first_page(session: Session, raw_url: String, html: String, css: String) -> B
             status_color: crate::palette::Tone::Ink,
             content_language: None,
             link_sheets: HashMap::new(),
+            opener_policy: Default::default(),
         },
         session,
         js::JsOptions::default(),
@@ -264,7 +265,7 @@ pub fn start_state(start_url: Option<String>, options: StartOptions) -> BrowserS
         // The start page leaves the address bar empty so its placeholder
         // shows rather than a URL the person appears to have typed.
         let mut state = first_page(session, String::new(), html, css);
-        state.owner = owner;
+        state.own_by(owner);
         // For what is opened from it.
         state.set_progressive_load(progressive);
         state.set_recent_store(recent);
@@ -274,7 +275,8 @@ pub fn start_state(start_url: Option<String>, options: StartOptions) -> BrowserS
         return state;
     };
     let mut state = first_page(session, raw_url.clone(), String::new(), String::new());
-    state.owner = owner;
+    // (Before its document: that has its place among the tabs.)
+    state.own_by(owner);
     state.set_progressive_load(progressive);
     state.set_system_fonts(system_fonts);
     state.set_recent_store(recent);

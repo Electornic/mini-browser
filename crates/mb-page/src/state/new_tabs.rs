@@ -6,9 +6,9 @@
 // Only a person's tab has any of this: without tabs (`window` is 0) links
 // for a new tab open in the page itself, as they always did.
 
-use super::BrowserState;
 use super::frames::Destination;
 use super::policy::{GatedKind, origin_of};
+use super::{BrowserState, TabOwner};
 use crate::input::WindowInput;
 use crate::js::WindowAction;
 use crate::js::windows::{MAX_WINDOWS, Promised, Windows};
@@ -43,9 +43,40 @@ pub(super) enum TabRequest {
     Close(u32),
 }
 
+impl TabRequest {
+    /// The window it is for, which has to be there.
+    pub(super) fn wants(&self) -> Option<u32> {
+        match self {
+            Self::Open { .. } => None,
+            Self::Go { window, .. } | Self::Focus(window) | Self::Close(window) => Some(*window),
+        }
+    }
+
+    pub(super) fn opens(&self) -> Option<u32> {
+        match self {
+            Self::Open { window, .. } => Some(window.id()),
+            _ => None,
+        }
+    }
+}
+
 impl BrowserState {
+    /// Whose tab it is. A person's is a window of its session, as scripts see
+    /// it. (An agent's page keeps to itself: its links ask first, and a new
+    /// tab would be a way around that.)
+    pub(super) fn own_by(&mut self, owner: TabOwner) {
+        self.owner = owner;
+        if owner == TabOwner::Person {
+            let window = self.session.windows().add(None, "");
+            self.join_tabs(window);
+        }
+    }
+
     /// This page is in tab `window` of its session.
     pub(super) fn join_tabs(&mut self, window: u32) {
+        if self.window != window {
+            self.session.windows().remove(self.window);
+        }
         self.window = window;
         self.opens_tabs = true;
         self.js.set_window(window, self.session.windows().clone());
@@ -53,13 +84,12 @@ impl BrowserState {
 
     /// The document that was just put in has its tab, before its scripts run.
     pub(super) fn tell_window(&mut self) {
-        let policy = std::mem::take(&mut self.opener_policy);
         if self.window == 0 {
             return;
         }
         let origin = self.current_url.as_ref().map(origin_of);
         let windows: &Windows = self.session.windows();
-        self.window = windows.landed(self.window, origin.unwrap_or_default(), policy);
+        self.window = windows.landed(self.window, origin.unwrap_or_default(), self.opener_policy);
         self.js.set_window(self.window, windows.clone());
     }
 

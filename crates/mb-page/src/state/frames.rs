@@ -662,6 +662,7 @@ impl BrowserState {
                 status_color: crate::palette::Tone::Muted,
                 content_language: loaded.content_language,
                 link_sheets: loaded.link_sheets,
+                opener_policy: Default::default(),
             },
             self.session.clone(),
             self.js_options.clone(),

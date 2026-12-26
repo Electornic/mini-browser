@@ -13,6 +13,7 @@
 // "2b단계"): whatever runs a page here is guarded, and the page is replaced
 // by an error page.
 
+use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -73,6 +74,9 @@ pub struct Tabs {
     /// The button that is down was pressed on the strip, or in a tab that
     /// is no longer in front: nothing to the page in front.
     held_elsewhere: bool,
+    /// Another tab came to the front since the last frame, behind the window's
+    /// back ([`Self::run_behind`]). Whether the one that left was composing.
+    left_unseen: Option<bool>,
     hovered: Option<StripPart>,
     closed: Vec<BrowserState>,
     /// The views rebuilds behind let go of.
@@ -160,8 +164,6 @@ impl Tabs {
     /// A window that opens with `page`. `new_page` makes the page of each
     /// tab opened later, a tab of the session it is given.
     pub fn new(page: BrowserState, new_page: impl Fn(&Session) -> BrowserState + 'static) -> Self {
-        let mut page = page;
-        join(&mut page);
         Self {
             session: page.session().clone(),
             tabs: vec![Tab::new(0, None, page)],
@@ -170,6 +172,7 @@ impl Tabs {
             next_id: 1,
             strip_press: None,
             held_elsewhere: false,
+            left_unseen: None,
             hovered: None,
             closed: Vec::new(),
             retired: Vec::new(),
@@ -421,12 +424,18 @@ impl Tabs {
     pub fn route(&mut self, input: &mut WindowInput, window_width: usize) -> Routed {
         let mut routed = Routed::default();
         let shown = self.tabs[self.front].id;
+        let left = self.left_unseen.take();
+        if left == Some(true) {
+            // (Composed in the page that went.)
+            input.ime.clear();
+        }
         if input.left_mouse_pressed {
             self.held_elsewhere = false;
         }
         // The shortcut came first: a press in this input is the next tab's,
         // a button already down is the last one's.
         let dragging = input.left_mouse_held && !input.left_mouse_pressed;
+        self.held_elsewhere |= dragging && left.is_some();
         if let Some(key) = input.tab_key.take() {
             routed.close_window = self.press_key(key, input);
             self.held_elsewhere |= dragging && self.tabs[self.front].id != shown;
@@ -441,7 +450,7 @@ impl Tabs {
             input.left_mouse_held = false;
         }
         self.held_elsewhere &= held;
-        routed.switched = self.tabs[self.front].id != shown;
+        routed.switched = left.is_some() || self.tabs[self.front].id != shown;
         routed
     }
 
@@ -512,8 +521,13 @@ impl Tabs {
             // A new document has its own timers, which were not counted.
             again |= ran != Some(false) || self.tabs[index].page.tab_label() != label;
         }
+        let front = self.tabs[self.front].id;
+        let composing = self.tabs[self.front].page.is_composing();
         for tab in ran_tabs {
             again |= self.serve(tab);
+        }
+        if self.tabs[self.front].id != front {
+            self.left_unseen = Some(composing);
         }
         if again {
             self.session.wake().call();
@@ -608,12 +622,7 @@ impl Tabs {
             self.tabs[self.front].page.tell_full();
             return;
         }
-        let made = guarded(|| {
-            let mut page = (self.new_page)(&self.session);
-            join(&mut page);
-            page
-        });
-        let Some(page) = made else {
+        let Some(page) = guarded(|| (self.new_page)(&self.session)) else {
             let front = &mut self.tabs[self.front].page;
             front.set_status("no new tab: it crashed", palette::Tone::Stop);
             return;
@@ -635,66 +644,76 @@ impl Tabs {
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
             return false;
         };
-        let mut requests = std::mem::take(&mut self.tabs[index].page.tab_requests);
-        // (A form goes before what its `submit` handler queued, also the
-        // window that opened for it.)
-        requests.sort_by_key(|request| !matches!(request, TabRequest::Open { .. }));
+        let requests = std::mem::take(&mut self.tabs[index].page.tab_requests);
         let asked = !requests.is_empty();
         // Only the page in front brings another there: a person typing in one
         // tab stays in it, whatever goes on behind.
         let leads = index == self.front;
-        for request in requests {
-            let shows = match request {
-                TabRequest::Open {
-                    window,
-                    load,
-                    front,
-                } => {
-                    let made = guarded(|| {
-                        let mut page = (self.new_page)(&self.session);
-                        page.set_hidden(true);
-                        page.start_blank();
-                        // (Kept only by a page that is there.)
-                        page.join_tabs(window.keep());
-                        if let Some(load) = load {
-                            page.go_for_another(load);
-                        }
-                        page
-                    });
-                    let Some(page) = made else { continue };
-                    self.add(id, page);
-                    front.then(|| self.count() - 1)
-                }
-                TabRequest::Go {
-                    window,
-                    load,
-                    front,
-                } => {
-                    let Some(to) = self.with_window(window) else {
-                        continue;
-                    };
-                    let tab = &mut self.tabs[to];
-                    tab.behind.left = true;
-                    if guarded(|| tab.page.go_for_another(load)).is_none() {
-                        self.crash(to, true);
-                    }
-                    front.then_some(to)
-                }
-                TabRequest::Focus(window) => self.with_window(window),
-                TabRequest::Close(window) => {
-                    if let Some(to) = self.with_window(window) {
-                        // (Never the last: the page that asks is another, or
-                        // has nothing to close itself with.)
-                        self.close(to, &mut WindowInput::default());
-                    }
-                    None
-                }
-            };
-            if let Some(shows) = shows.filter(|_| leads) {
+        let mut requests = VecDeque::from(requests);
+        while let Some(request) = requests.pop_front() {
+            // (A form goes before what its `submit` handler queued, also the
+            // window that opened for it: that first.)
+            if let Some(window) = request.wants()
+                && self.with_window(window).is_none()
+                && let Some(later) = requests.iter().position(|r| r.opens() == Some(window))
+                && let Some(open) = requests.remove(later)
+            {
+                requests.push_front(request);
+                requests.push_front(open);
+                continue;
+            }
+            if let Some(shows) = self.serve_one(id, request)
+                && leads
+            {
                 self.show(shows, &mut WindowInput::default());
             }
         }
         asked
+    }
+
+    /// The tab to bring to the front for `request` of tab `id`.
+    fn serve_one(&mut self, id: u32, request: TabRequest) -> Option<usize> {
+        match request {
+            TabRequest::Open {
+                window,
+                load,
+                front,
+            } => {
+                let page = guarded(|| {
+                    let mut page = (self.new_page)(&self.session);
+                    page.set_hidden(true);
+                    page.start_blank();
+                    // (Kept only by a page that is there.)
+                    page.join_tabs(window.keep());
+                    if let Some(load) = load {
+                        page.go_for_another(load);
+                    }
+                    page
+                })?;
+                self.add(id, page);
+                front.then(|| self.count() - 1)
+            }
+            TabRequest::Go {
+                window,
+                load,
+                front,
+            } => {
+                let to = self.with_window(window)?;
+                let tab = &mut self.tabs[to];
+                tab.behind.left = true;
+                if guarded(|| tab.page.go_for_another(load)).is_none() {
+                    self.crash(to, true);
+                }
+                front.then_some(to)
+            }
+            TabRequest::Focus(window) => self.with_window(window),
+            TabRequest::Close(window) => {
+                // (Never the last: the page that asks is another.)
+                let to = self.with_window(window)?;
+                self.close(to, &mut WindowInput::default());
+                None
+            }
+        }
     }
 
     fn with_window(&self, window: u32) -> Option<usize> {
@@ -762,15 +781,6 @@ impl Tabs {
             self.crash(index, true);
             self.tabs[index].page.set_hidden(true);
         }
-    }
-}
-
-/// `page` is a tab of its session now. (An agent's page keeps to itself: its
-/// links ask first, and a new tab would be a way around that.)
-fn join(page: &mut BrowserState) {
-    if page.owner == TabOwner::Person {
-        let window = page.session().windows().add(None, "");
-        page.join_tabs(window);
     }
 }
 

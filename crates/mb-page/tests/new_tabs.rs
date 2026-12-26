@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mb_page::chrome::CHROME_HEIGHT;
-use mb_page::input::{TabKey, WindowInput};
+use mb_page::input::{ImeEvent, TabKey, WindowInput};
 use mb_page::render::DisplayCommand;
 use mb_page::state::{BrowserState, Session, StartOptions, TabOwner, Tabs, start_state};
 
@@ -568,15 +568,254 @@ fn a_page_that_wants_no_opener_parts_from_it() {
 }
 
 #[test]
-fn a_link_in_a_frame_opens_a_tab_too() {
+fn a_popup_closed_and_opened_again_is_a_new_one() {
+    let site = site(&[(
+        "a",
+        "",
+        "<p><button id=o>open</button></p>\
+         <p><a href=/c target=pop onclick='w.close()'>link</a></p><script>\
+         window.log = [];\
+         document.getElementById('o').onclick = () => {\
+           if (window.w && !w.closed) { w.close(); log.push(w.closed) }\
+           window.w = window.open('/b', 'pop'); log.push(w.closed) }</script>",
+    )]);
+    let mut shell = Shell::at(&site, "a");
+    for (button, shown) in [("open", "a [b]"), ("open", "a [b]"), ("link", "a [c]")] {
+        shell.key(TabKey::Nth(1));
+        shell.click(button);
+        assert_eq!(shell.shown(), shown);
+    }
+    assert_eq!(*site.asked.lock().unwrap(), ["/a", "/b", "/b", "/c"]);
+    shell.key(TabKey::Nth(1));
+    assert_eq!(shell.js("log.join()"), "false,true,false");
+}
+
+#[test]
+fn a_target_counts_as_it_was_when_a_script_sent_it() {
+    // Put back right after `submit()`, as payment and print forms do.
+    for (open, target, shown) in [
+        ("window.open('', 'pop');", "pop", "a [pay]"),
+        ("", "_blank", "a [pay]"),
+    ] {
+        let page = format!(
+            "<form id=f action=/pay method=post><input name=n value=1></form>\
+             <p><button id=o>send</button></p><script>\
+             document.getElementById('o').onclick = () => {{\
+               const f = document.getElementById('f'); {open}\
+               f.target = '{target}'; f.submit(); f.target = '_self' }}</script>"
+        );
+        let site = site(&[("a", "", &page)]);
+        let mut shell = Shell::at(&site, "a");
+        shell.click("send");
+        assert_eq!(shell.shown(), shown);
+        assert_eq!(*site.asked.lock().unwrap(), ["/a", "POST /pay n=1"]);
+    }
+    // And no way around the press.
+    let site = site(&[(
+        "a",
+        "",
+        "<a id=l href=/ad></a><script>const l = document.getElementById('l');\
+         l.target = '_self'; for (let i = 0; i < 3; i++) l.click(); l.target = '_blank'\
+         </script>",
+    )]);
+    let mut shell = Shell::at(&site, "a");
+    shell.settle();
+    assert_eq!(shell.shown(), "[ad]");
+}
+
+#[test]
+fn a_page_sends_a_tab_on_without_bringing_it_to_the_front() {
+    let site = site(&[(
+        "a",
+        "",
+        "<p><button id=o>one</button></p><p><button id=n>two</button></p>\
+         <p><button id=t>three</button></p><script>\
+         const on = (id, f) => document.getElementById(id).onclick = f;\
+         on('o', () => { window.w = window.open('/b', 'pop') });\
+         on('n', () => { w.location = '/c' });\
+         on('t', () => { w.focus(); window.open('/d') })</script>",
+    )]);
+    let mut shell = Shell::at(&site, "a");
+    // (What a script opens last is in front, whatever it did before.)
+    for (button, shown) in [("one", "a [b]"), ("two", "[a] c"), ("three", "a c [d]")] {
+        shell.key(TabKey::Nth(1));
+        shell.click(button);
+        assert_eq!(shell.shown(), shown);
+    }
+}
+
+#[test]
+fn a_blank_popup_says_so() {
+    // How a page doesn't load its help window again when it is there.
+    let site = site(&[(
+        "a",
+        "",
+        "<p><button id=o>help</button></p><script>window.log = [];\
+         document.getElementById('o').onclick = () => {\
+           const w = window.open('', 'help');\
+           try { log.push('' + w.location);\
+             if (w.location.href === 'about:blank') w.location.href = '/b'; }\
+           catch (e) { log.push(e.name) } w.focus() }</script>",
+    )]);
+    let mut shell = Shell::at(&site, "a");
+    for _ in 0..2 {
+        shell.key(TabKey::Nth(1));
+        shell.click("help");
+        assert_eq!(shell.shown(), "a [b]");
+    }
+    assert_eq!(*site.asked.lock().unwrap(), ["/a", "/b"]);
+    shell.key(TabKey::Nth(1));
+    assert_eq!(shell.js("log.join()"), "about:blank,SecurityError");
+}
+
+#[test]
+fn the_page_a_window_starts_with_is_one_of_its_windows() {
+    let policy = "Cross-Origin-Opener-Policy: same-origin\r\n";
+    let page = "<p><button id=o>open</button></p><p><a href=/n>next</a></p><script>\
+                document.getElementById('o').onclick = () => {\
+                  window.w = window.open('/b', 'pop') }</script>";
     let site = site(&[
-        ("a", "", "<iframe src=/f width=300 height=100></iframe>"),
-        ("f", "", "<p><a href=/b target=_blank>inside</a></p>"),
+        ("a", policy, page),
+        ("b", policy, ""),
+        ("s", "", "<script>window.open('/b', '_self')</script>"),
+    ]);
+    let start = |page: &str| {
+        let options = StartOptions {
+            progressive: true,
+            owner: TabOwner::Person,
+            ..StartOptions::default()
+        };
+        let first = start_state(Some(format!("{}/{page}", site.base)), options);
+        let mut shell = Shell {
+            tabs: Tabs::new(first, new_page),
+            clock_ms: 0,
+        };
+        shell.settle();
+        shell
+    };
+    let mut shell = start("a");
+    let open = |shell: &mut Shell| {
+        shell.click("open");
+        assert_eq!(shell.shown(), "a [b]");
+        shell.key(TabKey::Nth(1));
+        assert_eq!(shell.js("w.closed"), "false");
+    };
+    open(&mut shell);
+    shell.js("w.close()");
+    // Back in it, it has its policy again.
+    shell.click("next");
+    assert_eq!(shell.shown(), "[n]");
+    shell.tabs.front_mut().go_back();
+    shell.settle();
+    open(&mut shell);
+    assert_eq!(start("s").shown(), "[b]");
+}
+
+#[test]
+fn a_frames_links_open_tabs_as_the_pages_do() {
+    let site = site(&[
+        (
+            "a",
+            "",
+            "<iframe src=/f width=300 height=100></iframe>\
+             <iframe name=main src=/m width=300 height=100></iframe><p><a href=/x>plain</a></p>",
+        ),
+        (
+            "f",
+            "",
+            "<body style='margin:0'><p style='margin:0'><a href=/g target=main>inside</a></p>\
+             <p style='margin:0'><a href=/b target=_blank>blank</a></p></body>",
+        ),
     ]);
     let mut shell = Shell::at(&site, "a");
-    let at = shell.place_of_frame();
+    shell.place_of_frame();
+    let at = (24.0, CHROME_HEIGHT + 20.0);
+    let command = WindowInput {
+        command_held: true,
+        ..WindowInput::default()
+    };
+    shell.click_at(at, command.clone());
+    assert_eq!(shell.shown(), "[a] g");
+    shell.input(WindowInput {
+        mouse_position: Some(at),
+        middle_clicked: true,
+        ..WindowInput::default()
+    });
+    shell.settle();
+    assert_eq!(shell.shown(), "[a] g g");
+    // The next click there is a plain one, whatever the last one was.
+    shell.click_with("plain", command);
     shell.click_at(at, WindowInput::default());
+    assert_eq!(shell.shown(), "[a] g g x");
+    let asked = |path: &str| {
+        let asked = site.asked.lock().unwrap();
+        asked.iter().filter(|one| *one == path).count()
+    };
+    assert_eq!(asked("/g"), 3);
+    shell.click_at((at.0, at.1 + 20.0), WindowInput::default());
+    assert_eq!(shell.shown(), "a g g x [b]");
+}
+
+#[test]
+fn what_was_composed_in_a_popup_goes_with_it() {
+    let site = site(&[
+        (
+            "a",
+            "",
+            "<p><input id=i></p><script>\
+             document.getElementById('i').addEventListener('keydown', e => {\
+               if (e.key === 'o') { e.preventDefault(); window.w = window.open('/b') } });\
+             setInterval(() => { if (window.done) w.close() }, 1)</script>",
+        ),
+        ("b", "", "<p><input id=i></p>"),
+    ]);
+    let mut shell = Shell::at(&site, "a");
+    let tab = WindowInput {
+        tab_pressed: true,
+        ..WindowInput::default()
+    };
+    let composed = |text: &str| WindowInput {
+        ime: vec![ImeEvent::Preedit(text.into(), None)],
+        ..WindowInput::default()
+    };
+    shell.input(tab.clone());
+    shell.input(WindowInput {
+        typed: "o".into(),
+        ..WindowInput::default()
+    });
+    shell.settle();
     assert_eq!(shell.shown(), "a [b]");
+    shell.input(tab);
+    shell.input(composed("ㅎ"));
+    let opener = shell.tabs.front_index() - 1;
+    assert_eq!(opener, 0);
+    shell.key(TabKey::Nth(1));
+    shell.js("void (window.done = true)");
+    shell.key(TabKey::Nth(2));
+    shell.input(composed("ㅎ"));
+    std::thread::sleep(Duration::from_millis(5));
+    // The page behind closes it after a frame is shown.
+    for _ in 0..10 {
+        if shell.tabs.count() == 1 {
+            break;
+        }
+        shell.clock_ms += 1000;
+        shell.tabs.frame(
+            (800, 600),
+            shell.clock_ms,
+            &WindowInput::default(),
+            &mut |_| {},
+        );
+        shell.tabs.run_behind((800, 600));
+    }
+    assert_eq!(shell.tabs.count(), 1);
+    let mut input = composed("하");
+    let routed = shell.tabs.route(&mut input, 800);
+    assert!(routed.switched && input.ime.is_empty());
+    shell.frame();
+    assert_eq!(shell.js("document.getElementById('i').value"), "");
+    let routed = shell.tabs.route(&mut WindowInput::default(), 800);
+    assert!(!routed.switched);
 }
 
 #[test]

@@ -52,18 +52,19 @@ use crate::dom::{Document, NodeId, NodeType};
 /// What an activation asks the browser to do after the script returns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActivationAction {
-    /// Follow a link: its `href` as written, and the link (its `target`
-    /// says where).
-    Navigate { href: String, link: Option<NodeId> },
+    /// Follow a link: its `href` and `target` as they were then (a script
+    /// may put them back right after its `click()`).
+    Navigate { href: String, target: String },
     /// Submit this `<form>`. `submitter`: the button that submitted it
     /// (its name / value join the data, its `formaction` / `formmethod`
-    /// win). `event`: fire `submit` first — false for `form.submit()`
-    /// (HTML: no event, no validation) and for `requestSubmit()`, which
-    /// fired its own event inside the call (compat round 7 1a).
+    /// win). `target`: `None` fires `submit` first, whose handlers may still
+    /// change it. As it was for `form.submit()` (HTML: no event, no
+    /// validation) and for `requestSubmit()`, which fired its own event
+    /// inside the call (compat round 7 1a).
     Submit {
         form: NodeId,
         submitter: Option<NodeId>,
-        event: bool,
+        target: Option<String>,
     },
     /// `el.focus()` (compat round 6 2d): move page focus here if the
     /// element can take it — after the script returns, like the rest of
@@ -79,6 +80,8 @@ pub enum ActivationAction {
 /// How a queued action may open a tab (docs/tabs.md "살아 있는 누름").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Opening {
+    /// The person's (or agent's) own click or key on it.
+    pub trusted: bool,
     /// It may: the click on the link itself, or a script with a press that
     /// is still good.
     pub allowed: bool,
@@ -245,27 +248,31 @@ pub(super) fn register_activation(
             return;
         }
         let submitter = u32::try_from(submitter).ok().map(NodeId::from_raw);
-        let opening = match kind {
-            FOCUS | BLUR => Opening::default(),
-            _ => own.opening(
-                &dom.borrow(),
-                NodeId::from_raw(form),
-                submitter,
-                trusted,
-                clock.now_ms(),
-            ),
+        let form = NodeId::from_raw(form);
+        let by = (trusted, trusted && own.command.get());
+        let mut opening = Opening {
+            trusted: by.0,
+            behind: by.1,
+            ..Opening::default()
+        };
+        // Where it goes, and that it may, as of now.
+        let mut settle = |submitter| {
+            let document = dom.borrow();
+            let target = target_of(&document, form, submitter);
+            opening = own.opening(&document, form, &target, by, clock.now_ms());
+            target
         };
         let action = match kind {
             LINK => ActivationAction::Navigate {
                 href,
-                link: Some(NodeId::from_raw(form)),
+                target: settle(None),
             },
-            FOCUS => ActivationAction::Focus(NodeId::from_raw(form)),
-            BLUR => ActivationAction::Blur(NodeId::from_raw(form)),
+            FOCUS => ActivationAction::Focus(form),
+            BLUR => ActivationAction::Blur(form),
             _ => ActivationAction::Submit {
-                form: NodeId::from_raw(form),
+                form,
                 submitter,
-                event: kind != SUBMIT_SILENT,
+                target: (kind == SUBMIT_SILENT).then(|| settle(submitter)),
             },
         };
         queue.push(QueuedAction {

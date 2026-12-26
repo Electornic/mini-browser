@@ -20,7 +20,8 @@
 ### `window.open` 은 부르는 자리에서 답하고, 탭은 나중에 생긴다 (탭 4단계)
 - `js/windows.rs` 의 표(`Session::windows`)에 칸을 먼저 만들고 대역을 준다. 탭은 `Tabs::serve` 가 만든다. 그 사이에 탭을 못 만들게 되면 `Promised` 가 버려지면서 칸이 없어지고 대역이 `closed` 가 된다. 칸을 직접 넣고 빼지 말고 `Promised` 로 다룬다.
 - 탭의 창 번호는 바뀔 수 있다. `Cross-Origin-Opener-Policy` 로 갈라지면 `Windows::landed` 가 새 번호를 준다. 번호로 탭을 찾을 때는 늘 `BrowserState::window` 를 본다.
-- `target` 을 읽는 곳은 둘이다: 큐에 넣는 순간 누름을 쓸지 정하는 `OwnWindow::opening` 과, 실행할 때 갈 곳을 정하는 `BrowserState::destination`. 한쪽의 규칙을 바꾸면 다른 쪽도 본다.
+- `target` 은 큐에 넣는 순간 한 번 읽어 `ActivationAction` 에 싣는다. 스크립트가 `submit()` 바로 뒤에 되돌려 놓기 때문이다. `submit` 이벤트를 내는 제출만 이벤트 뒤에 읽는다. 누름을 쓸지 정하는 `OwnWindow::opening` 과 갈 곳을 정하는 `BrowserState::destination` 은 그 같은 값을 받고, 한쪽의 규칙을 바꾸면 다른 쪽도 본다.
+- `BrowserState::opening` 은 큐의 항목 하나를 돌리는 동안만 산다. 프레임이 넘긴 이동은 제 것(`FrameNavigation::opening`)을 쓴다.
 - 이 모듈은 커스텀 요소 다음에 등록된다. iframe 의 `contentWindow` 대역을 거기서 만들기 때문이다. DOM 을 바꾸는 메서드는 두지 않는다.
 
 ### 떼어 낸 노드는 살아 있다 (호환성 4차 2a-keep)

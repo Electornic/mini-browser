@@ -238,7 +238,7 @@ pub struct BrowserState {
     opens_tabs: bool,
     /// An opened tab that no document has loaded in.
     blank: bool,
-    /// `Cross-Origin-Opener-Policy` of the document about to go in.
+    /// The document's `Cross-Origin-Opener-Policy`.
     opener_policy: js::OpenerPolicy,
     /// How what is being run from the queue may open a tab.
     opening: js::Opening,
@@ -482,6 +482,8 @@ pub struct HistoryEntry {
     /// Pre-fetched `<link rel=stylesheet>` sheets (absolute URL → CSS —
     /// compat round 5 3c), restored with the document.
     pub link_sheets: HashMap<String, String>,
+    /// Its `Cross-Origin-Opener-Policy`: which windows it may reach.
+    pub opener_policy: js::OpenerPolicy,
 }
 
 impl BrowserState {
@@ -515,6 +517,7 @@ impl BrowserState {
                 status_color: crate::palette::Tone::Ink,
                 content_language: None,
                 link_sheets: HashMap::new(),
+                opener_policy: Default::default(),
             },
             Session::default(),
             js::JsOptions::default(),
@@ -547,6 +550,7 @@ impl BrowserState {
             status_color,
             content_language,
             link_sheets,
+            opener_policy,
         } = page;
         let (embedding, frames) = match frame {
             Some((embedding, frames)) => (Some(embedding), frames),
@@ -630,7 +634,7 @@ impl BrowserState {
             window: 0,
             opens_tabs: false,
             blank: false,
-            opener_policy: js::OpenerPolicy::default(),
+            opener_policy,
             opening: js::Opening::default(),
             tab_requests: Vec::new(),
             pending_navigation: None,
@@ -1490,20 +1494,20 @@ impl BrowserState {
                 self.input_from_agent = !item.from_person && self.owner == TabOwner::Agent;
                 self.opening = item.opening;
                 match item.action {
-                    js::ActivationAction::Navigate { href, link } => {
-                        let target = link.map(|link| self.target_of(link, None));
-                        self.navigate_in(&href, &target.unwrap_or_default());
+                    js::ActivationAction::Navigate { href, target } => {
+                        self.navigate_in(&href, &target);
                     }
                     js::ActivationAction::Submit {
                         form,
                         submitter,
-                        event,
-                    } => self.try_submit_form(form, submitter, event),
+                        target,
+                    } => self.try_submit_form(form, submitter, target),
                     js::ActivationAction::Focus(id) => self.focus_from_script(id),
                     js::ActivationAction::Blur(id) => self.blur_from_script(id),
                     js::ActivationAction::Window(action) => self.act_on_window(action),
                 }
                 self.input_from_agent = previous;
+                self.opening = js::Opening::default();
                 let started = self.js.take_queued_actions().into_iter();
                 self.queued.extend(started.map(|item| (Some(next), item)));
                 // (As many as script can queue at once.)

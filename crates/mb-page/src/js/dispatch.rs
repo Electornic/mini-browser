@@ -73,6 +73,15 @@ impl JsRuntime {
         self.own_window.release(self.clock.now_ms());
     }
 
+    /// How link or form `element` may open a tab for `target` now; `queued`
+    /// says whose click it was.
+    pub(crate) fn opening(&self, element: NodeId, target: &str, queued: Opening) -> Opening {
+        let by = (queued.trusted, queued.behind);
+        let now = self.clock.now_ms();
+        let document = self.dom.borrow();
+        self.own_window.opening(&document, element, target, by, now)
+    }
+
     /// The last press has opened a tab: it opens no other.
     pub(crate) fn use_press(&self) {
         self.own_window.take_press(self.clock.now_ms());

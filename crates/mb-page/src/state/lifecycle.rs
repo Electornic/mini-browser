@@ -90,23 +90,31 @@ impl BrowserState {
     // the network goal lands (#15-17 in the Notion plan) it can route
     // through here too. Empty action falls back to the current URL so
     // self-submitting forms (`<form>` with no action attribute) work.
-    /// `event`: fire `submit` first (a click / implicit submission);
-    /// false for `form.submit()` and `requestSubmit()` (compat round 7 1a
-    /// — the first fires none, the second fired it inside the call).
+    /// `target`: where it goes, for `form.submit()` and `requestSubmit()`
+    /// (compat round 7 1a — the first fires no `submit`, the second fired it
+    /// inside the call). `None` (a click / implicit submission): `submit`
+    /// fires first, and its handlers may still say where.
     pub(super) fn try_submit_form(
         &mut self,
         form_id: NodeId,
         submitter: Option<NodeId>,
-        event: bool,
+        target: Option<String>,
     ) {
-        if event && self.js.dispatch_event(form_id, "submit") {
-            return;
-        }
+        let target = match target {
+            Some(target) => target,
+            None => {
+                if self.js.dispatch_event(form_id, "submit") {
+                    return;
+                }
+                let target = self.target_of(form_id, submitter);
+                self.opening = self.js.opening(form_id, &target, self.opening);
+                target
+            }
+        };
 
         // Read form attributes + data under a short borrow so the
         // navigation path below (which may rebuild the JS runtime)
         // doesn't overlap with our read.
-        let target = self.target_of(form_id, submitter);
         let (action, method, data) = {
             let document = self.parsed_document.borrow();
             let Some(elem) = document.element_data(form_id) else {
@@ -595,7 +603,6 @@ impl BrowserState {
         let mut deferred = crate::navigation::Deferred::default();
         let loaded_ok = result.is_ok();
         self.blank = false;
-        self.opener_policy = result.as_ref().map(|l| l.opener_policy).unwrap_or_default();
         let (entry, favicon) = match result {
             Ok(loaded) => (
                 HistoryEntry {
@@ -611,6 +618,7 @@ impl BrowserState {
                     status_color: crate::palette::Tone::Muted,
                     content_language: loaded.content_language,
                     link_sheets: loaded.link_sheets,
+                    opener_policy: loaded.opener_policy,
                 },
                 {
                     deferred = loaded.deferred;

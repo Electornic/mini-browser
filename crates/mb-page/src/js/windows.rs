@@ -47,6 +47,8 @@ struct Window {
     policy: OpenerPolicy,
     /// No document has loaded in it yet.
     blank: bool,
+    /// A script closed it: its tab goes once that has run.
+    closing: bool,
 }
 
 /// `Cross-Origin-Opener-Policy` (the values browsers enforce).
@@ -115,6 +117,7 @@ impl Windows {
                 origin,
                 policy,
                 blank: true,
+                closing: false,
             },
         );
         table.last_id
@@ -125,11 +128,23 @@ impl Windows {
     }
 
     pub(crate) fn is_open(&self, id: u32) -> bool {
-        self.0.borrow().open.contains_key(&id)
+        self.0.borrow().open.get(&id).is_some_and(|w| !w.closing)
+    }
+
+    /// As good as gone: nothing finds it any more.
+    fn close(&self, id: u32) {
+        if let Some(window) = self.0.borrow_mut().open.get_mut(&id) {
+            window.closing = true;
+        }
+    }
+
+    fn is_blank(&self, id: u32) -> bool {
+        self.0.borrow().open.get(&id).is_some_and(|w| w.blank)
     }
 
     pub(crate) fn is_full(&self) -> bool {
-        self.0.borrow().open.len() >= MAX_WINDOWS
+        let table = self.0.borrow();
+        table.open.values().filter(|w| !w.closing).count() >= MAX_WINDOWS
     }
 
     /// The window called `name` as `from` sees it: its own name, else one it
@@ -159,7 +174,7 @@ impl Windows {
         table
             .open
             .iter()
-            .filter(|(_, window)| window.group == own.group && window.name == name)
+            .filter(|(_, w)| w.group == own.group && w.name == name && !w.closing)
             .map(|(id, _)| *id)
             .find(|id| familiar(*id).is_some())
     }
@@ -190,6 +205,7 @@ impl Windows {
                     name: String::new(),
                     group,
                     opener: None,
+                    closing: false,
                     ..window
                 },
             );
@@ -216,6 +232,10 @@ impl Promised {
             windows: windows.clone(),
             kept: Cell::new(false),
         }))
+    }
+
+    pub(crate) fn id(&self) -> u32 {
+        self.0.id
     }
 
     /// A tab has it.
@@ -312,19 +332,18 @@ impl OwnWindow {
         self.is_live(now) && !self.used.replace(true)
     }
 
-    /// How a link or form queued now may open a window. `trusted`: the
-    /// person's (or agent's) own click on it, which needs no more.
+    /// How link or form `element` may open a window for `target` now.
+    /// `trusted`: the person's (or agent's) own click on it, which needs no
+    /// more.
     pub(super) fn opening(
         &self,
         document: &Document,
         element: NodeId,
-        submitter: Option<NodeId>,
-        trusted: bool,
+        target: &str,
+        (trusted, behind): (bool, bool),
         now: u64,
     ) -> Opening {
         let id = self.id.get();
-        let behind = trusted && self.command.get();
-        let target = super::activation::target_of(document, element, submitter);
         let target = target.trim();
         let windows = self.windows.borrow();
         let opens = id != 0
@@ -335,6 +354,7 @@ impl OwnWindow {
         // (The click itself uses the press only when the tab opens: a
         // `submit` handler may open the window its form names first.)
         Opening {
+            trusted,
             allowed: trusted || !opens || self.take_press(now),
             live: trusted || self.is_live(now),
             behind,
@@ -470,24 +490,35 @@ pub(super) fn register_windows(
     )?;
     let own_g = own.clone();
     globals.set(
+        "__mb_window_is_blank",
+        Func::from(move |id: u32| -> bool { own_g.windows.borrow().is_blank(id) }),
+    )?;
+    let own_g = own.clone();
+    globals.set(
         "__mb_window_is_open",
         Func::from(move |id: u32| -> bool { own_g.windows.borrow().is_open(id) }),
     )?;
     globals.set(
         "__mb_window_act",
         Func::from(move |id: u32, kind: u32, url: String| {
-            if !own.windows.borrow().is_open(id) {
+            let windows = own.windows.borrow();
+            if !windows.is_open(id) {
                 return;
             }
             let action = match kind {
-                0 => WindowAction::Close(id),
+                0 => {
+                    windows.close(id);
+                    WindowAction::Close(id)
+                }
                 1 => WindowAction::Focus(id),
                 _ => WindowAction::Go {
                     window: Some(id),
                     url,
                 },
             };
-            push(&queue, action, own.is_live(clock.now_ms()));
+            // (Sent elsewhere, it stays where it is: in front or behind.)
+            let live = kind == 1 && own.is_live(clock.now_ms());
+            push(&queue, action, live);
         }),
     )?;
     ctx.eval::<(), _>(WINDOWS_BOOT)
