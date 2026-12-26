@@ -1307,7 +1307,7 @@ pub(super) fn layout_via_taffy(
             }
             compute(&mut tree)?;
         }
-        if fix_fitted_widths(&mut tree, &fitted) {
+        while fix_fitted_widths(&mut tree, &fitted) {
             compute(&mut tree)?;
         }
         Some(())
@@ -1974,8 +1974,21 @@ fn widen_to_content(
                 width = width.min(max.value() * around);
             }
         }
-        let differs = own.size.width - edges - width;
-        if differs < -0.5 || fills && differs > 0.5 {
+        // (Its style may have lost its limit to a minimum.)
+        if let Some(node) = nodes.get(tree, id)
+            && let Some(limit) = length_like(node, "max-width")
+            && !limit.has_percent()
+        {
+            // (A leaf of a content box is a border box to taffy.)
+            let beside = match style.box_sizing {
+                BoxSizing::BorderBox => content_box_extra(node),
+                BoxSizing::ContentBox => 0.0,
+            };
+            width = width.min(limit.resolve(0.0) + beside);
+        }
+        // (One that fills its room says so in any case: what is in it may be so
+        // much of that.)
+        if fills || own.size.width - edges + 0.5 < width {
             style.size.width = Dimension::length(width);
             if fills {
                 filling.push((id, style));
@@ -1995,6 +2008,7 @@ fn widen_to_content(
                 && !tree
                     .parent(above)
                     .is_none_or(|it| shares_its_width(tree, it))
+                && !is_grid(tree, above)
                 && let (Ok(layout), Ok(style)) = (tree.layout(above), tree.style(above))
                 && style.size.width.is_auto()
             {
@@ -2008,13 +2022,15 @@ fn widen_to_content(
             widened.push((id, style));
         }
     }
-    if widened.is_empty() {
+    let is_filling = widened.is_empty();
+    if is_filling {
         widened = filling;
     }
     let ids: std::collections::HashSet<_> = widened.iter().map(|(id, _)| *id).collect();
     widened.retain(|(id, _)| !is_inside(tree, *id, &ids));
     let ids: std::collections::HashSet<_> = widened.iter().map(|(id, _)| *id).collect();
-    wanted.retain(|(id, _)| !ids.contains(id));
+    // (One that fills its room may be the container above.)
+    wanted.retain(|(id, wants)| !ids.contains(id) || matches!(wants, Wants::Room) && !is_filling);
     keep_shares(tree, widened.iter().map(|(id, _)| *id), fitted, false);
     let mut changed = false;
     for (id, style) in widened {
@@ -2161,6 +2177,22 @@ fn fix_fitted_widths(tree: &mut TaffyTree<NodeBoundary>, fitted: &Fitted) -> boo
     wide.retain(|id| !is_inside(tree, *id, &done));
     wide.sort_unstable_by_key(|id| u64::from(*id));
     found.extend(wide);
+    // What is in a share of one that gets its width now came out as wide as that
+    // was before: its turn is the next.
+    let is_part = |id: NodeId| {
+        is_share(id)
+            || tree.style(id).is_ok_and(|style| {
+                style.max_size.width.into_raw().tag() == taffy::CompactLength::PERCENT_TAG
+            })
+    };
+    let all: std::collections::HashSet<_> = found.iter().copied().collect();
+    found.retain(|id| {
+        let mut in_part = false;
+        !std::iter::successors(tree.parent(*id), |above| tree.parent(*above)).any(|above| {
+            in_part |= is_part(above);
+            in_part && all.contains(&above)
+        })
+    });
     keep_shares(tree, found.iter().copied(), fitted, false);
     let mut changed = false;
     for id in found {
@@ -2453,6 +2485,22 @@ fn fit_item(
         {
             let wants = Wants::Px(max.value());
             FITTED.with_borrow_mut(|fitted| fitted.wanted.push((id, wants)));
+            // (Up to the room that turns out to be there.)
+            if keyword(child.value("width")) != Some("max-content") {
+                let edges = match style.box_sizing {
+                    BoxSizing::BorderBox => edges_size(child).width,
+                    BoxSizing::ContentBox => 0.0,
+                };
+                let item = Held {
+                    id,
+                    least: super::min_content::content_min(child) + edges,
+                    limits: None,
+                    fits: true,
+                    widest: None,
+                    share: None,
+                };
+                HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
+            }
         }
         return Some(());
     }
@@ -2847,7 +2895,7 @@ fn build_taffy_node(
                             leave_limits_to_the_leaf(tree, child, id, fits);
                         }
                     }
-                    if super::fills_its_room(child) && is_native_block(child) {
+                    if super::fills_its_room(child) {
                         fill_the_room(tree, node, child, id);
                     }
                     size_grid_of_shares(tree, node, child, id, children_height)?;
@@ -3163,7 +3211,10 @@ fn leave_limits_to_the_leaf(
     let is_content_box = keyword(item.value("box-sizing")) != Some("border-box");
     let is_padded = |name: &&str| has_percent(item, name);
     let in_px = fits && is_content_box && ["padding-left", "padding-right"].iter().any(is_padded);
-    if !in_px && (content_box_extra(item) <= 0.0 || !has_percent_limits(item)) {
+    // (A button is a border box in browsers, whatever it says here.)
+    if super::min_content::is_button(item)
+        || !in_px && (content_box_extra(item) <= 0.0 || !has_percent_limits(item))
+    {
         return;
     }
     if let Some(boundary) = tree.get_node_context(id) {
@@ -3183,9 +3234,8 @@ fn leave_limits_to_the_leaf(
     let _ = tree.set_style(id, style);
 }
 
-/// Makes the item `child` of the column or grid `node`, a box taffy lays out
-/// itself, as wide as its room: taffy has no `width: stretch`. (A leaf fills it
-/// by itself.)
+/// Makes the item `child` of the column or grid `node` as wide as its room:
+/// taffy has no `width: stretch`.
 #[inline(never)]
 fn fill_the_room(
     tree: &mut TaffyTree<NodeBoundary>,

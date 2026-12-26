@@ -5430,6 +5430,57 @@ fn an_item_of_a_column_is_as_wide_as_its_content() {
         let t = rects(&lay_out(&html, css), "t")[0];
         assert!((t.width - 200.0).abs() < 0.5, "{html}: {t:?}");
     }
+    // Nor what is around a part of such a share (a field), or in a column with a
+    // line that is cut off.
+    let column = "display: flex; flex-direction: column";
+    let cut = format!("<p style=\"overflow: hidden; white-space: nowrap\">{long}</p>");
+    let field = "<input style=\"width: 100%\">";
+    for (card, inside, width) in [
+        (
+            "max-width: 400px",
+            format!("<div style=\"width: 50%\"><div id=t><p>{long}</p>{field}</div></div>"),
+            200.0,
+        ),
+        (
+            "max-width: 400px",
+            format!("<div style=\"max-width: 50%\"><div id=t><p>{long}</p>{field}</div></div>"),
+            200.0,
+        ),
+        (
+            &format!("max-width: 200px; {column}"),
+            format!("{cut}<div id=t>{field}</div>"),
+            200.0,
+        ),
+    ] {
+        let html = format!(
+            "<div style=\"display: grid; width: 600px\"><div style=\"margin: 0 auto; {card}\">{inside}</div></div>"
+        );
+        let t = rects(&lay_out(&html, css), "t")[0];
+        assert!((t.width - width).abs() < 0.5, "{html}: {t:?}");
+    }
+    // One that fills its room holds what is so much of it, and what follows is
+    // below all of that.
+    let html = format!(
+        "<div style=\"{column}; align-items: center; width: 300px\"><div style=\"{column}; width: stretch; margin: 0 10px\"><div style=\"width: 100%; aspect-ratio: 2\"></div></div><p id=t>next</p></div>"
+    );
+    for layout in both_ways(&html, css) {
+        assert!((rects(&layout, "t")[0].y - 140.0).abs() < 0.5);
+    }
+    let html = format!(
+        "<div style=\"{column}; align-items: center; width: 300px\"><div id=t style=\"{column}; align-items: center; width: stretch; max-width: 200px; margin: 0 10px\"><div style=\"{column}; align-items: center; max-width: 80%\"><p id=in style=\"width: 100%\">{long}</p></div></div></div>"
+    );
+    for layout in both_ways(&html, css) {
+        assert!((rects(&layout, "t")[0].width - 200.0).abs() < 0.5);
+        assert!((rects(&layout, "in")[0].width - 160.0).abs() < 0.5);
+    }
+    // `fit-content` is no wider than a column of so many percent.
+    let html = format!(
+        "<div style=\"{column}; align-items: center; width: 900px\"><div style=\"{column}; align-items: center\"><div id=k style=\"{column}; align-items: center; max-width: 80%\"><div id=t style=\"width: fit-content\"><p>{long}</p>{field}</div></div></div></div>"
+    );
+    for layout in both_ways(&html, css) {
+        let [k, t] = ["k", "t"].map(|id| rects(&layout, id)[0]);
+        assert!((k.width - t.width).abs() < 0.5, "{k:?} {t:?}");
+    }
     // The limits of a content box are of what is in it, whatever its padding is
     // of; also where it is stretched.
     let pad = "box-sizing: content-box; padding: 0 10%; max-width: 100px";
