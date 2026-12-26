@@ -315,6 +315,7 @@ impl Shell {
         Routed {
             close_window: pressed.close_window || released.close_window,
             switched: pressed.switched || released.switched,
+            by_person: pressed.by_person || released.by_person,
         }
     }
 
@@ -389,6 +390,7 @@ fn a_new_tab_is_a_start_page_with_the_keys_in_its_address_bar() {
         routed,
         Routed {
             switched: true,
+            by_person: true,
             close_window: false
         }
     );

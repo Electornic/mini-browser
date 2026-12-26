@@ -92,6 +92,8 @@ enum Gate {
     Shut,
 }
 
+const OPEN_FAILED: &str = "window.open failed";
+
 /// What an empty tab has for a document.
 const BLANK_PAGE: &str = "<body></body>";
 
@@ -223,13 +225,15 @@ impl BrowserState {
         }
     }
 
-    /// In an agent's page beside the person's tabs: the person's own click
-    /// (not a script's) is what is being done.
+    /// In an agent's page beside the person's tabs: the person is at it, or a
+    /// script that answers what they do.
+    fn acts_for_person(&self) -> bool {
+        self.owner == TabOwner::Agent && self.session.person_tabs() && !self.input_from_agent
+    }
+
+    /// The same, and it is their own click.
     pub(super) fn opens_for_person(&self) -> bool {
-        self.owner == TabOwner::Agent
-            && self.session.person_tabs()
-            && self.opening.trusted
-            && !self.input_from_agent
+        self.acts_for_person() && self.opening.trusted
     }
 
     /// `load` for the tab called `name`, or a new one (`self.opening` says
@@ -381,9 +385,9 @@ impl BrowserState {
         going.or(here).or_else(|| self.failed_address.clone())
     }
 
-    /// Nothing has loaded in this tab, or is about to.
+    /// Nothing has loaded in this tab, or failed to, or is about to.
     pub fn is_empty_tab(&self) -> bool {
-        self.blank && self.pending_navigation.is_none()
+        self.address().is_none()
     }
 
     /// Note `request`, now or once the person lets what it sends go.
@@ -579,6 +583,7 @@ impl BrowserState {
                 // the queue gives them.)
                 js::ActivationAction::Window(
                     action @ (WindowAction::Open { .. }
+                    | WindowAction::OpenApart { .. }
                     | WindowAction::Go {
                         window: Some(_), ..
                     }
@@ -597,26 +602,27 @@ impl BrowserState {
 
     /// Do what a script asked of a window.
     pub(super) fn act_on_window(&mut self, action: WindowAction) {
-        const TITLE: &str = "window.open failed";
         let front = self.opening.live;
         match action {
             WindowAction::Open { window, url } => {
-                let (load, gate) = if is_blank(&url) {
-                    (None, Gate::Open)
-                } else {
-                    // (One that doesn't open: the page's stand-in is closed.)
-                    let Some((load, gate)) = self.load_for(&url, TITLE, window.id()) else {
-                        return;
-                    };
-                    (Some(load), gate)
+                self.open_window(self.owner, window, &url);
+            }
+            WindowAction::OpenApart { url, found } => {
+                let owner = match self.acts_for_person() {
+                    true => TabOwner::Person,
+                    false => self.owner,
                 };
-                let request = TabRequest::Open {
-                    owner: self.owner,
-                    window,
-                    load,
-                    front,
-                };
-                self.ask_once_let(gate, request);
+                if let Some(window) = found.filter(|_| owner == self.owner) {
+                    let window = Some(window);
+                    self.act_on_window(WindowAction::Go { window, url });
+                    return;
+                }
+                let windows = self.session.windows(owner).clone();
+                if windows.is_full() {
+                    self.tell_full(owner);
+                    return;
+                }
+                self.open_window(owner, Promised::new(&windows, None, ""), &url);
             }
             WindowAction::Go { window: None, url } if is_about_blank(&url) => {
                 self.ask_for_tab(TabRequest::Go {
@@ -630,7 +636,7 @@ impl BrowserState {
                 url,
             } => {
                 let blank = is_about_blank(&url);
-                let load = (!blank).then(|| self.load_for(&url, TITLE, window));
+                let load = (!blank).then(|| self.load_for(&url, OPEN_FAILED, window));
                 if load.as_ref().is_none_or(Option::is_some) {
                     let (load, gate) = load.flatten().unzip();
                     let request = TabRequest::Go {
@@ -658,6 +664,25 @@ impl BrowserState {
             WindowAction::Full => self.tell_full(self.owner),
             WindowAction::Refused => self.tell_refused(),
         }
+    }
+
+    fn open_window(&mut self, owner: TabOwner, window: Promised, url: &str) {
+        let (load, gate) = if is_blank(url) {
+            (None, Gate::Open)
+        } else {
+            // (One that doesn't open: the page's stand-in is closed.)
+            let Some((load, gate)) = self.load_for(url, OPEN_FAILED, window.id()) else {
+                return;
+            };
+            (Some(load), gate)
+        };
+        let request = TabRequest::Open {
+            owner,
+            window,
+            load,
+            front: self.opening.live,
+        };
+        self.ask_once_let(gate, request);
     }
 
     /// What window `goal` is to load.

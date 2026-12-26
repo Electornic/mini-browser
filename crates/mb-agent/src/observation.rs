@@ -201,6 +201,9 @@ pub struct StartTab {
     pub url: Option<String>,
     /// The tab it was opened from, if that is still there.
     pub opener: Option<u32>,
+    /// It was opened empty, and waits for that one's page to send it somewhere.
+    /// `Some(true)`: it comes up then.
+    pub awaits: Option<bool>,
 }
 
 /// A tab of the agent's, for the trusted block: no words of its page's (a
@@ -211,7 +214,7 @@ pub struct TabLine {
     /// The one this observation is of.
     pub used: bool,
     pub url: Option<String>,
-    /// Nothing was opened there yet.
+    /// Nothing was opened there.
     pub empty: bool,
 }
 

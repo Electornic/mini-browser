@@ -223,3 +223,110 @@ fn what_the_person_presses_in_the_agents_tab_opens_as_theirs() {
     assert_eq!(window.tab_count(), 2);
     assert!(window.agents_page().contains("/login"));
 }
+
+#[test]
+fn a_window_that_is_told_of_no_other_is_whose_press_opened_it() {
+    // (As a link with `rel=noopener`, also when there is one called so.)
+    let (other, _) = serve(&[("/login", "<p>Other</p>")]);
+    let home = format!(
+        "<p>One</p><button onclick=\"window.open('/two', 'pop')\">Mine</button>
+         <button onclick=\"window.open('{other}/login', '_blank', 'noopener')\">Apart</button>
+         <button onclick=\"window.open('{other}/login', 'pop', 'noreferrer')\">Named</button>"
+    );
+    let pages = [("/", &*home.leak()), ("/two", "<p>Two</p>")];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let mut rx = window.click("Mine");
+    assert!(window.reply(&mut rx).contains("t2 (this one)"));
+    for name in ["Apart", "Named"] {
+        window.key(TabKey::Nth(1));
+        let tabs = window.tab_count();
+        window.press(name, false);
+        window.frames(200);
+        assert!(window.worker.away_now(), "{name}");
+        assert_eq!(window.tab_count(), tabs + 1);
+        assert_eq!(window.worker.browser().tab_count(), 2);
+    }
+    // The agent's own press opens one of its.
+    window.key(TabKey::Nth(1));
+    window.frame();
+    let _asks = window.click("Apart");
+    assert!(window.worker.waiting().is_some());
+}
+
+/// The agent in t2 (`back`: in t1, with t2 behind), and the person closes that.
+fn t2_closed(back: bool) -> Window {
+    let (mut window, ..) = in_a_second_tab(OPENS);
+    if back {
+        let select = Request::Tabs(TabsAction::Select { tab: 1 });
+        let mut rx = window.call(select);
+        assert!(window.reply(&mut rx).starts_with("ok"));
+        window.key(TabKey::Nth(2));
+    }
+    window.key(TabKey::Close);
+    window.frame();
+    window
+}
+
+#[test]
+fn a_tab_the_person_closed_is_told_whatever_is_called_next() {
+    let list = || Request::Tabs(TabsAction::List);
+    for (back, request) in [
+        (false, list()),
+        (true, list()),
+        (true, observe()),
+        (true, press("Tab")),
+        (true, Request::Tabs(TabsAction::Select { tab: 2 })),
+        (true, Request::Tabs(TabsAction::Close { tab: 2 })),
+    ] {
+        let mut window = t2_closed(back);
+        let mut rx = window.call(request.clone());
+        let said = window.reply(&mut rx);
+        assert!(
+            said.contains("person closed your tab t2"),
+            "{request:?}: {said}"
+        );
+        assert_eq!(said.matches("closed your tab").count(), 1, "{said}");
+        // Once.
+        let mut rx = window.call(press("Tab"));
+        let said = window.reply(&mut rx);
+        assert!(said.starts_with("ok"), "{said}");
+        assert!(!said.contains("closed your tab"), "{said}");
+    }
+}
+
+#[test]
+fn a_picture_does_not_stand_for_the_word_of_a_closed_tab() {
+    let mut window = t2_closed(false);
+    let mut shot = window.call(Request::Screenshot);
+    window.frame();
+    assert!(matches!(shot.try_recv(), Ok(Reply::Screenshot { .. })));
+    let mut rx = window.call(press("Tab"));
+    let said = window.reply(&mut rx);
+    assert!(said.starts_with("ok"), "{said}");
+    assert!(said.contains("the person closed your tab t2"), "{said}");
+}
+
+#[test]
+fn a_wait_whose_question_the_person_closed_only_waited() {
+    let two = "<p>Two</p><form id=f method=post action='/order'></form>
+        <script>setTimeout(() => document.getElementById('f').submit(), 300)</script>";
+    let pages = [("/", OPENS), ("/two", two)];
+    let (base, asked) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let mut rx = window.click("Go");
+    window.reply(&mut rx);
+    let mut wait = window.call(Request::WaitFor {
+        text: Some("Never".into()),
+        id: None,
+        timeout_ms: 30_000,
+    });
+    window.frames(600);
+    assert!(window.worker.waiting().is_some());
+    window.key(TabKey::Close);
+    let (hint, said) = error(&mut window, &mut wait);
+    assert!(said.starts_with("tab_closed"), "{said}");
+    assert!(said.contains("was not sent"), "{said}");
+    assert!(hint.starts_with("Your wait ended there."), "{hint}");
+    assert!(!asked.lock().unwrap().contains(&"/order".to_string()));
+}

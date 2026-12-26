@@ -303,6 +303,7 @@ fn start_browser(header: &Value, options: &ReplayOptions) -> Result<AgentBrowser
                 number: number(&tab["tab"])?,
                 url: tab["url"].as_str().map(String::from),
                 opener: number(&tab["opener"]),
+                awaits: tab["awaits"].as_bool(),
             })
         });
         let order = header["tab_order"].as_array();

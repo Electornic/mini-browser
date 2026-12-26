@@ -7,8 +7,9 @@ use mb_agent::{ApproveMode, WaitCondition};
 use super::*;
 use std::time::Duration;
 
-/// `pages`: what is at each path. After a `|`, how many ms it takes, or `>` and
-/// where it redirects to (`other` stands for another origin of the server's).
+/// `pages`: what is at each path. After a `|`, `>` if it redirects there
+/// (`$other` stands for another origin of the server's), and how many ms it
+/// takes.
 fn serve(pages: &[(&str, &str)]) -> Pages {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -38,13 +39,14 @@ fn serve(pages: &[(&str, &str)]) -> Pages {
                 let how = found.and_then(|(at, _)| at.split('|').nth(1)).unwrap_or("");
                 let body = found.map_or("Nothing here", |(_, body)| body);
                 let page = format!("<html><body>{body}</body></html>");
-                let body = if how == ">" { body } else { &page };
-                if let Ok(ms) = how.parse() {
+                let goes = how.starts_with('>');
+                let body = if goes { body } else { &page };
+                if let Ok(ms) = how.trim_start_matches('>').parse() {
                     thread::sleep(Duration::from_millis(ms));
                 }
-                let (status, more) = match how {
-                    ">" => ("302 Found", format!("Location: {body}\r\n")),
-                    _ => ("200 OK", String::new()),
+                let (status, more) = match goes {
+                    true => ("302 Found", format!("Location: {body}\r\n")),
+                    false => ("200 OK", String::new()),
                 };
                 let _ = write!(
                     stream,
@@ -748,4 +750,113 @@ fn pages_that_come_together_run_in_the_order_of_their_tabs() {
     });
     assert_eq!(said[0], said[1]);
     assert!(said[0].contains("v="), "{}", said[0]);
+}
+
+#[test]
+fn an_empty_first_tab_is_no_way_around_the_gate() {
+    for mode in [ApproveMode::Ask, ApproveMode::Deny] {
+        let pages = serve(&[("/", "<p>One</p>"), TERMS]);
+        let other = pages.base.replace("127.0.0.1", "localhost") + "/terms?q=what+one+says";
+        let refused = |result: Result<Observation, AgentError>| {
+            let code = result.unwrap_err().code();
+            assert!(code.starts_with("approval_"), "{code}");
+        };
+        // (Nothing was opened in the first.)
+        let mut b = browser(mode);
+        let one = b.open_tab(&format!("{}/", pages.base)).unwrap();
+        assert_eq!(tabs(&one), "tabs: t1 (empty) · t2 (this one)");
+        refused(b.navigate(&other));
+        if mode == ApproveMode::Ask {
+            refused(b.resolve_approval(false));
+        }
+        b.select_tab(1).unwrap();
+        for _ in 0..2 {
+            refused(b.open_tab(&other));
+            refused(b.navigate(&other));
+        }
+        b.close_tab(2).unwrap();
+        refused(b.navigate(&other));
+        assert_eq!(pages.asked("GET /terms"), 0);
+        // Back where it was is no other site.
+        b.navigate(&format!("{}/terms", pages.base)).unwrap();
+    }
+}
+
+#[test]
+fn a_refusal_that_closed_its_tab_is_told() {
+    let pages = serve(&[
+        ("/", "<p>One</p><button>Go</button>"),
+        ("/hop|>600", "$other/terms"),
+        TERMS,
+    ]);
+    let config = AgentConfig {
+        settle_timeout: Duration::from_millis(200),
+        ..AgentConfig::default()
+    };
+    let mut b = AgentBrowser::new(config);
+    b.navigate(&format!("{}/", pages.base)).unwrap();
+    b.open_tab(&format!("{}/hop", pages.base)).unwrap();
+    let home = b.select_tab(1).unwrap();
+    assert_eq!(tabs(&home), "tabs: t1 (this one) · t2 (no page)");
+    thread::sleep(Duration::from_millis(700));
+    let never = WaitCondition::Text("never".into());
+    let ended = b.wait_for(never, Duration::from_millis(500)).unwrap_err();
+    assert_eq!(tabs(ended.observation().unwrap()), "one tab");
+    let told = b.click(button(&home)).unwrap();
+    assert!(
+        notes(&told).contains("a navigation in tab t2 was refused"),
+        "{}",
+        notes(&told)
+    );
+    assert!(notes(&told).ends_with("and that tab is closed"));
+    // Once.
+    assert_eq!(notes(&b.click(button(&home)).unwrap()), "");
+}
+
+#[test]
+fn a_wait_counts_no_frame_for_a_page_on_its_way() {
+    let home = "<p id=p>0</p><script>let n = 0; setInterval(() =>
+            document.getElementById('p').textContent = String(++n), 90)</script>
+        <button onclick=\"window.w = window.open('/loading')\">Open</button>
+        <button onclick=\"setTimeout(() => window.w.location = '/x', 1016)\">Go</button>";
+    let run = |ms: u64| {
+        let x = format!("/x|{ms}");
+        let pages = serve(&[
+            ("/", home),
+            ("/loading", "<p>Loading</p>"),
+            (&x, "<p>X</p>"),
+        ]);
+        let (mut b, seen) = pages.open(ApproveMode::Deny);
+        b.click(find(&seen, Role::Button, "Open")).unwrap();
+        let seen = b.select_tab(1).unwrap();
+        b.click(button(&seen)).unwrap();
+        let never = WaitCondition::Text("never".into());
+        let ended = b.wait_for(never, Duration::from_millis(2000));
+        let ended = ended.unwrap_err();
+        let page = ended.observation().unwrap().to_text();
+        assert_eq!(pages.asked("GET /x"), 1);
+        ended.message() + &page.replace(&pages.base, "")
+    };
+    let slow = run(200);
+    for ms in [0, 60, 0] {
+        assert_eq!(run(ms), slow, "{ms}");
+    }
+}
+
+#[test]
+fn a_named_tab_the_agent_sent_on_is_no_scripts_doing() {
+    let pages = serve(&[
+        (
+            "/",
+            "<a target=pop href='/terms'>Terms</a> <a target=pop href='/faq'>Questions</a>",
+        ),
+        TERMS,
+        ("/faq", "<p>Asked</p>"),
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    b.click(find(&seen, Role::Link, "Terms")).unwrap();
+    let home = b.select_tab(1).unwrap();
+    let there = b.click(find(&home, Role::Link, "Questions")).unwrap();
+    assert!(there.to_text().contains("Asked"));
+    assert_eq!(notes(&there), "you are in tab t2 now; t1 is still open");
 }

@@ -4,8 +4,8 @@
 // a table the tabs share; the tab itself is made after the script returns
 // (`state/new_tabs.rs`).
 //
-// Without tabs (the agent's browser, a frame's document) a page has no window
-// of its own here, and `open` answers `null` as it always did.
+// Without tabs (a frame's document) a page has no window of its own here, and
+// `open` answers `null` as it always did.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -195,6 +195,10 @@ impl Windows {
         }
     }
 
+    pub(crate) fn are_agents(&self) -> bool {
+        self.0.borrow().agents
+    }
+
     pub(crate) fn is_full(&self) -> bool {
         let table = self.0.borrow();
         table.open.values().filter(|w| !w.closing).count() >= table.room()
@@ -337,6 +341,12 @@ pub enum WindowAction {
     Open {
         window: Promised,
         url: String,
+    },
+    /// The same for one the page gets nothing of (`noopener`). `found`: the
+    /// one that is there by its name.
+    OpenApart {
+        url: String,
+        found: Option<u32>,
     },
     /// `url` in the window that is there, or in this page's own (`None`).
     Go {
@@ -509,12 +519,13 @@ pub(super) fn register_windows(
     clock: ClockSource,
 ) -> Result<()> {
     let globals = ctx.globals();
+    let person_p = person.clone();
     let push = move |queue: &ActionQueue, action: WindowAction, live: bool| {
         let mut queue = queue.borrow_mut();
         if queue.len() < MAX_QUEUED {
             queue.push(QueuedAction {
                 action: ActivationAction::Window(action),
-                from_person: person.get(),
+                from_person: person_p.get(),
                 opening: Opening {
                     live,
                     ..Opening::default()
@@ -524,6 +535,7 @@ pub(super) fn register_windows(
     };
 
     let (own_g, queue_g, clock_g) = (own.clone(), queue.clone(), clock.clone());
+    let person_g = person.clone();
     let push_g = push.clone();
     globals.set(
         "__mb_window_open",
@@ -550,8 +562,14 @@ pub(super) fn register_windows(
                 }
                 return if apart { NOTHING } else { A_FRAME };
             }
+            // What the person opens in an agent's page and that keeps nothing of
+            // is a tab of theirs, if they have any: that is for the page to say.
+            let persons = apart && person_g.get() && windows.are_agents();
             if let Some(found) = found {
-                if !url.is_empty() {
+                if !url.is_empty() && persons && own_g.take_press(now) {
+                    let found = Some(found);
+                    push(WindowAction::OpenApart { url, found });
+                } else if !url.is_empty() {
                     let window = Some(found);
                     push(WindowAction::Go { window, url });
                 } else if live {
@@ -562,7 +580,7 @@ pub(super) fn register_windows(
             if queue_g.borrow().len() >= MAX_QUEUED {
                 return REFUSED;
             }
-            if windows.is_full() {
+            if windows.is_full() && !persons {
                 push(WindowAction::Full);
                 return REFUSED;
             }
@@ -570,17 +588,12 @@ pub(super) fn register_windows(
                 push(WindowAction::Refused);
                 return REFUSED;
             }
-            let name = name_for(name);
-            let window = if apart {
-                Promised::new(&windows, None, "")
-            } else {
-                Promised::new(&windows, Some(id), name)
-            };
-            let answer = if apart {
-                NOTHING
-            } else {
-                i64::from(window.id())
-            };
+            if apart {
+                push(WindowAction::OpenApart { url, found: None });
+                return NOTHING;
+            }
+            let window = Promised::new(&windows, Some(id), name_for(name));
+            let answer = i64::from(window.id());
             push(WindowAction::Open { window, url });
             answer
         }),

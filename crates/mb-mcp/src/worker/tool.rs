@@ -286,6 +286,23 @@ pub(super) fn tell_approval(reply: &mut Reply, sent: bool, just_now: bool) {
     add_note(reply, what);
 }
 
+/// `reply` says that the person closed the agent's tab `number`.
+pub(super) fn tells_of_closing(reply: &Reply, number: u32) -> bool {
+    let what = format!("closed your tab t{number}");
+    let says = |text: &str| {
+        let mut found = text.match_indices(&what);
+        found.any(|(at, _)| !text[at + what.len()..].starts_with(|c: char| c.is_ascii_digit()))
+    };
+    match reply {
+        Reply::Observation { browser, .. } => says(browser),
+        Reply::Error(report) => {
+            let block = report.observation.as_ref();
+            says(&report.message) || block.is_some_and(|(browser, _)| says(browser))
+        }
+        Reply::Screenshot { .. } => false,
+    }
+}
+
 pub(super) fn add_note(reply: &mut Reply, note: &str) {
     let browser = match reply {
         Reply::Observation { browser, .. } => browser,

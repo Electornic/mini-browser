@@ -161,6 +161,8 @@ pub enum AgentError {
     /// The agent has no tab with this number.
     NoSuchTab {
         number: u32,
+        /// It had, and that is closed.
+        closed_by_person: Option<bool>,
     },
     /// The tab the agent began in is not to be closed.
     TabStays {
@@ -272,7 +274,14 @@ impl AgentError {
                     "You are not in tab t{from} any more, but in the one the observation below shows."
                 ),
             },
-            AgentError::NoSuchTab { number } => format!("You have no tab t{number}."),
+            AgentError::NoSuchTab {
+                number,
+                closed_by_person,
+            } => match closed_by_person {
+                Some(true) => format!("The person closed your tab t{number}."),
+                Some(false) => format!("Your tab t{number} is closed."),
+                None => format!("You have no tab t{number}."),
+            },
             AgentError::TabStays { number } => {
                 format!("Tab t{number} is the one you began in; it stays open.")
             }
@@ -334,6 +343,10 @@ impl AgentError {
             }
             AgentError::InvalidUrl { .. } => "Use an absolute http:// or https:// URL.",
             AgentError::OtherTab {
+                closed_by_person: Some(true),
+                ..
+            }
+            | AgentError::NoSuchTab {
                 closed_by_person: Some(true),
                 ..
             } => {

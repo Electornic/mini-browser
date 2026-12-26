@@ -206,3 +206,36 @@ fn the_tab_used_last_comes_up_in_a_replay_too() {
     assert!(said.contains("t2 (this one)"), "{said}");
     assert_eq!(window.replayed(), Ok(1));
 }
+
+#[test]
+fn an_empty_tab_waits_in_a_replay_only_if_it_did() {
+    const HOME: &str = "<p>One</p><button onclick=\"window.w = window.open('')\">Empty</button>
+        <button onclick=\"window.w = window.open('/two')\">Go</button>
+        <button onclick=\"window.w.location = 'about:blank'\">Clear</button>
+        <a href='/three'>Three</a>";
+    // Whether it is still there once its opener has gone.
+    for (name, buttons, stays) in [
+        ("cleared", &["Go", "Clear"][..], true),
+        ("awaits", &["Empty"], false),
+    ] {
+        let (base, _) = serve(&[("/", HOME), ("/two", "<p>Two</p>"), ("/three", "<p>3</p>")]);
+        let mut window = Window::on(&base);
+        for button in buttons {
+            window.select(1);
+            let mut rx = window.click(button);
+            assert!(window.reply(&mut rx).starts_with("ok"));
+        }
+        window.select(1);
+        let dir = window.record(name);
+        let said = window.run(Request::Tabs(TabsAction::List));
+        assert!(said.contains("t2 (empty)"), "{said}");
+        let mut rx = window.click("Three");
+        assert!(window.reply(&mut rx).starts_with("ok"));
+        window.frame();
+        let said = window.run(Request::Tabs(TabsAction::Select { tab: 2 }));
+        assert_eq!(said.starts_with("ok"), stays, "{name}: {said}");
+        // (A look before the click was in it.)
+        assert_eq!(window.replayed(), Ok(4), "{name}");
+        window.recorded(&dir);
+    }
+}

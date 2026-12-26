@@ -85,7 +85,8 @@ Rules:
    another, opens or closes one. `tab_switched` means you are not in the tab
    you last saw any more, `tab_closed` that the person closed it: the hint says
    whether your call was run, and the observation shows the tab you are in now.
-   If they closed one you still need, ask them before you open it again.";
+   If they closed one you still need (a `note:` may say so, too), ask them before
+   you open it again.";
 
 pub const NAVIGATE: &str = "\
 Open a URL in the browser (like typing it into the address bar and pressing Enter).

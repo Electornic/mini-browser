@@ -23,7 +23,7 @@ use crate::session_log::{SessionLog, StepRecord, Target, resolved_by, result_rec
 mod tool;
 pub use tool::encode_rgb_png;
 pub(crate) use tool::{ToolError, error_reply, execute, observation_reply};
-use tool::{add_note, parse_id, tell_approval, wait_condition};
+use tool::{add_note, parse_id, tell_approval, tells_of_closing, wait_condition};
 
 // Debug is hand-written below: `Type.text` may be a (test) password, and
 // requests end up in logs and in the repeat-tracker key.
@@ -308,6 +308,8 @@ pub struct Worker {
     // after taking a step over): what was refused, with "Forget this
     // refusal". Until forgotten or replaced by the next one.
     refusal: Option<Refusal>,
+    // The agent's tabs the person closed that it has been told of, by number.
+    told_closed: BTreeSet<u32>,
 }
 
 /// A refusal the person made on a card, as its receipt shows it.
@@ -482,6 +484,7 @@ impl Worker {
             held: None,
             crashed: None,
             refusal: None,
+            told_closed: BTreeSet::new(),
         }
     }
 
@@ -515,9 +518,12 @@ impl Worker {
     ) {
         let seen = Seen::of(request, &reply);
         let shows = seen.is_some() || matches!(reply, Reply::Screenshot { .. });
+        let mut closed = self.browser.closed_by_person();
+        closed.retain(|number| tells_of_closing(&reply, *number));
         if sender.send(reply).is_err() {
             return;
         }
+        self.told_closed.extend(closed);
         if shows {
             self.shown.page = Some(document);
             self.shown.tab = Some(tab);
@@ -1754,7 +1760,7 @@ impl Worker {
         result: Result<Reply, ToolError>,
         outcome: Option<&str>,
     ) -> Reply {
-        let reply = match result {
+        let mut reply = match result {
             Ok(reply) => {
                 self.repeats.success();
                 reply
@@ -1764,6 +1770,14 @@ impl Worker {
                 error_reply(&error, repeat_count)
             }
         };
+        for number in self.browser.closed_by_person() {
+            if !self.told_closed.contains(&number) && !tells_of_closing(&reply, number) {
+                let note = format!(
+                    "the person closed your tab t{number}: if you still need it, ask them before you open it again"
+                );
+                add_note(&mut reply, &note);
+            }
+        }
         let label = match outcome {
             Some(outcome) => format!("{} ({outcome})", request.label()),
             None => request.label(),

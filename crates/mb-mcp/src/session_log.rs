@@ -166,8 +166,14 @@ impl SessionLog {
     /// The agent's tabs then, if it has had several.
     pub fn with_tabs(mut self, tabs: &StartTabs) -> Self {
         if tabs.last > 1 {
-            let one =
-                |tab: &StartTab| json!({"tab": tab.number, "url": tab.url, "opener": tab.opener});
+            let one = |tab: &StartTab| {
+                let mut one = json!({"tab": tab.number, "url": tab.url, "opener": tab.opener});
+                // (An empty one that its opener is to send somewhere.)
+                if let Some(front) = tab.awaits {
+                    one["awaits"] = json!(front);
+                }
+                one
+            };
             self.header["tabs"] = tabs.open.iter().map(one).collect();
             // (Where `start_url` is: the one in use.)
             self.header["tab"] = json!(tabs.used);

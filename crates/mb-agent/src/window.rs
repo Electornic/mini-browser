@@ -1,11 +1,11 @@
 // The agent's browser in a window a person watches (docs/tabs.md "에이전트와
-// 안전"): the agent has one tab there, the person any number beside it. The
+// 안전"): the agent's tabs are there, and beside them any the person opened. The
 // agent is never told of those, and nothing of them is in what it gets. All
 // that shows is that it has to wait while the person looks at one
 // ([`AgentBrowser::shows_agent`]).
 //
-// Without a window (`mb-mcp` over stdio, tests, a replay) the agent's tab is
-// the only one and always in front.
+// Without a window (`mb-mcp` over stdio, tests, a replay) there are only the
+// agent's tabs, and the one it works in is always in front.
 
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;

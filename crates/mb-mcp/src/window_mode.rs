@@ -273,6 +273,10 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             let routed_tabs = worker.browser().route(&mut page_input);
             // What the person does to the page they see comes first: no call
             // takes it away from under their hand.
+            if routed_tabs.by_person || shown_tab {
+                let now = worker.picture();
+                person.goes_to(worker.browser().tab(), &now);
+            }
             let first = person.goes_first(&page_input, !worker.away_now());
             if first {
                 worker.after_frame();
@@ -364,6 +368,8 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             }
             if worker.browser().has_front() {
                 person.sees(worker.picture());
+                let browser = worker.browser();
+                person.is_in(browser.tab(), |tab| browser.document_in(tab).is_some());
             }
             if composed.buttons != buttons {
                 let since = Instant::now();
@@ -794,8 +800,9 @@ struct Person {
     held: bool,
     /// Since when they have been going first.
     first: Option<Instant>,
-    /// The page as the window last showed it.
+    /// The page as the window last showed it, and so in each tab of the agent's.
     page: Option<worker::Picture>,
+    tabs: BTreeMap<u32, worker::Picture>,
     /// Since when it has shown what the last call did, and since when what
     /// keys go to is where it is.
     acted: Option<Instant>,
@@ -839,6 +846,25 @@ impl Person {
             || (acted && (left_bar || shown.focus != page.focus))
             || (frame != 0 && !shown.frames.contains(&frame));
         (acted || shown.document != page.document, moved)
+    }
+
+    /// They went to `tab` of the agent's themselves: what they do next is for
+    /// what they last saw there. `now`: the page there.
+    fn goes_to(&mut self, tab: u32, now: &worker::Picture) {
+        // (Calls in the other tabs did nothing here.)
+        self.page = self.tabs.get(&tab).map(|page| worker::Picture {
+            acts: now.acts,
+            ..page.clone()
+        });
+        (self.acted, self.moved) = (None, None);
+        (self.typed, self.nowhere) = (None, None);
+    }
+
+    /// What the window shows is in `tab` of the agent's. (`open`: whether one
+    /// still is.)
+    fn is_in(&mut self, tab: u32, open: impl Fn(u32) -> bool) {
+        self.tabs.retain(|tab, _| open(*tab));
+        self.tabs.extend(self.page.clone().map(|page| (tab, page)));
     }
 
     /// The window shows `page` as of now.
@@ -1955,6 +1981,48 @@ mod tests {
         };
         assert_eq!(go(toolbar), (true, false));
         assert_eq!(go(typed(before)), (false, true));
+    }
+
+    #[test]
+    fn who_goes_to_another_tab_types_there() {
+        let mut person = Person::default();
+        let shows = |person: &mut Person, page, tab| {
+            person.sees(page);
+            person.is_in(tab, |_| true);
+        };
+        let keys = |person: &mut Person, page| {
+            left(
+                person,
+                WindowInput {
+                    enter_pressed: false,
+                    ..typed(Instant::now())
+                },
+                page,
+            )
+            .1
+        };
+        shows(&mut person, page(1, 0), 1);
+        assert!(keys(&mut person, page(1, 0)));
+        // They go to one they have not seen: before it is shown, and after.
+        person.goes_to(2, &page(2, 0));
+        assert!(keys(&mut person, page(2, 0)));
+        shows(&mut person, page(2, 0), 2);
+        assert!(keys(&mut person, page(2, 0)));
+        // And back. (A call did something in the other.)
+        shows(&mut person, page(2, 1), 2);
+        person.goes_to(1, &page(1, 1));
+        assert!(keys(&mut person, page(1, 1)));
+        shows(&mut person, page(1, 1), 1);
+        assert!(keys(&mut person, page(1, 1)));
+        // Not in a page that came there since they saw it.
+        person.goes_to(2, &page(3, 1));
+        assert!(!keys(&mut person, page(3, 1)));
+        // Nor if a call brought the tab up.
+        let mut person = Person::default();
+        shows(&mut person, page(1, 0), 1);
+        assert!(keys(&mut person, page(1, 0)));
+        shows(&mut person, page(2, 1), 2);
+        assert!(!keys(&mut person, page(2, 1)));
     }
 
     #[test]

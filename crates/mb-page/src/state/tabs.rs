@@ -257,6 +257,8 @@ pub struct Shown {
 /// What `Tabs::route` did that the window has a part in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Routed {
+    /// Another tab is in front, and the person did that.
+    pub by_person: bool,
     /// The last tab was closed: so is the window.
     pub close_window: bool,
     /// Another tab came to the front.
@@ -364,10 +366,15 @@ impl Tabs {
         self.agent.as_ref().map_or(0, |agent| agent.count)
     }
 
+    /// The agent's tabs that are closed.
+    pub fn gone_agent_tabs(&self) -> &[GoneTab] {
+        self.agent.as_ref().map_or(&[], |agent| &agent.gone)
+    }
+
     /// The agent's tab `id`, if it is closed.
     pub fn gone_agent_tab(&self, id: u32) -> Option<GoneTab> {
-        let gone = &self.agent.as_ref()?.gone;
-        gone.iter().find(|gone| gone.id == id).copied()
+        let mut gone = self.gone_agent_tabs().iter();
+        gone.find(|gone| gone.id == id).copied()
     }
 
     /// The page of the agent's tab `id`.
@@ -422,6 +429,8 @@ impl Tabs {
         if !self.is_agents(index) {
             return;
         }
+        let site = self.agent().and_then(BrowserState::site_left);
+        self.brings_site(index, site);
         let by_person = self.persons_doing;
         if let Some(agent) = &mut self.agent {
             agent.turns += 1;
@@ -433,6 +442,16 @@ impl Tabs {
                 agent.meant = agent.used;
             }
             self.tabs[index].turn = agent.turns;
+        }
+    }
+
+    /// The agent comes to tab `index` from `site`. With nothing in there it is
+    /// that site it leaves by going on (`BrowserState::site_left`): what it read
+    /// there it still has.
+    fn brings_site(&mut self, index: usize, site: Option<crate::net::Url>) {
+        let page = &mut self.tabs[index].page;
+        if let Some(site) = site.filter(|_| page.is_empty_tab()) {
+            page.continue_from(site);
         }
     }
 
@@ -553,6 +572,19 @@ impl Tabs {
         events
     }
 
+    /// The same about the agent's tabs that are closed, by their numbers.
+    pub fn take_gone_events(&mut self) -> Vec<(u32, PolicyEvent)> {
+        let Some(agent) = &mut self.agent else {
+            return Vec::new();
+        };
+        let events = std::mem::take(&mut agent.events).into_iter();
+        let gone = &agent.gone;
+        let of = |id| gone.iter().find(|tab| tab.id == id).map(|tab| tab.number);
+        events
+            .filter_map(|(id, event)| Some((of(id)?, event)))
+            .collect()
+    }
+
     /// Forget those decisions, about all the agent's tabs.
     pub fn drop_agent_events(&mut self) {
         if let Some(agent) = &mut self.agent {
@@ -626,6 +658,24 @@ impl Tabs {
         if let Some(index) = self.agents_place(id) {
             self.tabs[index].opener = None;
         }
+    }
+
+    /// Whether the agent's tab `id` is one opened empty that waits for the page
+    /// that did to send it somewhere, and if so whether it comes up then.
+    pub fn agent_awaits(&self, id: u32) -> Option<bool> {
+        let (_, front) = self.tabs[self.agents_place(id)?].awaits?;
+        Some(front)
+    }
+
+    /// Replay: make that so.
+    pub fn set_agent_awaits(&mut self, id: u32, awaits: Option<bool>) {
+        let Some(index) = self.agents_place(id) else {
+            return;
+        };
+        let opener = self.tabs[index].opener;
+        let opener = opener.and_then(|id| self.agents_page(id));
+        let document = opener.map(BrowserState::document_generation);
+        self.tabs[index].awaits = document.zip(awaits);
     }
 
     /// Replay: the agent's next tab has this number, as when it was recorded.
@@ -1011,6 +1061,7 @@ impl Tabs {
         if !routed.close_window {
             routed.close_window = self.as_person(|tabs| tabs.click(input, window_width));
         }
+        routed.by_person = self.tabs[self.front].id != shown;
         // (The page that went may have closed others as it did.)
         let closing = self.closing();
         let goes = |tab: &Tab| closing.contains(&tab.page.window);
@@ -1491,6 +1542,7 @@ impl Tabs {
         }
         let front = self.tabs[self.front].id;
         let agents = self.is_agents(index);
+        let was_used = self.agent_index() == Some(index);
         let mut closed = self.tabs.remove(index);
         closed.page.windows().remove(closed.page.window);
         let next = match agents {
@@ -1518,6 +1570,9 @@ impl Tabs {
         }
         if front == closed.id || self.agent_index().is_none() {
             self.used_now(next);
+        }
+        if was_used && self.is_agents(next) {
+            self.brings_site(next, closed.page.site_left());
         }
         self.closed.push(closed.page);
         false
