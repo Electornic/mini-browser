@@ -416,7 +416,7 @@ note: your click opened this page in a new tab (t3); t1 is still open
 
 | PR | 같은 자리 | 어떻게 |
 |---|---|---|
-| 글꼴 #74 와 고침 1–3단계(됨) | `state/fonts.rs` `sync_fonts`(부르는 곳: `restore_entry`·`run_frame`·`leave_front`·`come_to_front`·`tick_behind`), `font_system.rs` `install_font_set` | 묶음은 탭이나 문서 번호가 아니라 **글꼴의 내용**(`font_set_key`)으로 가른다. 같은 글꼴을 쓰는 탭은 묶음도 같다 |
+| 글꼴 #74 와 고침 1–3단계(됨) | `state/fonts.rs` `sync_fonts`(부르는 곳: `restore_entry`·`run_frame`·`leave_front`·`come_to_front`·`lay_out_to_go`·`tick_behind`), `font_system.rs` `install_font_set` | 묶음은 탭이나 문서 번호가 아니라 **글꼴의 내용**(`font_set_key`)으로 가른다. 같은 글꼴을 쓰는 탭은 묶음도 같다 |
 
 ## 11. 위험과 아직 모르는 것
 

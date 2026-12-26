@@ -42,6 +42,15 @@ impl BrowserState {
         self.set_hidden(false);
     }
 
+    /// Another tab sends it to a place in its page: laid out with its own fonts
+    /// for a window of this size, as it is once seen.
+    pub(super) fn lay_out_to_go(&mut self, (width, height): (usize, usize)) {
+        self.sync_fonts();
+        self.resize_page(width, height);
+        self.settled_view(width, height, false);
+        self.begin_going_behind();
+    }
+
     /// Take in the load it was waiting for, if that is in: the new document
     /// gets the window's size, not the one its tab was last seen at.
     /// Whether one landed.

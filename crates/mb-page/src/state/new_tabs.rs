@@ -468,15 +468,15 @@ impl BrowserState {
 
     /// Another tab sends this one to `load`. Of two such the later counts,
     /// also when the first is still on its way: a pop-up that shows
-    /// "loading" until its page knows the address.
-    pub(super) fn go_for_another(&mut self, load: Load) {
+    /// "loading" until its page knows the address. `size`: the window's.
+    pub(super) fn go_for_another(&mut self, load: Load, size: (usize, usize)) {
         let previous = std::mem::replace(&mut self.input_from_agent, false);
         let was_loading = self.pending_navigation.take().is_some();
         if load.kind == GatedKind::Navigate && self.is_same_document_fragment(&load.url) {
             if was_loading {
                 self.set_status("loaded", Tone::Muted);
             }
-            self.begin_going_behind();
+            self.lay_out_to_go(size);
             self.navigate_to_fragment(load.url);
         } else {
             self.address_input = load.url.to_string();

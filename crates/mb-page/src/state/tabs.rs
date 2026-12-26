@@ -265,7 +265,7 @@ impl Tabs {
             };
             if let Some(mut shown) = shown {
                 let front = self.tabs[self.front].id;
-                if self.serve(front) {
+                if self.serve(front, (width, height)) {
                     shown.next = Some(Duration::ZERO);
                     shown.switched = self.tabs[self.front].id != front;
                     // (The button is down on the page that left.)
@@ -531,7 +531,7 @@ impl Tabs {
         let front = self.tabs[self.front].id;
         let composing = self.tabs[self.front].page.is_composing();
         for tab in ran_tabs {
-            again |= self.serve(tab);
+            again |= self.serve(tab, size);
         }
         if self.tabs[self.front].id != front {
             self.left_unseen = Some(composing);
@@ -646,8 +646,8 @@ impl Tabs {
     }
 
     /// Do what the page of tab `id` asked of the tabs as it ran. Whether it
-    /// asked for anything.
-    fn serve(&mut self, id: u32) -> bool {
+    /// asked for anything. `size`: the window's.
+    fn serve(&mut self, id: u32, size: (usize, usize)) -> bool {
         let closed = self.close_what_scripts_did();
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
             return closed;
@@ -658,7 +658,7 @@ impl Tabs {
         // tab stays in it, whatever goes on behind.
         let leads = index == self.front;
         for request in requests {
-            if let Some(shows) = self.serve_one(id, request)
+            if let Some(shows) = self.serve_one(id, request, size)
                 && leads
             {
                 self.show(shows, &mut WindowInput::default());
@@ -691,7 +691,7 @@ impl Tabs {
     }
 
     /// The tab to bring to the front for `request` of tab `id`.
-    fn serve_one(&mut self, id: u32, request: TabRequest) -> Option<usize> {
+    fn serve_one(&mut self, id: u32, request: TabRequest, size: (usize, usize)) -> Option<usize> {
         match request {
             TabRequest::Open {
                 window,
@@ -709,7 +709,7 @@ impl Tabs {
                     // (Kept only by a page that is there.)
                     page.join_tabs(window.keep());
                     if let Some(load) = load {
-                        page.go_for_another(load);
+                        page.go_for_another(load, size);
                     }
                     page
                 })?;
@@ -725,7 +725,7 @@ impl Tabs {
                 let tab = &mut self.tabs[to];
                 tab.behind.left = true;
                 let went = guarded(|| match load {
-                    Some(load) => tab.page.go_for_another(load),
+                    Some(load) => tab.page.go_for_another(load, size),
                     None => tab.page.go_blank(),
                 });
                 if went.is_none() {

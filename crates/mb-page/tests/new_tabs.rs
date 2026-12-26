@@ -92,6 +92,7 @@ fn read_request(stream: &mut impl Read) -> String {
 struct Shell {
     tabs: Tabs,
     clock_ms: u64,
+    size: (usize, usize),
 }
 
 impl Shell {
@@ -100,6 +101,7 @@ impl Shell {
         let mut shell = Self {
             tabs: Tabs::new(new_page(&Session::default()), new_page),
             clock_ms: 0,
+            size: (800, 600),
         };
         shell.go(&format!("{}/{page}", site.base));
         shell
@@ -121,12 +123,12 @@ impl Shell {
     /// A frame as the window makes it, a second after the last.
     fn input(&mut self, mut input: WindowInput) {
         self.clock_ms += 1000;
-        self.tabs.route(&mut input, 800);
+        self.tabs.route(&mut input, self.size.0);
         let shown = self
             .tabs
-            .frame((800, 600), self.clock_ms, &input, &mut |_| {});
+            .frame(self.size, self.clock_ms, &input, &mut |_| {});
         assert!(!shown.crashed);
-        self.tabs.run_behind((800, 600));
+        self.tabs.run_behind(self.size);
     }
 
     fn frame(&mut self) {
@@ -710,6 +712,7 @@ fn the_page_a_window_starts_with_is_one_of_its_windows() {
         let mut shell = Shell {
             tabs: Tabs::new(first, new_page),
             clock_ms: 0,
+            size: (800, 600),
         };
         shell.settle();
         shell
@@ -1437,4 +1440,37 @@ fn a_named_tab_goes_to_a_place_in_the_page_it_shows() {
     shell.click("four");
     assert_eq!(scrolled(&mut shell, "five"), "y");
     assert_eq!(*site.asked.lock().unwrap(), ["/a", "/b"]);
+}
+
+#[test]
+fn a_tab_sent_to_a_place_is_laid_out_for_the_window_as_it_is_now() {
+    let site = site(&[
+        (
+            "a",
+            "",
+            "<p><a href=/b target=help>one</a></p><p><a href=/b#x target=help>two</a></p>",
+        ),
+        (
+            "b",
+            "",
+            "<style>#t { height: 2000px } @media (max-width: 600px) { #t { height: 4000px } }\
+             </style><div id=t>t</div><p id=x>x</p><div style=height:3000px></div>",
+        ),
+    ]);
+    let mut shell = Shell::at(&site, "a");
+    shell.click("one");
+    shell.key(TabKey::Nth(1));
+    let at = shell.place("two");
+    // (Not with `click`: that looks at the page in a wider window too.)
+    shell.size.0 = 500;
+    for down in [true, false, false] {
+        shell.input(WindowInput {
+            mouse_position: Some(at),
+            left_mouse_pressed: down,
+            left_mouse_held: down,
+            ..WindowInput::default()
+        });
+    }
+    let top = "'' + document.getElementById('x').getBoundingClientRect().top";
+    assert_eq!(shell.js(top), "0");
 }
