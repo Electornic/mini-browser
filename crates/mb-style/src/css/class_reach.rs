@@ -37,8 +37,8 @@
 //! reads (`restyle`'s list: no state pseudo-class or presentational hint
 //! looks at them).
 //!
-//! `:target`, `:focus`, `:focus-visible` and `:focus-within` file the same
-//! way ([`Mark`]), with what their own compound requires: a page's
+//! `:target`, `:active` and the focus states file the same way ([`Mark`]),
+//! with what their own compound requires: a page's
 //! `li:target` says nothing of a heading a link goes to, its `input:focus`
 //! nothing of a link that was pressed.
 //!
@@ -186,9 +186,10 @@ impl ClassCondition {
 
 /// A state one element has, or one and those around it: it comes to an
 /// element and leaves it, with no attribute that says so.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mark {
     Target,
+    Active,
     Focus,
     FocusVisible,
     FocusWithin,
@@ -198,6 +199,7 @@ impl Mark {
     fn read_by(class: &NonTSPseudoClass) -> Option<Mark> {
         match class {
             NonTSPseudoClass::Target => Some(Mark::Target),
+            NonTSPseudoClass::Active => Some(Mark::Active),
             NonTSPseudoClass::Focus => Some(Mark::Focus),
             NonTSPseudoClass::FocusVisible => Some(Mark::FocusVisible),
             NonTSPseudoClass::FocusWithin => Some(Mark::FocusWithin),
@@ -222,7 +224,7 @@ pub struct ClassReach {
     conditional: Vec<(ClassCondition, Reach)>,
     /// What a mark coming to or leaving an element reaches, by what the
     /// compound that reads it requires of that element.
-    marks: Vec<(Mark, Option<Need>, Reach)>,
+    marks: HashMap<(Mark, Option<Need>), Reach>,
     /// The selector being scanned, as text, while it files every
     /// descendant (for [`Reach::all_descendants_from`]).
     from: Option<String>,
@@ -281,8 +283,8 @@ impl ClassReach {
         for (condition, reach) in &other.conditional {
             self.file_condition(condition.clone(), reach);
         }
-        for (mark, need, reach) in &other.marks {
-            self.file_mark(*mark, need.clone(), reach);
+        for (key, reach) in &other.marks {
+            self.marks.entry(key.clone()).or_default().merge(reach);
         }
         for (name, reach) in &other.by_attribute {
             self.by_attribute
@@ -315,20 +317,21 @@ impl ClassReach {
     /// What `mark` coming to `element`, or leaving it, can restyle.
     pub fn of_mark(&self, mark: Mark, element: &ElementData) -> Reach {
         let mut reach = Reach::default();
-        for (m, need, r) in &self.marks {
-            if *m == mark && need.as_ref().is_none_or(|need| need.is_met_by(element)) {
+        if self.marks.is_empty() {
+            return reach;
+        }
+        let id = element.attributes.get("id").cloned().map(Need::Id);
+        let class = element.attributes.get("class");
+        let classes = class.into_iter().flat_map(|c| c.split_ascii_whitespace());
+        let classes = classes.map(|class| Need::Class(class.to_ascii_lowercase()));
+        let tag = Need::Tag(element.tag_name.to_ascii_lowercase());
+        let needs = id.into_iter().chain(classes).chain([tag]).map(Some);
+        for need in needs.chain([None]) {
+            if let Some(r) = self.marks.get(&(mark, need)) {
                 reach.merge(r);
             }
         }
         reach
-    }
-
-    fn file_mark(&mut self, mark: Mark, need: Option<Need>, reach: &Reach) {
-        let filed = self.marks.iter_mut();
-        match filed.into_iter().find(|(m, n, _)| *m == mark && *n == need) {
-            Some((.., r)) => r.merge(reach),
-            None => self.marks.push((mark, need, reach.clone())),
-        }
     }
 
     fn file_condition(&mut self, condition: ClassCondition, reach: &Reach) {
@@ -458,7 +461,7 @@ impl ClassReach {
                     reach.note_from(self.from.clone());
                     // (Everywhere: `parts` may be several compounds'.)
                     let need = need(parts).filter(|_| !reach.everywhere);
-                    self.file_mark(mark, need, &reach);
+                    self.marks.entry((mark, need)).or_default().merge(&reach);
                 }
                 Component::AttributeOther(attribute) => {
                     self.file_attribute(&attribute.local_name.0, relation);

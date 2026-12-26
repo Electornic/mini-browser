@@ -135,7 +135,8 @@ const CLASS_READ_ANYWHERE: &str = "a class is read where its reach is unknown";
 const ATTRIBUTE_READ_ANYWHERE: &str = "an attribute is read where its reach is unknown";
 const TARGET_READ_ANYWHERE: &str = "`:target` moved where any rule may read it";
 const FOCUS_READ_ANYWHERE: &str = "the focus moved where any rule may read it";
-const HOVER_READ_ANYWHERE: &str = "the hover or the press moved where any rule may read it";
+const PRESS_READ_ANYWHERE: &str = "the press moved where any rule may read it";
+const HOVER_READ_ANYWHERE: &str = "the hover moved where any rule may read it";
 
 /// Which sheets a pass ran with: their rule lists, by address and length.
 /// A sheet the page edits is a new parse (and a DOM change); this only
@@ -516,18 +517,33 @@ fn plan(
     // counters as this pass has them (a list item's marker, which comes
     // from the element itself, every node takes again anyway).
     plan.nodes.extend(kept.counter_hosts.iter().copied());
-    // (The press is read where the hover is: one reach for both.)
-    for (was, is) in [
-        (kept.state.hover, state.hover),
-        (kept.state.active, state.active),
-    ] {
-        if was != is {
-            hover_moved(document, stylesheets, was, is, &mut plan).inspect_err(|_| {
-                if mb_dom::profile::enabled() {
-                    *why.borrow_mut() = hover_everywhere_detail(stylesheets);
-                }
-            })?;
+    if kept.state.hover != state.hover {
+        hover_moved(
+            document,
+            stylesheets,
+            kept.state.hover,
+            state.hover,
+            &mut plan,
+        )
+        .inspect_err(|_| {
+            if mb_dom::profile::enabled() {
+                *why.borrow_mut() = hover_everywhere_detail(stylesheets);
+            }
+        })?;
+    }
+    let (was, is) = (
+        chain(document, kept.state.active),
+        chain(document, state.active),
+    );
+    for &node in was.symmetric_difference(&is) {
+        let Some(element) = document.element_data(node) else {
+            continue;
+        };
+        let reach = mark_reach(stylesheets, Mark::Active, element);
+        if reach.everywhere {
+            return Err(PRESS_READ_ANYWHERE);
         }
+        file_reach(document, node, &[reach], &mut plan);
     }
     for (node, reach) in focus_reaches(document, stylesheets, &kept.state, &state) {
         if reach.everywhere {
@@ -852,8 +868,7 @@ pub(super) fn hover_everywhere_detail(stylesheets: &[Stylesheet]) -> String {
     )
 }
 
-/// The hover (or the press) moved from `old` to `new` (compat round 8 1c's
-/// reach): an
+/// The hover moved from `old` to `new` (compat round 8 1c's reach): an
 /// element that entered or left the hovered chain can restyle only where
 /// a rule reads `:hover` on it — its subtree and its later siblings'
 /// (`.nav:hover .item`, `.a:hover + .b`) — and only if a rule's compound

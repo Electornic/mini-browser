@@ -1168,15 +1168,26 @@ fn a_focus_or_a_press_read_far_from_its_element_runs_whole() {
         page.frame(),
         Restyle::Whole("the focus moved where any rule may read it")
     );
-    // Not for one it can't hold on.
-    page.state.focus = None;
-    page.frame();
-    let mut page = engaged_page(":active { color: red }");
+    let mut page = engaged_page(":not(.item:active a) { color: red }");
     page.state.active = Some(by_id(&page.document, "a0"));
     assert_eq!(
         page.frame(),
-        Restyle::Whole("the hover or the press moved where any rule may read it")
+        Restyle::Whole("the press moved where any rule may read it")
     );
+    // A bare one is read on what is pressed and what is around it.
+    let mut page = engaged_page(":active { color: red } :focus-within { color: blue }");
+    page.state.active = Some(by_id(&page.document, "a0"));
+    page.state.focus = page.state.active;
+    assert!(page.frame().is_partial());
+    // A rule that reads only the hover says nothing of the press.
+    let mut page = engaged_page("a:active { margin-top: 1px } body:hover * { color: red }");
+    page.hover(Some("a0"));
+    page.frame();
+    page.state.active = page.state.hover;
+    match page.frame() {
+        Restyle::Partial { restyled } => assert!(restyled <= 8, "{restyled}"),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
