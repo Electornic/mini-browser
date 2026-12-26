@@ -1108,6 +1108,10 @@ impl Columns {
                 }
                 Some(TrackSize::MinMax(min, _)) => least(index, *min),
                 Some(TrackSize::Fraction(_)) => of(index, &automatic),
+                // (No wider than its limit, but for what an item keeps.)
+                Some(TrackSize::FitContent(TrackBreadth::Length(px, Unit::Px))) => {
+                    of(index, &|item| needs(item).min(px.max(automatic(item))))
+                }
                 _ => of(index, &needs),
             })
             .collect();

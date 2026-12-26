@@ -315,7 +315,7 @@ const FIELD_MIN: f32 = 150.0;
 /// The min-content width of a form control that has no content to count: a
 /// button's label and a `<select>`'s option, which don't wrap, or the width
 /// the control has by itself.
-fn control_min(node: &StyledNode) -> Option<f32> {
+pub(super) fn control_min(node: &StyledNode) -> Option<f32> {
     let NodeType::Element(element) = &node.node_type else {
         return None;
     };

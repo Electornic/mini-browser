@@ -260,11 +260,17 @@ fn room_for_rounding(node: &StyledNode) -> f32 {
     }
 }
 
-/// [`room_for_rounding`] where a line in `node` would break for want of it. (A
-/// picture is as wide as it is.)
+/// [`room_for_rounding`] where a line in `node` would break for want of it: one
+/// of a row that wraps, or of a text in a grid. (A picture is as wide as it is.)
 fn room_for_lines(node: &StyledNode) -> f32 {
+    fn has_text(node: &StyledNode) -> bool {
+        matches!(node.node_type, NodeType::Text(_)) && !super::is_layout_whitespace_text(node)
+            || super::min_content::control_min(node).is_some()
+            || node.children.iter().any(has_text)
+    }
     fn wraps(node: &StyledNode) -> bool {
         super::flex::is_flex_container(node) && super::flex::wraps(node)
+            || super::grid::is_grid_container(node) && has_text(node)
             || node.children.iter().any(wraps)
     }
     match room_for_rounding(node) {
@@ -830,13 +836,15 @@ impl NodeBoundary {
         if change.abs() < 0.01 {
             return laid;
         }
-        let content = if super::table::is_table_container(node) {
-            // Laid out it may have grown by itself: `known` has that in it.
-            known - (border_box_width(&laid) - laid.dimensions.content.width)
-        } else {
-            laid.dimensions.content.width + change
-        }
-        .max(0.0);
+        let content =
+            if super::table::is_table_container(node) || super::block::wants_its_width(node) {
+                // Laid out it may have grown by itself, or a cell got narrower:
+                // `known` has that in it.
+                known - (border_box_width(&laid) - laid.dimensions.content.width)
+            } else {
+                laid.dimensions.content.width + change
+            }
+            .max(0.0);
         let mut cursor_y = 0.0;
         let laid = layout_block_box(
             node,

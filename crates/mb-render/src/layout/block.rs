@@ -351,6 +351,9 @@ fn used_content_width(
 pub(super) fn wants_its_width(node: &StyledNode) -> bool {
     super::table::is_table_cell(node)
         && !super::inline::is_inline_node(node)
+        // (Those are blocks, whatever they say: CSS 2.1 §9.7.)
+        && !has_float(node)
+        && !is_out_of_flow(node)
         && super::length_like(node, "width").is_some_and(|width| !width.has_percent())
 }
 

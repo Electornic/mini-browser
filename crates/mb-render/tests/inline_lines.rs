@@ -5534,6 +5534,77 @@ fn a_row_of_many_items_counts_all_its_gaps() {
     assert!(rects(&layout, "r")[0].width > 65_535.0);
 }
 
+/// The room a cell gives way to counts once: its item is as tall as the cell.
+#[test]
+fn an_item_is_as_tall_as_the_cell_in_it() {
+    let css = ".i { width: 300px; } .c { display: table-cell; }";
+    let text = "A new budget for the harbour, approved on Monday after a long debate";
+    for style in [
+        "display: flex",
+        "display: flex; flex-direction: column; align-items: center",
+        "display: grid",
+    ] {
+        for width in [320, 400, 10_000] {
+            let html = format!(
+                "<div class=i style=\"{style}\"><div id=i><div id=c class=c style=\"width: {width}px\">{text}</div></div></div>"
+            );
+            for layout in both_ways(&html, css) {
+                let (item, cell) = (rects(&layout, "i")[0], rects(&layout, "c")[0]);
+                assert!((cell.width - 300.0).abs() < 0.5, "{html}: {cell:?}");
+                assert!(
+                    (cell.height - item.height).abs() < 0.5,
+                    "{html}: {item:?} {cell:?}"
+                );
+                assert!(item.height < 60.0, "{html}: {item:?}");
+            }
+        }
+    }
+}
+
+/// A floated or absolute box is a block, whatever it says: its px width holds.
+#[test]
+fn a_cell_out_of_the_flow_is_as_wide_as_it_says() {
+    let css = ".o { position: relative; width: 24px; height: 24px; } .c { display: table-cell; width: 200px; }";
+    for style in ["float: left", "position: absolute", "position: fixed"] {
+        let html = format!(
+            "<div class=o><div id=c class=c style=\"{style}\">A new budget for the harbour</div></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let cell = rects(&layout, "c")[0];
+            assert!((cell.width - 200.0).abs() < 0.5, "{style}: {cell:?}");
+        }
+    }
+}
+
+/// A `fit-content()` column needs no more than its limit.
+#[test]
+fn a_column_with_a_limit_does_not_widen_its_grid() {
+    let css = ".f { width: 375px; display: flex; } #m { flex: 1; } .g { display: grid; grid-template-columns: fit-content(150px) 1fr; } .t { overflow: hidden; white-space: nowrap; }";
+    let html = "<div class=f><div id=m><div class=g><div class=t>The council approved a new budget for the city library after a long debate</div><div>12 May</div></div></div></div>";
+    for layout in both_ways(html, css) {
+        assert!((rects(&layout, "m")[0].width - 375.0).abs() < 0.5);
+    }
+}
+
+/// The texts of a grid in a centred card stay on their lines beside a button as
+/// wide as the card.
+#[test]
+fn a_grid_in_a_centred_card_keeps_its_texts_on_a_line() {
+    let css = ".c { display: flex; flex-direction: column; align-items: center; } .g { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; } button { width: 100%; }";
+    for size in 0..24 {
+        let size = 13.0 + size as f32 * 0.2;
+        let html = format!(
+            "<div class=c style=\"font-size: {size}px\"><div><div class=g><b>Delivery</b><div id=a>All categories</div><b>Total</b><div id=b>12,000 won</div></div><button>OK</button></div></div>"
+        );
+        for layout in both_ways(&html, css) {
+            for id in ["a", "b"] {
+                let cell = rects(&layout, id)[0];
+                assert!(cell.height < size * 2.0, "{size} {id}: {cell:?}");
+            }
+        }
+    }
+}
+
 /// A percentage counts once in a fitted column too, and in a fitted box whose
 /// other parts get narrower.
 #[test]
