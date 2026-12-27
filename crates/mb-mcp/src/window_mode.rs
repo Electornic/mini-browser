@@ -33,7 +33,7 @@ use mb_page::input::{ImeEvent, WindowInput};
 use mb_page::layout::Rect;
 use mb_page::palette;
 use mb_page::render::{DisplayCommand, rasterize, scale_display_list};
-use mb_page::state::{Shown, discard};
+use mb_page::state::{Routed, Shown, discard};
 use mb_shell::window::NextFrame;
 
 use crate::cli::Options;
@@ -223,6 +223,7 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             // Where a question just was, a press meant for it (a second click on
             // a button) must not go to what shows there now, page or panel.
             let mut shown_tab = false;
+            let mut folded = false;
             let meant_for_card = meant_for_card(gone_card, input);
             let meant = |action: &overlay::PanelAction| {
                 let there = before.as_ref().filter(|(_, until)| came(input) < *until);
@@ -240,6 +241,7 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
                         }
                         overlay::PanelAction::Window(overlay::WindowAction::ToggleSheet) => {
                             sheet.open = !sheet.open;
+                            folded = true;
                         }
                         overlay::PanelAction::Window(overlay::WindowAction::ShowAgentTab) => {
                             worker.browser().show_agent_tab(&mut page_input);
@@ -271,6 +273,10 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             let routed_tabs = worker.browser().route(&mut page_input);
             // What the person does to the page they see comes first: no call
             // takes it away from under their hand.
+            if routed_tabs.by_person || shown_tab {
+                let now = worker.picture();
+                person.goes_to(worker.browser().tab(), &now);
+            }
             let first = person.goes_first(&page_input, !worker.away_now());
             if first {
                 worker.after_frame();
@@ -353,14 +359,15 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             let shows = composed.card();
             if let Some(rect) = std::mem::replace(&mut card, shows)
                 && shows.is_none()
-                // (A folded sheet has it still.)
-                && worker.waiting().is_none()
+                && went_by_itself(
+                    folded || shown_tab,
+                    &routed_tabs,
+                    worker.waiting().is_some(),
+                )
             {
                 gone_card = Some((rect, Instant::now()));
             }
-            if worker.browser().has_front() {
-                person.sees(worker.picture());
-            }
+            person.is_shown(&mut worker, shown.switched);
             if composed.buttons != buttons {
                 let since = Instant::now();
                 before = Some((std::mem::take(&mut buttons), since));
@@ -457,6 +464,14 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
     for job in jobs.iter() {
         let _ = job.reply.send(worker::browser_closed());
     }
+}
+
+/// The question card is not there any more: whether that was from under the
+/// person's hand. Not if they folded the sheet it is on or went to another tab,
+/// and it still asks (`asks`: its call waits, or has not heard of it yet).
+/// `routed`: a script may have brought up the other tab.
+fn went_by_itself(they_did: bool, routed: &Routed, asks: bool) -> bool {
+    !((they_did || routed.by_person) && asks)
 }
 
 /// What a frame's mouse input means to the ⋮ menu.
@@ -779,12 +794,13 @@ const PERSON_FIRST: Duration = Duration::from_secs(1);
 /// it, and must not go to one that a call, or a load, puts there before the
 /// window shows it: it would be a press of theirs, which nothing asks about.
 #[derive(Default)]
-struct Person {
+pub(crate) struct Person {
     held: bool,
     /// Since when they have been going first.
     first: Option<Instant>,
-    /// The page as the window last showed it.
+    /// The page as the window last showed it, and so in each tab of the agent's.
     page: Option<worker::Picture>,
+    tabs: BTreeMap<u32, worker::Picture>,
     /// Since when it has shown what the last call did, and since when what
     /// keys go to is where it is.
     acted: Option<Instant>,
@@ -830,6 +846,35 @@ impl Person {
         (acted || shown.document != page.document, moved)
     }
 
+    /// They went to `tab` of the agent's themselves: what they do next is for
+    /// what they last saw there. `now`: the page there.
+    fn goes_to(&mut self, tab: u32, now: &worker::Picture) {
+        // (Calls in the other tabs did nothing here.)
+        self.page = self.tabs.get(&tab).map(|page| worker::Picture {
+            acts: now.acts,
+            ..page.clone()
+        });
+        (self.acted, self.moved) = (None, None);
+        (self.typed, self.nowhere) = (None, None);
+    }
+
+    /// What the window shows is in `tab` of the agent's. (`open`: whether one
+    /// still is.)
+    fn is_in(&mut self, tab: u32, open: impl Fn(u32) -> bool) {
+        self.tabs.retain(|tab, _| open(*tab));
+        self.tabs.extend(self.page.clone().map(|page| (tab, page)));
+    }
+
+    /// The window shows what `worker`'s last frame made, unless something
+    /// else came up in that (`switched`): the next one shows it.
+    pub(crate) fn is_shown(&mut self, worker: &mut Worker, switched: bool) {
+        if worker.browser().has_front() && !switched {
+            self.sees(worker.picture());
+            let browser = worker.browser();
+            self.is_in(browser.tab(), |tab| browser.document_in(tab).is_some());
+        }
+    }
+
     /// The window shows `page` as of now.
     fn sees(&mut self, page: worker::Picture) {
         let (acted, moved) = self.unseen(&page);
@@ -851,7 +896,7 @@ impl Person {
     /// Take out of `input` what is not for `page`, the one it would go to
     /// (`under`: the documents of its frames under the pointer). True: an input
     /// method was at it.
-    fn let_go_early(
+    pub(crate) fn let_go_early(
         &mut self,
         input: &mut WindowInput,
         page: &worker::Picture,
@@ -955,6 +1000,9 @@ struct SheetState {
     /// Something needed the person last frame (to open on a new question
     /// once, not every frame).
     asked: bool,
+    /// It came up for a question in the tab they left for another one of the
+    /// agent's.
+    stays: bool,
     /// Last frame it was over a tab of the person's own.
     away: bool,
 }
@@ -1061,6 +1109,8 @@ fn compose(
     } = worker.browser().window_frame(input, view.clock_ms);
     // (The page may have opened a tab in this frame: the next one's.)
     let here = here && !shown.switched;
+    // Nor of a question over another tab of the agent's than it is about.
+    let elsewhere = here && worker.asks_elsewhere();
     commands.extend(overlay::pills(&pills, page_width as f32));
     let scroll_y = worker.browser().state().scroll_offset;
     // Nothing of the agent's over a tab of the person's.
@@ -1075,7 +1125,7 @@ fn compose(
         elements.retain(|e| worker.waiting().is_some() && Some(e.id) == target);
     }
     // What the outlined target is waiting on (board 3).
-    let note = match worker.waiting().filter(|_| here) {
+    let note = match worker.waiting().filter(|_| here && !elsewhere) {
         // (While it only waits, the page did it by itself.)
         Some(worker::Waiting::Approval { .. }) => worker
             .asked_by_press()
@@ -1098,12 +1148,13 @@ fn compose(
     let mut buttons = Vec::new();
     let mut owned = Vec::new();
     {
-        let card_ready = here && worker.paint_card();
+        let card_ready = here && !elsewhere && worker.paint_card();
         let agent = &worker.options().agent;
         let info = overlay::PanelInfo {
             approve: agent.approve,
             paused: worker.paused().then(|| worker.held_call()),
             away: (!here).then(|| worker.held_call().filter(|_| !worker.paused())),
+            elsewhere,
             allow_origins: &agent.allow_origins,
             timeline: worker.timeline(),
             waiting: worker.waiting(),
@@ -1134,14 +1185,16 @@ fn compose(
             if asking && !view.sheet.asked {
                 view.sheet.open = true;
             }
-            if !here && !view.sheet.away && view.sheet.asked {
+            if !here && !view.sheet.away && (view.sheet.asked || view.sheet.stays) {
                 // It opened for a question of the agent's tab, and is back
                 // with it: over the person's own the bar says so, and opens
                 // it when pressed.
                 view.sheet.open = false;
             }
             // (Also when the pause has asked all along.)
-            view.sheet.open |= here && view.sheet.away && worker.waiting().is_some();
+            view.sheet.open |= here && !elsewhere && view.sheet.away && worker.waiting().is_some();
+            // (In another tab of the agent's it is still open for that.)
+            view.sheet.stays = elsewhere && here && (view.sheet.asked || view.sheet.stays);
             view.sheet.asked = asking;
             view.sheet.away = !here;
             let bar = overlay::agent_bar(
@@ -1421,6 +1474,26 @@ pub fn preview(options: Options, path: &std::path::Path, clicks: &[String]) -> R
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn a_card_that_goes_by_itself_takes_the_next_press() {
+        let nothing = Routed::default();
+        assert!(went_by_itself(false, &nothing, true));
+        assert!(went_by_itself(false, &nothing, false));
+        assert!(went_by_itself(true, &nothing, false));
+        assert!(!went_by_itself(true, &nothing, true), "folded: still there");
+        // A script closed its tab, and the call has not heard of it yet.
+        let another = Routed {
+            switched: true,
+            ..Routed::default()
+        };
+        assert!(went_by_itself(false, &another, true));
+        let theirs = Routed {
+            by_person: true,
+            ..another
+        };
+        assert!(!went_by_itself(false, &theirs, true));
+    }
 
     fn click_at(x: f32, y: f32) -> WindowInput {
         WindowInput {
@@ -1936,6 +2009,48 @@ mod tests {
     }
 
     #[test]
+    fn who_goes_to_another_tab_types_there() {
+        let mut person = Person::default();
+        let shows = |person: &mut Person, page, tab| {
+            person.sees(page);
+            person.is_in(tab, |_| true);
+        };
+        let keys = |person: &mut Person, page| {
+            left(
+                person,
+                WindowInput {
+                    enter_pressed: false,
+                    ..typed(Instant::now())
+                },
+                page,
+            )
+            .1
+        };
+        shows(&mut person, page(1, 0), 1);
+        assert!(keys(&mut person, page(1, 0)));
+        // They go to one they have not seen: before it is shown, and after.
+        person.goes_to(2, &page(2, 0));
+        assert!(keys(&mut person, page(2, 0)));
+        shows(&mut person, page(2, 0), 2);
+        assert!(keys(&mut person, page(2, 0)));
+        // And back. (A call did something in the other.)
+        shows(&mut person, page(2, 1), 2);
+        person.goes_to(1, &page(1, 1));
+        assert!(keys(&mut person, page(1, 1)));
+        shows(&mut person, page(1, 1), 1);
+        assert!(keys(&mut person, page(1, 1)));
+        // Not in a page that came there since they saw it.
+        person.goes_to(2, &page(3, 1));
+        assert!(!keys(&mut person, page(3, 1)));
+        // Nor if a call brought the tab up.
+        let mut person = Person::default();
+        shows(&mut person, page(1, 0), 1);
+        assert!(keys(&mut person, page(1, 0)));
+        shows(&mut person, page(2, 1), 2);
+        assert!(!keys(&mut person, page(2, 1)));
+    }
+
+    #[test]
     fn what_was_typed_for_the_page_before_does_not_go_to_the_next() {
         let mut person = Person::default();
         person.sees(page(1, 0));
@@ -2056,6 +2171,60 @@ mod tests {
         assert!(person.goes_first(&on_page(false, now), true));
         person.first = Some(now - PERSON_FIRST);
         assert!(!person.goes_first(&on_page(true, now), true));
+    }
+
+    #[test]
+    fn a_sheet_for_a_question_folds_on_the_way_to_their_own_tab() {
+        use mb_page::input::TabKey;
+        let base = crate::worker::tests::serve_page();
+        let (mut worker, _, link) =
+            crate::worker::tests::worker_on(&base, mb_agent::ApproveMode::Ask);
+        worker.browser().open_window();
+        let url = worker.browser().state().address().unwrap();
+        worker.browser().open_tab(&url).unwrap();
+        worker.browser().select_tab(1).unwrap();
+        let (reply, _rx) = tokio::sync::oneshot::channel();
+        worker.submit(Job {
+            request: worker::Request::Click { id: link },
+            reply,
+        });
+        assert!(worker.waiting().is_some());
+        let mut sheet = SheetState::default();
+        let fold = std::cell::Cell::new(false);
+        let mut look = |tab: TabKey| {
+            sheet.open &= !fold.take();
+            let mut input = WindowInput {
+                tab_key: Some(tab),
+                ..WindowInput::default()
+            };
+            worker.browser().route(&mut input);
+            worker.follow_tabs();
+            let mut view = View {
+                copied: false,
+                menu_open: false,
+                record_failed: false,
+                theme: overlay::ThemeChoice::Light,
+                hover: None,
+                sheet: &mut sheet,
+                viewer: None,
+                sites: None,
+                clock_ms: 0,
+            };
+            let composed = compose(&mut worker, &input, (480, 816), &mut view);
+            worker.after_frame();
+            (composed.card().is_some(), sheet.open)
+        };
+        assert_eq!(look(TabKey::New), (false, false));
+        assert_eq!(look(TabKey::Nth(1)), (true, true));
+        // By way of another tab of the agent's.
+        look(TabKey::Nth(2));
+        assert_eq!(look(TabKey::Nth(3)), (false, false));
+        assert_eq!(look(TabKey::Nth(1)), (true, true));
+        // One folded in that other tab is for the one there.
+        look(TabKey::Nth(2));
+        fold.set(true);
+        assert!(!look(TabKey::Nth(2)).1);
+        assert_eq!(look(TabKey::Nth(1)), (true, true));
     }
 
     #[test]

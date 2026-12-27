@@ -9,13 +9,17 @@
 use std::process::ExitCode;
 
 use mb_agent::{
-    AgentBrowser, AgentConfig, AgentError, ApproveMode, ClockMode, ObserveOptions, Scope,
+    AgentBrowser, AgentConfig, AgentError, ApproveMode, ClockMode, ObserveOptions, Scope, StartTab,
+    StartTabs,
 };
 use mb_page::dom::NodeId;
-use serde_json::Value;
+use mb_page::input::WindowInput;
+use serde_json::{Value, json};
 
 use crate::cli::ReplayOptions;
-use crate::session_log::{REDACTED, Target, find_target, request_from_json, result_record};
+use crate::session_log::{
+    REDACTED, Target, find_target, had_card, is_answer, request_from_json, result_record,
+};
 use crate::worker::{self, Reply, Request, ToolError};
 
 /// Exit codes (also in `--help`).
@@ -83,6 +87,16 @@ pub enum StepOutcome {
     Stopped(Stop),
 }
 
+/// What came of a page that was still on its way behind in the recording, and is
+/// here already: a later step there tells of it. (Numbers of tabs.)
+#[derive(Default)]
+struct Early {
+    /// It was refused, or outside the allowed sites.
+    refused: Vec<u32>,
+    /// It asked for something, and nobody could be asked.
+    dropped: Vec<u32>,
+}
+
 /// A replay in progress, one step at a time: the headless `replay` and
 /// the replay window both drive it.
 pub struct Replayer {
@@ -91,6 +105,7 @@ pub struct Replayer {
     steps: Vec<Value>,
     browser: AgentBrowser,
     done: Vec<StepOutcome>,
+    early: Early,
 }
 
 impl Replayer {
@@ -131,6 +146,7 @@ impl Replayer {
             steps,
             browser,
             done: Vec::new(),
+            early: Early::default(),
         })
     }
 
@@ -210,6 +226,7 @@ impl Replayer {
                 step,
                 &self.options.secrets,
                 self.options.ignore_text,
+                &mut self.early,
             )
         }) {
             Ok(line) => StepOutcome::Matched(line),
@@ -289,8 +306,32 @@ fn start_browser(header: &Value, options: &ReplayOptions) -> Result<AgentBrowser
     // fonts (no rects in the log).
     config.system_fonts = options.window || options.preview.is_some();
     let mut browser = AgentBrowser::new(config);
-    if let Some(url) = header["start_url"].as_str() {
+    // (With several tabs that is the one in use, and one of `tabs`.)
+    if let Some(url) = header["start_url"].as_str()
+        && !header["tabs"].is_array()
+    {
         let _ = browser.open_start_page(url);
+    }
+    if let Some(tabs) = header["tabs"].as_array() {
+        let number = |tab: &Value| tab.as_u64().and_then(|n| u32::try_from(n).ok());
+        let open = tabs.iter().filter_map(|tab| {
+            Some(StartTab {
+                number: number(&tab["tab"])?,
+                url: tab["url"].as_str().map(String::from),
+                failure: serde_json::from_value(tab["failure"].clone()).unwrap_or_default(),
+                site: serde_json::from_value(tab["site"].clone()).unwrap_or_default(),
+                opener: number(&tab["opener"]),
+                awaits: serde_json::from_value(tab["awaits"].clone()).unwrap_or_default(),
+            })
+        });
+        let order = header["tab_order"].as_array();
+        let order = order.map_or(&[][..], |order| order).iter();
+        browser.open_start_tabs(&StartTabs {
+            open: open.collect(),
+            used: number(&header["tab"]).unwrap_or(1),
+            last: number(&header["last_tab"]).unwrap_or(1),
+            order: order.filter_map(number).collect(),
+        });
     }
     Ok(browser)
 }
@@ -355,6 +396,7 @@ fn replay_step(
     step: &Value,
     secrets: &[(String, String)],
     ignore_text: bool,
+    early: &mut Early,
 ) -> Result<String, Stop> {
     let n = step["n"].as_u64().unwrap_or(0);
     let tool = step["tool"].as_str().unwrap_or("");
@@ -438,12 +480,23 @@ fn replay_step(
         *text = secret(&target)?;
     }
 
+    if resolved_by == Some("tab_closed") {
+        return Err(stop(
+            NEEDS_PERSON,
+            format!(
+                "✗ {label}: the tab the person was asked in, or did a step in, was closed before they were done — when isn't in the log, so it can't be replayed"
+            ),
+        ));
+    }
+
     // `stale_element` says what the agent had *observed*, which replay
     // doesn't reproduce (it observes the whole page every step): compare
     // the page without re-running the step.
-    if recorded_error == Some("stale_element") {
+    // The same for a call meant for another tab than the agent is in.
+    let not_run = step["not_run"] == true;
+    if let Some(code) = recorded_error.filter(|code| not_run || *code == "stale_element") {
         let reply = Reply::Error(worker::ErrorReport {
-            code: "stale_element".into(),
+            code: code.into(),
             message: String::new(),
             hint: String::new(),
             repeat_count: 1,
@@ -456,6 +509,7 @@ fn replay_step(
             &reply,
             &format!("{label} (not re-run)"),
             ignore_text,
+            early,
         );
     }
 
@@ -470,6 +524,10 @@ fn replay_step(
         _ => None,
     });
     let mut executed = worker::execute(browser, &request);
+    let asked = matches!(
+        executed,
+        Err(ToolError::Agent(AgentError::ApprovalPending { .. }))
+    );
     // Cards the person approved one after another in this call.
     for _ in 0..step["approved_before"].as_u64().unwrap_or(0) {
         if !matches!(
@@ -478,10 +536,15 @@ fn replay_step(
         ) {
             break;
         }
+        browser.show_agent_tab(&mut WindowInput::default());
         executed = browser
             .resolve_approval(true)
             .map(worker::observation_reply)
             .map_err(ToolError::from);
+    }
+    // (The person answers a card in its tab.)
+    if resolved_by.is_some_and(is_answer) {
+        browser.show_agent_tab(&mut WindowInput::default());
     }
     let reply = match executed {
         Ok(reply) => reply,
@@ -546,10 +609,20 @@ fn replay_step(
         Err(error) => worker::error_reply(&error, 1),
     };
 
-    let compared = compare(browser, step, &reply, &label, ignore_text);
+    // Nor is it one if the page that asked had asked before it could, here.
+    let asked_early = !asked
+        && resolved_by.is_some_and(had_card)
+        && early
+            .dropped
+            .iter()
+            .any(|number| has_tab(step, *number, "in use"));
+    let compared = compare(browser, step, &reply, &label, ignore_text, early);
     // Under the card of a `wait_for` the page went on, and that is what the
     // call waited for: the same result is the same, another one says nothing.
-    if matches!(request, Request::WaitFor { .. }) && resolved_by.is_some() {
+    // So does one of a call under whose card a page opened a tab.
+    let went_on = matches!(request, Request::WaitFor { .. }) || step["went_on"] == true;
+    let went_on = went_on || asked_early;
+    if went_on && resolved_by.is_some() {
         return compared.map_err(|differs| {
             stop(
                 NEEDS_PERSON,
@@ -563,12 +636,20 @@ fn replay_step(
     compared
 }
 
+/// Tab `number` was so in the recorded result: "in use", "no page".
+fn has_tab(step: &Value, number: u32, how: &str) -> bool {
+    let line = json!(format!("t{number} ({how})"));
+    let tabs = step["result"]["tabs"].as_array();
+    tabs.into_iter().flatten().any(|tab| *tab == line)
+}
+
 fn compare(
     browser: &mut AgentBrowser,
     step: &Value,
     reply: &Reply,
     label: &str,
     ignore_text: bool,
+    early: &mut Early,
 ) -> Result<String, Stop> {
     let got = result_record(browser, reply);
     let mut recorded = step["result"].clone();
@@ -578,6 +659,31 @@ fn compare(
         recorded.as_object_mut().map(|o| o.remove("text"));
         got.as_object_mut().map(|o| o.remove("text"));
     }
+    // What was on its way behind in the recording may be refused here within the
+    // call, and there in a later one that goes to that tab.
+    let is = |number: &u32, how: &str| has_tab(step, *number, how);
+    let of_refusal = |result: &Value| {
+        let code = result["error"].as_str();
+        matches!(code, Some("approval_denied" | "navigation_blocked"))
+    };
+    let refused_in = browser.refused_in();
+    let late = |number: &u32| is(number, "no page");
+    if of_refusal(&got) && recorded["ok"] == true {
+        if !refused_in.is_empty() && refused_in.iter().all(late) {
+            got["ok"] = json!(true);
+            got.as_object_mut().map(|o| o.remove("error"));
+        }
+    } else if of_refusal(&recorded)
+        && got["ok"] == true
+        && early.refused.iter().any(|number| is(number, "in use"))
+    {
+        got["ok"] = json!(false);
+        got["error"] = recorded["error"].clone();
+    }
+    early.refused.extend(refused_in);
+    early.dropped.extend(browser.dropped_in());
+    early.refused.retain(late);
+    early.dropped.retain(late);
     // An error that was recorded is the expected result: say so.
     let expected_error = match recorded["error"].as_str() {
         Some(code) => format!(" ({code}, as recorded)"),
@@ -640,8 +746,21 @@ pub fn difference(recorded: &Value, got: &Value) -> Option<String> {
             })
             .unwrap_or_default()
     };
-    for (key, prefix) in [("elements", ""), ("text", "text ")] {
-        let (before, after) = (list(recorded, key), list(got, key));
+    for (key, prefix) in [("elements", ""), ("text", "text "), ("tabs", "tab ")] {
+        let (before, mut after) = (list(recorded, key), list(got, key));
+        if key == "tabs" {
+            // (The window did not wait for what loaded behind: whatever came is
+            // what the recording had on its way.)
+            for line in before.iter().filter(|line| line.ends_with("(no page)")) {
+                let number = line.split(' ').next().unwrap_or_default();
+                let its = |one: &&mut String| one.split(' ').next() == Some(number);
+                if let Some(one) = after.iter_mut().find(its)
+                    && !one.ends_with("(in use)")
+                {
+                    one.clone_from(line);
+                }
+            }
+        }
         if before != after {
             let mut remaining = after.clone();
             let mut lines = Vec::new();
@@ -676,7 +795,7 @@ mod tests {
 
     use super::*;
     use crate::cli::Options;
-    use crate::worker::Worker;
+    use crate::worker::{TabsAction, Worker};
 
     // A fixture server whose home page can be swapped between recording
     // and replay (to simulate a regression).
@@ -862,6 +981,146 @@ mod tests {
         );
         assert_eq!(replay(&options(&path)).unwrap(), 2);
         let _ = std::fs::remove_file(&path);
+    }
+
+    const OPENS: &str = "<html><head><title>Home</title></head><body><p>First</p>\
+        <button onclick=\"window.open('/next')\">Open</button></body></html>";
+
+    #[test]
+    fn tabs_replay_by_their_numbers() {
+        let base = server(Arc::new(Mutex::new(OPENS.into())));
+        let path = log_path("tabs");
+        let mut worker = headless_with_log(&path);
+        let home = worker.process(&Request::Navigate {
+            url: format!("{base}/"),
+        });
+        let open = id_in(&home, "button");
+        let tabs = |action| Request::Tabs(action);
+        for request in [
+            Request::Click { id: open },
+            tabs(TabsAction::Select { tab: 1 }),
+            tabs(TabsAction::Open {
+                url: format!("{base}/next"),
+            }),
+            tabs(TabsAction::Close { tab: 2 }),
+            tabs(TabsAction::List),
+        ] {
+            let reply = worker.process(&request);
+            assert!(matches!(reply, Reply::Observation { .. }), "{reply:?}");
+        }
+        drop(worker);
+        let log = std::fs::read_to_string(&path).unwrap();
+        assert!(log.contains(r#""tabs":["t1 http://"#), "{log}");
+        assert_eq!(replay(&options(&path)).unwrap(), 6);
+        // A page that opens none any more is a regression.
+        let log = log.replace(r#""t2 (in use)""#, r#""t5 (in use)""#);
+        std::fs::write(&path, log).unwrap();
+        let stopped = replay(&options(&path)).unwrap_err();
+        assert_eq!(stopped.code, DIFFERS);
+        assert!(
+            stopped.message.contains("- tab t5 (in use)"),
+            "{}",
+            stopped.message
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_recording_begun_with_several_tabs_opens_them() {
+        let base = server(Arc::new(Mutex::new(OPENS.into())));
+        let dir = std::env::temp_dir().join(format!("mb-replay-{}-several/", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut worker = headless_with_log(&dir.join("x"));
+        worker.stop_recording();
+        let open = |url: &str| {
+            Request::Tabs(TabsAction::Open {
+                url: format!("{base}{url}"),
+            })
+        };
+        worker.process(&Request::Navigate {
+            url: format!("{base}/"),
+        });
+        // t2 is closed when it begins: its number is not used again.
+        for request in [
+            open("/next"),
+            open("/next"),
+            open("/"),
+            Request::Tabs(TabsAction::Close { tab: 2 }),
+            Request::Tabs(TabsAction::Select { tab: 3 }),
+        ] {
+            worker.process(&request);
+        }
+        worker.record_into(&dir);
+        for request in [
+            Request::Tabs(TabsAction::List),
+            Request::Tabs(TabsAction::Select { tab: 4 }),
+            open("/next"),
+        ] {
+            worker.process(&request);
+        }
+        let path = worker.recording().unwrap().file.unwrap();
+        drop(worker);
+        assert_eq!(replay(&options(&path)).unwrap(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_recording_opens_its_tabs_as_they_were() {
+        const HOME: &str = "<html><body><p>First</p>
+            <button onclick=\"window.open('/next')\">Two</button>
+            <button onclick=\"window.w = window.open('')\">Empty</button>
+            <button onclick=\"window.w.location = '/next'\">Fill</button></body></html>";
+        let base = server(Arc::new(Mutex::new(HOME.into())));
+        let dir = std::env::temp_dir().join(format!("mb-replay-{}-as-were/", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut worker = headless_with_log(&dir.join("x"));
+        worker.stop_recording();
+        let tab = |action| Request::Tabs(action);
+        let page = worker.process(&Request::Navigate {
+            url: format!("{base}/"),
+        });
+        let (two, empty) = (id_in(&page, "\"Two\""), id_in(&page, "\"Empty\""));
+        worker.process(&Request::Click { id: empty });
+        worker.process(&tab(TabsAction::Select { tab: 1 }));
+        worker.process(&Request::Click { id: two });
+        // (Its address with all of it: `/next` alone is another page.)
+        for action in [
+            TabsAction::Open {
+                url: format!("{base}/next?page=2"),
+            },
+            TabsAction::Open {
+                url: format!("{base}/next"),
+            },
+            // The last one is closed again; one that t1 opened is in use.
+            TabsAction::Close { tab: 5 },
+            TabsAction::Select { tab: 3 },
+        ] {
+            let reply = worker.process(&tab(action));
+            assert!(matches!(reply, Reply::Observation { .. }), "{reply:?}");
+        }
+        worker.record_into(&dir);
+        let steps = [
+            (tab(TabsAction::List), "t2 (empty)"),
+            (tab(TabsAction::Close { tab: 3 }), "t1 (this one)"),
+            (tab(TabsAction::Select { tab: 4 }), "First"),
+            (
+                tab(TabsAction::Open {
+                    url: format!("{base}/next"),
+                }),
+                "t6 (this one)",
+            ),
+        ];
+        for (request, says) in steps {
+            let Reply::Observation { browser, page } = worker.process(&request) else {
+                panic!("{request:?}");
+            };
+            let said = browser + &page;
+            assert!(said.contains(says), "{says}: {said}");
+        }
+        let path = worker.recording().unwrap().file.unwrap();
+        drop(worker);
+        assert_eq!(replay(&options(&path)).unwrap(), 4);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Codex (#70): the same for what stands in a frame.

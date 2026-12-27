@@ -429,6 +429,7 @@ fn panel_lists_recent_actions_with_outcomes() {
             approve: ApproveMode::Deny,
             paused: None,
             away: None,
+            elsewhere: false,
             allow_origins: &[],
             timeline: &timeline,
             waiting: None,

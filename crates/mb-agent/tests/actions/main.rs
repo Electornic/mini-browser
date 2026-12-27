@@ -18,6 +18,7 @@ mod frame_input;
 mod frames;
 mod gate_after_error;
 mod person_scope;
+mod tabs;
 use fixtures::*;
 
 fn demo_file(name: &str) -> (&'static str, String, String) {
@@ -1864,7 +1865,7 @@ fn an_approval_still_minds_the_allowed_sites() {
         std::time::Duration::from_millis(100),
     );
     assert_eq!(wait.unwrap_err().code(), "approval_pending");
-    b.state_mut().agent_policy.allow_origins = vec!["http://elsewhere.test".into()];
+    b.state_mut().session().agent_policy().allow_origins = vec!["http://elsewhere.test".into()];
     let blocked = b.resolve_approval(true).unwrap_err();
     assert_eq!(blocked.code(), "navigation_blocked");
     assert!(server.posts().is_empty());

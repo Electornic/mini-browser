@@ -646,6 +646,7 @@ impl JsRuntime {
                 &ctx,
                 dom.clone(),
                 action_queue.clone(),
+                person_scope.clone(),
                 own_window.clone(),
                 clock.clone(),
             )
@@ -925,6 +926,10 @@ impl JsRuntime {
     /// `alert`/`confirm`/`prompt`/`window.open` calls since the last call.
     pub fn take_dialogs(&self) -> Vec<DialogRecord> {
         std::mem::take(&mut *self.dialogs.borrow_mut())
+    }
+
+    pub fn has_dialogs(&self) -> bool {
+        !self.dialogs.borrow().is_empty()
     }
 
     /// True when the JS runtime owns time-driven work that needs another

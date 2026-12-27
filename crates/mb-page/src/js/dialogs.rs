@@ -1,5 +1,5 @@
 // `alert` / `confirm` / `prompt` / `window.open` shims (docs/concept.md
-// "범위: 단일 페이지"). Real browsers block on these; an agent-driven page
+// "범위"). Real browsers block on these; an agent-driven page
 // can't wait for a human to dismiss a modal, so each returns immediately
 // with the safe answer and the call is recorded for the agent to see:
 //
