@@ -264,9 +264,7 @@ impl AgentError {
             }
             AgentError::NothingPending => "No action is waiting for approval.".into(),
             AgentError::InvalidUrl { url } => format!("{url:?} is not a valid http(s) URL."),
-            AgentError::NoTab { .. } => {
-                "The person closed your tabs: you have none, and no page.".into()
-            }
+            AgentError::NoTab { .. } => NO_TAB.into(),
             AgentError::OtherTab {
                 from,
                 closed_by_person,
@@ -451,7 +449,8 @@ pub enum CallWas {
     Theirs,
 }
 
-/// What to do with no tab ([`AgentError::NoTab`]).
+/// What [`AgentError::NoTab`] says, and what to do then.
+pub const NO_TAB: &str = "The person closed your tabs: you have none, and no page.";
 pub const NO_TAB_HINT: &str = "They may want you to stop: ask them. If you have to go on, `tabs` with `open` and the address asks for a new tab, which waits until they come to it.";
 
 impl CallWas {

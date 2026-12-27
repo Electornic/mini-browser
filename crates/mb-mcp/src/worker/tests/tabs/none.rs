@@ -540,3 +540,32 @@ fn what_ended_as_another_call_came_is_not_kept_for_later() {
     window.frame();
     assert!(window.worker.waiting().is_some());
 }
+
+#[test]
+fn what_was_approved_is_still_told_when_it_got_another_tab() {
+    let order = "<form method=post action='/order'><button>Order</button></form>";
+    let more = "<p>Ordered</p><form id=f method=post action='/extra'></form>
+        <script>document.getElementById('f').submit()</script>";
+    let pages = [("/", order), ("/order", more), ("/n", "<p>New</p>")];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let id = window.id("Order");
+    let again = Request::Click { id };
+    let mut rx = window.call(again.clone());
+    window.frames(1_100);
+    window.worker.answer(Answer::Approve);
+    window.frames(200);
+    window.worker.park_reply_after = Duration::ZERO;
+    window.reply(&mut rx);
+    window.worker.park_reply_after = Duration::from_secs(45);
+    window.key(TabKey::New);
+    window.enter(&format!("{base}/n"));
+    window.key(TabKey::Nth(1));
+    window.key(TabKey::Close);
+    window.frame();
+    assert!(!window.worker.has_tab() && window.hand_over());
+    let mut rx = window.call(again);
+    let said = window.reply(&mut rx);
+    assert!(said.contains("you had then"), "{said}");
+    assert!(said.contains("and it ran"), "{said}");
+}

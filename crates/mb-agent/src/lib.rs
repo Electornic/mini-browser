@@ -30,7 +30,8 @@ pub use browser::{
     TabCrash, WaitCondition, is_local_dev_host, without_query,
 };
 pub use error::{
-    AgentError, CallWas, ClipHint, Interceptor, NO_TAB_HINT, NotInteractableReason, PageLink,
+    AgentError, CallWas, ClipHint, Interceptor, NO_TAB, NO_TAB_HINT, NotInteractableReason,
+    PageLink,
 };
 pub use frames::{FrameObservation, id_text, parse_id};
 pub use mb_page::state::policy::ApproveMode;

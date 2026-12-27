@@ -9,8 +9,9 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use mb_agent::{
-    AgentBrowser, AgentError, ApproveMode, CallWas, NO_TAB_HINT, Observation, ObserveOptions,
-    PendingWait, QuestionGone, Scope, Screenshot, TabCrash, TabPage, WaitCondition, without_query,
+    AgentBrowser, AgentError, ApproveMode, CallWas, NO_TAB, NO_TAB_HINT, Observation,
+    ObserveOptions, PendingWait, QuestionGone, Scope, Screenshot, TabCrash, TabPage, WaitCondition,
+    without_query,
 };
 use mb_page::dom::NodeId;
 use mb_page::net::Url;
@@ -898,7 +899,8 @@ impl Worker {
                 && report.hint.contains(NO_TAB_HINT)
             {
                 // (It got one since.)
-                report.message = "The person closed the tabs you had then.".into();
+                let then = "The person closed the tabs you had then.";
+                report.message = report.message.replace(NO_TAB, then);
                 let now = "You have one again since: `observe` shows it.";
                 report.hint = report.hint.replace(NO_TAB_HINT, now);
             }

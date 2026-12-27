@@ -2258,6 +2258,8 @@ impl AgentBrowser {
             return false;
         };
         self.back_to_step(&asked);
+        // (What its page was refused before is still to be told.)
+        self.drop_events();
         let between = std::mem::replace(&mut self.between_calls, false);
         self.begin_call(vec![self.tab, asked.tab]);
         if let Some(call) = &mut self.call {
