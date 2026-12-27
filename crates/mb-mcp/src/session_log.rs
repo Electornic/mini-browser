@@ -176,9 +176,7 @@ impl SessionLog {
     /// A recording started mid-session (⋮ menu): replay must open the
     /// page it started on, not `--start-url`.
     pub fn starting_at(mut self, url: Option<String>) -> Self {
-        if url.is_some() {
-            self.header["start_url"] = json!(url);
-        }
+        self.header["start_url"] = json!(url);
         self
     }
 

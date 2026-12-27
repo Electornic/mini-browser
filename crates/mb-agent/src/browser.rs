@@ -1754,7 +1754,7 @@ impl AgentBrowser {
 
     /// The tab the person's answer or step was for, though it is closed and
     /// they are in another.
-    fn question_was_in(&self) -> Option<u32> {
+    pub fn question_was_in(&self) -> Option<u32> {
         let turn = self.person_turn.as_ref().map(|turn| turn.tab);
         let tab = self.pending_approval.as_ref().map(|pending| pending.tab);
         tab.or(turn)

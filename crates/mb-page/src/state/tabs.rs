@@ -778,7 +778,10 @@ impl Tabs {
             let mut page = (agent.new_page)(&self.session);
             page.join_tabs(self.tabs[index].page.window);
             page.set_hidden(index != self.front);
-            let old = std::mem::replace(&mut self.tabs[index].page, page);
+            let mut old = std::mem::replace(&mut self.tabs[index].page, page);
+            for request in std::mem::take(&mut old.tab_requests) {
+                old.expect(&request, false);
+            }
             self.closed.push(old);
         }
         None

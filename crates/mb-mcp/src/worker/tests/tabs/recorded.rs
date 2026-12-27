@@ -662,3 +662,60 @@ fn a_tab_they_open_in_a_password_step_is_no_regression() {
         window.recorded(&dir);
     }
 }
+
+#[test]
+fn a_page_that_went_on_while_they_were_away_is_no_regression() {
+    let home = "<p>Home</p><a href='/three'>Three</a>
+        <script>setTimeout(() => document.querySelector('a').click(), 900)</script>";
+    let pages = [("/", home), ("/three", "<p>Three</p>")];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let dir = window.record("went-on");
+    window.run(observe());
+    window.key(TabKey::New);
+    window.frames(2_500);
+    window.key(TabKey::Nth(1));
+    window.frame();
+    assert!(window.run(observe()).contains("Three"));
+    let (code, said) = window.replayed().unwrap_err();
+    assert_eq!(code, 3, "{said}");
+    window.recorded(&dir);
+}
+
+#[test]
+fn a_step_they_refuse_from_another_tab_is_no_regression() {
+    let home = "<form id=f method=post action='/order'></form>
+        <button onclick=\"window.open('/receipt'); document.getElementById('f').submit()\">
+        Go</button>";
+    let pages = [("/", home), ("/receipt", "<p>Receipt</p>")];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let dir = window.record("refused-there");
+    let mut rx = window.click("Go");
+    window.frames(100);
+    let to_it = &mut WindowInput::default();
+    window.worker.browser().show_agent_tab(to_it);
+    window.frames(1_100);
+    window.worker.answer(Answer::TakeOver);
+    window.key(TabKey::Nth(2));
+    window.frames(1_100);
+    window.worker.answer(Answer::WontDo);
+    assert!(window.reply(&mut rx).starts_with("approval_denied"));
+    let (code, said) = window.replayed().unwrap_err();
+    assert_eq!(code, 3, "{said}");
+    window.recorded(&dir);
+}
+
+#[test]
+fn a_recording_begins_empty_where_the_page_was() {
+    let home = "<button onclick=\"window.open('about:blank', '_self')\">Go</button>";
+    let (base, _) = serve(Box::leak(Box::new([("/", home)])));
+    let mut window = Window::on(&base);
+    window.worker.options.start_url = Some(format!("{base}/"));
+    let mut rx = window.click("Go");
+    assert!(window.reply(&mut rx).starts_with("ok"));
+    let dir = window.record("empty");
+    window.run(observe());
+    assert_eq!(window.replayed(), Ok(1));
+    window.recorded(&dir);
+}

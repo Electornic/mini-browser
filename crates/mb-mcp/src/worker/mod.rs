@@ -608,12 +608,10 @@ impl Worker {
             return Ok(());
         }
         let dir = self.record_dir();
-        let url = self
-            .browser
-            .state()
-            .current_url
-            .as_ref()
-            .map(|u| u.to_string());
+        let page = self.browser.state();
+        let url = page.current_url.as_ref().map(|url| url.to_string());
+        // (Or the one it failed to open. An empty page has none.)
+        let url = url.or_else(|| page.address());
         let log = SessionLog::create(&dir, &self.options)
             .map_err(|error| format!("{}: {error}", dir.display()))?
             .starting_at(url)
@@ -1371,6 +1369,9 @@ impl Worker {
             }
             (Waiting::TakenOver { action, .. }, Answer::WontDo) => {
                 let shown = action.clone();
+                // (A replay refuses it where it was asked, and stays there.)
+                let asked_in = self.browser.question_was_in();
+                parked.context.person_moved |= asked_in != Some(self.browser.tab());
                 let result = self.execute_guarded(&parked.request, |b| {
                     Err(ToolError::NotDone(b.finish_take_over(false).to_blocks()))
                 });
@@ -1559,12 +1560,15 @@ impl Worker {
         if tab == self.browser.tab() {
             return self.crashed_here(false);
         }
-        ToolError::TabCrashed(self.browser.number(tab).unwrap_or_default())
+        let number = self.browser.number(tab).unwrap_or_default();
+        self.known_tabs.insert(number);
+        ToolError::TabCrashed(number)
     }
 
     // The same for the tab it is in, which it knows then.
     fn crashed_here(&mut self, reopened: bool) -> ToolError {
         self.shown.tab = Some(self.browser.tab());
+        self.known_tabs.insert(self.browser.tab_number());
         let several = self.browser.tab_count() > 1;
         ToolError::Crashed {
             reopened,
@@ -1673,8 +1677,8 @@ impl Worker {
     }
 
     // Whether the agent has other tabs, or had one meanwhile, or is in another,
-    // or another page is in one, than when its last call was over. (With one tab there is only its
-    // page to look at: `changed_by_person`.)
+    // or another page is in one, than when its last call was over. (With one tab
+    // `changed_by_person` looks at its page, but not at what that did behind.)
     fn tabs_changed(&self) -> bool {
         let Some((left, last)) = &self.tabs_left else {
             return false;
@@ -1682,7 +1686,8 @@ impl Worker {
         let (now, last_now) = self.tabs_now();
         let same = last_now == *last
             && now.len() == left.len()
-            && (now.len() == 1 || now.iter().zip(left).all(|(now, left)| now.is_as(left)));
+            && ((now.len() == 1 && !self.browser.state().moved_unseen)
+                || now.iter().zip(left).all(|(now, left)| now.is_as(left)));
         !same || now[0].number != left[0].number
     }
 
@@ -1870,6 +1875,7 @@ impl Worker {
                         let _ = browser.open_unseen(&url);
                     }
                 });
+                self.know_tabs(last_tab);
                 self.acts += 1;
                 self.parked = None;
                 Err(reopened)

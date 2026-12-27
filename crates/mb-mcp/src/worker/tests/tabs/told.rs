@@ -1103,3 +1103,18 @@ fn an_answer_to_a_card_whose_tab_just_closed_itself_is_none() {
         assert!(!asked.lock().unwrap().iter().any(|one| one == "/order"));
     }
 }
+
+#[test]
+fn a_new_tab_that_crashed_and_they_closed_is_told_too() {
+    let home = "<p>Home</p><button onclick=\"window.open('/bad')\">Go</button>";
+    let bad: &'static str = Box::leak(format!("<p>{}</p>", crashing_text()).into_boxed_str());
+    let (base, _) = serve(Box::leak(Box::new([("/", home), ("/bad", bad)])));
+    let mut window = Window::with_fonts(&base, true);
+    let mut rx = window.click("Go");
+    assert!(window.reply(&mut rx).starts_with("engine_crashed"));
+    window.key(TabKey::Close);
+    window.frames(50);
+    let mut rx = window.call(observe());
+    let said = window.reply(&mut rx);
+    assert!(said.contains("the person closed your tab t2"), "{said}");
+}
