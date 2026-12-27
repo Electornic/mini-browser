@@ -1862,6 +1862,22 @@ fn a_width_that_gives_way_to_its_content_holds_no_boundary() {
             partial_view(&item("Seoul to Busan by train"), &item("Loading"), css);
         }
     }
+    // What is in a button or an inline-block is laid out with it.
+    let css = "* { box-sizing: border-box } .w { width: 200px; display: inline-block } \
+               a, .d { display: flex; overflow: hidden; height: 30px }";
+    for (open, close) in [
+        ("<button class=w><a>", "</a></button>"),
+        ("<div class=w><a>", "</a></div>"),
+        ("<div class=w><div class=d>", "</div></div>"),
+    ] {
+        let item = |text: &str| {
+            format!(
+                "<html><body><p>x</p>{open}{text}<span>Seoul to Busan</span>{close}</body></html>"
+            )
+        };
+        partial_view(&item("News"), &item("Seoul to Busan express train"), css);
+        partial_view(&item("Seoul to Busan express train"), &item("News"), css);
+    }
     // Neither a `<br>` that comes nor one that shows changes how wide a link is.
     let css = "a { display: flex; overflow: hidden; height: 60px } .h br { display: none }";
     let link = |class: &str, text: &str| {

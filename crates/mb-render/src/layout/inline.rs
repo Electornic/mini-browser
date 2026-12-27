@@ -508,7 +508,22 @@ pub(super) fn uses_inline_flow(node: &StyledNode) -> bool {
         .iter()
         .filter(|child| !is_display_none(child) && !has_float(child))
         .peekable();
-    visible.peek().is_some() && visible.all(is_inline_node)
+    // (In a flex or grid container it only says who places the items, and the
+    // legacy layout stretches such leaves, which taffy doesn't. A link that is a
+    // flex box, and the block around a text, stay with the others there.)
+    let holds_items = super::is_flex_or_grid_container(node);
+    let is_inline_item = |child: &StyledNode| {
+        is_inline_node(child)
+            || holds_items && (is_link_like_flex_box(child) || is_text_item(child))
+    };
+    visible.peek().is_some() && visible.all(is_inline_item)
+}
+
+/// The anonymous block around a text in a flex or grid container
+/// (`box_tree.rs` 8).
+fn is_text_item(node: &StyledNode) -> bool {
+    node.pseudo
+        .is_some_and(|part| part.pseudo == crate::style::Pseudo::Text)
 }
 
 /// One in-flow slot of a block-flow parent: either a child laid out on its

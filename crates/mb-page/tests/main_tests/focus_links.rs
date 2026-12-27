@@ -235,12 +235,14 @@ fn hidden_link_does_not_navigate() {
         click_at(&mut browser, 5.0, 5.0);
         assert_eq!(browser.status_text == "link failed", navigates, "{css:?}");
     }
-    let mut browser = browser_with_html_and_css(
-        r#"<div id="outer" inert><a id="lnk" href="/next">go</a></div>"#,
-        "#outer { width: 200px; height: 100px; }",
-    );
-    click_at(&mut browser, 5.0, 5.0);
-    assert_ne!(browser.status_text, "link failed", "inert");
+    for display in ["inline", "flex", "grid"] {
+        let mut browser = browser_with_html_and_css(
+            r#"<div id="outer" inert><a id="lnk" href="/next">go</a></div>"#,
+            &format!("#outer {{ width: 200px; height: 100px; }} #lnk {{ display: {display} }}"),
+        );
+        click_at(&mut browser, 5.0, 5.0);
+        assert_ne!(browser.status_text, "link failed", "inert, {display}");
+    }
 }
 
 /// Click at page (`x`, `y`) on a page at `http://t/p` and return the

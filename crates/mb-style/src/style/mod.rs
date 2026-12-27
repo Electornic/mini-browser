@@ -181,6 +181,18 @@ impl StyledNode {
     pub fn is_generated(&self) -> bool {
         self.pseudo.is_some_and(|part| part.pseudo != Pseudo::Text)
     }
+
+    /// What an anonymous box around this node has of its values: those that
+    /// come from its parent (`inert` does, though CSS doesn't inherit it).
+    pub fn values_from_its_parent(&self) -> PropertyMap {
+        let mut values = PropertyMap::new();
+        for (name, value) in self.specified_values.iter() {
+            if is_inherited(name) || name == INERT_FLAG {
+                values.insert(name.clone(), value.clone());
+            }
+        }
+        values
+    }
 }
 
 /// The internal computed-value key behind [`StyledNode::inert`]. Set from

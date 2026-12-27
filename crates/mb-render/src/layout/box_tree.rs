@@ -47,7 +47,8 @@
 //
 // 7. An inline that says a width in a `<button>` with `display: flex` or
 //    `grid` (WPT `wpt-shrink`): that is laid out on a line, but it is an item,
-//    so a block.
+//    so a block. A `<span>` in one that is a flex or grid box itself is beside
+//    the others as an item is: an `inline-flex` or `inline-grid`.
 //
 // 8. The text right in an `<a>` or `<label>` with `display: flex` or `grid`,
 //    and in the flex and grid boxes in one: a run of texts and `<br>`s gets the
@@ -77,7 +78,7 @@ use std::borrow::Cow;
 use crate::{
     css::Value,
     dom::{ElementData, NodeType},
-    style::{PropertyMap, Pseudo, PseudoPart, StyledNode, is_inherited},
+    style::{Pseudo, PseudoPart, StyledNode},
 };
 
 use super::flex::is_flex_container;
@@ -337,6 +338,18 @@ fn fix_items_of_inline_tags(root: &mut StyledNode) {
                     .specified_values
                     .insert("display".into(), Value::Keyword("block".into()));
             }
+            for child in &mut node.children {
+                if super::inline::is_link_like_flex_box(child) {
+                    let inside = if is_grid_container(child) {
+                        "grid"
+                    } else {
+                        "flex"
+                    };
+                    child
+                        .specified_values
+                        .insert("display".into(), Value::Keyword(format!("inline-{inside}")));
+                }
+            }
         } else if has_items && in_a_link {
             wrap_texts(node);
         }
@@ -349,13 +362,18 @@ fn fix_items_of_inline_tags(root: &mut StyledNode) {
 }
 
 /// Whether `child` of a flex or grid container is in the anonymous item around
-/// a text, and whether it makes one.
+/// a text, and whether it makes one. (What makes no box is between two texts
+/// without parting them, and a `<wbr>` is a place in a text.)
 fn is_in_a_text_item(child: &StyledNode) -> (bool, bool) {
-    if matches!(child.node_type, NodeType::Text(_)) {
-        return (true, !is_layout_whitespace_text(child));
+    match &child.node_type {
+        NodeType::Text(_) => (true, !is_layout_whitespace_text(child)),
+        _ if is_display_none(child) => (true, false),
+        NodeType::Element(element) if element.tag_name == "wbr" => (true, false),
+        _ => {
+            let is_break = super::inline::is_forced_break(child);
+            (is_break, is_break)
+        }
     }
-    let is_break = super::inline::is_forced_break(child);
-    (is_break, is_break)
 }
 
 /// 8 on the flex or grid container `node`.
@@ -384,16 +402,17 @@ fn wrap_texts(node: &mut StyledNode) {
     node.children = out;
 }
 
-/// The anonymous block around `children`. It has what they inherited.
+/// The anonymous block around `children`, with what they got from their parent.
 fn text_item(children: Vec<StyledNode>) -> StyledNode {
-    let first = &children[0];
-    let mut values = PropertyMap::new();
-    for (name, value) in first.specified_values.iter() {
-        if is_inherited(name) {
-            values.insert(name.clone(), value.clone());
-        }
-    }
+    let first = children.iter().find(|child| is_in_a_text_item(child).1);
+    let first = first.unwrap_or(&children[0]);
+    let mut values = first.values_from_its_parent();
     values.insert("display".into(), Value::Keyword("block".into()));
+    // (The texts of `::before` and `::after` have one id, their host's.)
+    let item = first.pseudo.map_or(0, |part| {
+        let of_two = u16::from(part.pseudo == Pseudo::After);
+        part.item.saturating_mul(2).saturating_add(1 + of_two)
+    });
     StyledNode {
         node_id: first.node_id,
         node_type: NodeType::Element(ElementData {
@@ -401,11 +420,11 @@ fn text_item(children: Vec<StyledNode>) -> StyledNode {
             attributes: Default::default(),
         }),
         specified_values: values,
-        contents_ancestors: first.contents_ancestors.clone(),
+        contents_ancestors: Vec::new(),
         generated: None,
         pseudo: Some(PseudoPart {
             pseudo: Pseudo::Text,
-            item: 0,
+            item,
         }),
         svg: None,
         children,

@@ -622,7 +622,11 @@ fn plan<'o, 'n>(
         // out by the legacy paths, one that clamps lines.
         let mut above = Vec::with_capacity(site.chain.len());
         let (mut legacy, mut clamped) = (false, false);
+        let mut holds_items = false;
         for a in &site.chain {
+            // (So is all in a box on a line: a button, an inline-block.)
+            legacy |= !holds_items && layout::is_inline_level(a);
+            holds_items = layout::is_flex_or_grid_container(a);
             above.push((legacy, clamped));
             let (native, clamps) = *ancestor_memo
                 .entry(*a as *const style::StyledNode)

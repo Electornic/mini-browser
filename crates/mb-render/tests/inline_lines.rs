@@ -8469,3 +8469,123 @@ fn a_button_that_is_a_flex_box_is_as_wide_as_its_text() {
         assert!(t[0].width < 100.0, "{html}: {t:?}");
     }
 }
+
+/// A link that is an item, and a flex box itself, is as tall as its row and has
+/// its share of a padding, as an item that isn't one.
+#[test]
+fn a_flex_link_that_is_an_item_is_stretched() {
+    let css =
+        "* { margin: 0; box-sizing: border-box } body { line-height: 24px } a { display: flex }";
+    for (html, height) in [
+        (
+            "<nav style=\"display: flex; height: 50px\"><a id=t><span>News</span></a></nav>",
+            50.0,
+        ),
+        (
+            "<nav style=\"display: flex; height: 50px\"><a id=t>News</a> <a>B</a></nav>",
+            50.0,
+        ),
+        (
+            "<div style=\"display: grid; grid-template-columns: 1fr 1fr; width: 300px\">\
+             <a><img width=50 height=60></a><a id=t style=\"flex-direction: column\"><b>Short</b></a></div>",
+            60.0,
+        ),
+        (
+            "<div style=\"display: flex\"><a id=t style=\"align-items: center\">$</a>\
+             <input style=\"flex: 1; height: 40px\"></div>",
+            40.0,
+        ),
+        (
+            "<div style=\"display: flex\"><a><img width=50 height=60></a><span id=t>x</span></div>",
+            60.0,
+        ),
+        (
+            "<div style=\"display: flex; flex-direction: column; height: 200px\">\
+             <a style=\"flex: 1\">a</a><a id=t style=\"flex: 1\">b</a></div>",
+            100.0,
+        ),
+        // (So is what is beside a text in one.)
+        (
+            "<a style=\"height: 60px\"><span id=t>x</span>News</a>",
+            60.0,
+        ),
+    ] {
+        for layout in both_ways(html, css) {
+            let t = rects(&layout, "t")[0];
+            assert!(close(t.height, height), "{html}: {t:?}");
+        }
+    }
+    let html = "<div style=\"display: flex; width: 300px\"><a id=t style=\"padding: 0 5%\"><b>One</b></a></div>";
+    for layout in both_ways(html, css) {
+        assert!(close(rects(&layout, "t")[0].x, 15.0));
+    }
+}
+
+/// What makes no box is between two texts of a flex link without parting them,
+/// and so is a `<wbr>`.
+#[test]
+fn a_hidden_child_does_not_part_the_text_of_a_flex_link() {
+    let css = "* { margin: 0 } body { line-height: 24px }";
+    for (inside, words) in [
+        (
+            "Total <span style=\"display: none\">1</span>items",
+            "Total items",
+        ),
+        ("Total<script>1</script> items", "Total items"),
+        ("super<wbr>califragilistic", "supercalifragilistic"),
+    ] {
+        for display in [
+            "flex",
+            "grid",
+            "flex; flex-direction: column",
+            "flex; width: 400px",
+        ] {
+            let html = format!(
+                "<div><a id=t style=\"display: {display}; justify-content: space-between; \
+                 align-items: flex-start\">{inside}</a></div>"
+            );
+            for layout in both_ways(&html, css) {
+                let t = rects(&layout, "t")[0];
+                let found = texts(&layout);
+                let is_last = |(text, _): &&(String, Rect)| words.ends_with(text.trim());
+                let last = found.iter().find(is_last).unwrap().1;
+                assert!(close(t.height, 24.0), "{html}: {t:?}");
+                let end = right(last);
+                assert!((end - width_of(words)).abs() < 1.0, "{html}: {end}");
+            }
+        }
+    }
+    // `::before` and `::after` have the id of one element, and two widths.
+    let css = "* { margin: 0 } .k::before { content: '1'; display: inline-flex } \
+               .k::after { content: 'New arrivals'; display: inline-flex }";
+    let html =
+        "<div><a style=\"display: flex\"><span id=t class=k>Mid</span><i id=e>End</i></a></div>";
+    for layout in both_ways(html, css) {
+        let (t, e) = (rects(&layout, "t")[0], rects(&layout, "e")[0]);
+        let words = width_of("1") + width_of("Mid") + width_of("New arrivals");
+        assert!(
+            (t.width - words).abs() < 1.0 && close(e.x, right(t)),
+            "{t:?} {e:?}"
+        );
+    }
+}
+
+/// The flex boxes in a button that is one are side by side.
+#[test]
+fn flex_boxes_in_a_flex_button_are_beside_each_other() {
+    let css = "* { margin: 0 } button { border: 0; padding: 0 }";
+    for display in ["flex", "grid"] {
+        let html = format!(
+            "<div><button style=\"display: flex\"><span id=a style=\"display: {display}\">Go</span>\
+             <span id=b style=\"display: {display}\">to it</span></button></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let (a, b) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
+            assert!(
+                close(b.x, right(a)) && close(a.y, b.y),
+                "{html}: {a:?} {b:?}"
+            );
+            assert!(close(a.width, width_of("Go")), "{html}: {a:?}");
+        }
+    }
+}
