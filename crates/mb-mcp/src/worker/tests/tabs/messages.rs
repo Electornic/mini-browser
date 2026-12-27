@@ -298,3 +298,42 @@ fn a_result_refused_between_calls_is_told_however_the_popup_ends() {
         assert!(!said.contains("was refused"), "{ends}: {said}");
     }
 }
+
+#[test]
+fn a_page_that_came_after_the_popup_did_not_hear_what_it_said_as_it_loaded() {
+    let every = "<p id=p>PAGE</p><button onclick=\"window.open('/chat')\">Chat</button>
+        <a href='/next'>Next</a><form id=g action='/chatting'></form><script>
+        window.onmessage = e => { if (e.data == 'ready') HEARD }</script>";
+    let chat = "<p id=c>Chat</p><script>opener.postMessage('ready', '*');
+        document.getElementById('c').textContent = 'Chatting'</script>";
+    for heard in [
+        "document.getElementById('p').textContent = 'You chat in the other window'",
+        "document.getElementById('g').submit()",
+    ] {
+        let page = |what: &str| &*every.replace("PAGE", what).replace("HEARD", heard).leak();
+        let (home, next) = (page("Home"), page("Next"));
+        let pages = [
+            ("/", home),
+            ("/next", next),
+            ("/chat", chat),
+            ("/chatting", next),
+        ];
+        let (base, _) = serve(Box::leak(Box::new(pages)));
+        let mut window = Window::on(&base);
+        let mut rx = window.click("Chat");
+        window.reply(&mut rx);
+        let first = || Request::Tabs(TabsAction::Select { tab: 1 });
+        let mut rx = window.call(first());
+        window.reply(&mut rx);
+        let mut rx = window.click("Next");
+        window.reply(&mut rx);
+        window.record("came-after");
+        let mut rx = window.call(observe());
+        let said = window.reply(&mut rx);
+        assert!(said.contains("\"Next\""), "{said}");
+        assert_eq!(window.agents_page(), "/next");
+        let mut rx = window.call(Request::Tabs(TabsAction::Select { tab: 2 }));
+        assert!(window.reply(&mut rx).contains("Chatting"));
+        assert_eq!(window.replayed(), Ok(2), "{heard}");
+    }
+}

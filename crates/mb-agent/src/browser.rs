@@ -1916,6 +1916,7 @@ impl AgentBrowser {
             awaits: self.state.0.agent_awaits(tab.id),
             popup: self.state.0.is_agent_popup(tab.id),
             linked: self.state.0.is_agent_linked(tab.id),
+            unheard: self.state.0.is_agent_unheard(tab.id),
         };
         StartTabs {
             open: tabs.map(one).collect(),
@@ -1991,7 +1992,7 @@ impl AgentBrowser {
             // (There as its page loads: that may ask for it, and tell it something.)
             let linked = tab.opener.filter(|_| tab.linked);
             let linked = linked.and_then(|number| self.tab_with(number).ok());
-            self.state.0.link_next_agent_tab(linked);
+            self.state.0.link_next_agent_tab(linked, tab.unheard);
             match tab.url.as_ref().filter(|_| tab.failure.is_none()) {
                 Some(url) => {
                     let asks = self.open_tab(url).is_err();
@@ -2011,7 +2012,7 @@ impl AgentBrowser {
                     self.show_failure(tab);
                 }
             }
-            self.state.0.link_next_agent_tab(None);
+            self.state.0.link_next_agent_tab(None, false);
             self.tie(tab);
         }
         // (Also to one with a higher number, which opened it again or is to send

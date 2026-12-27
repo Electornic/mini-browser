@@ -543,3 +543,23 @@ fn what_a_popup_in_front_heard_and_sent_goes_before_its_opener_closes_it() {
     }
     assert_eq!(shell.shown(), "[done]");
 }
+
+#[test]
+fn a_closing_popup_that_asks_again_as_it_sends_ends() {
+    // (Its handler presses the form's button, which asks for the next one.)
+    let page = "<p><button id=o>pay</button></p><script>window.name = 'shop';\
+         document.getElementById('o').onclick = () => window.open('/pop', 'pop')</script>";
+    let pop = "<form action=/done target=shop id=f><button id=c>card</button></form><script>\
+         const c = document.getElementById('c');\
+         document.getElementById('f').onsubmit = () => { c.click(); window.close() }</script>";
+    let site = site(&[("a", "", page), ("pop", "", pop), ("done", "", "")]);
+    let mut shell = Shell::at(&site, "a");
+    shell.click("pay");
+    shell.click("card");
+    for _ in 0..20 {
+        shell.frame();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(shell.shown(), "[done]");
+    assert_eq!(site.asked.lock().unwrap().len(), 3);
+}

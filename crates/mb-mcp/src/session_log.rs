@@ -211,6 +211,9 @@ impl SessionLog {
                 if tab.linked {
                     one["linked"] = json!(true);
                 }
+                if tab.unheard {
+                    one["unheard"] = json!(true);
+                }
                 one
             };
             self.header["tabs"] = tabs.open.iter().map(one).collect();

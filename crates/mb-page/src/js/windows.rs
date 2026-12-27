@@ -48,8 +48,12 @@ struct Table {
     telling: Vec<(u32, u32)>,
     /// [`Windows::take_reopened`].
     reopened: Vec<(u32, u32)>,
+    /// How many documents have loaded.
+    landings: u64,
     /// Replay: what the next one is opened from.
     next_opener: Option<u32>,
+    /// Replay: a window that is told nothing now.
+    deaf: Option<u32>,
 }
 
 /// What `postMessage` was called with (docs/tabs.md "팝업이 결과를 돌려주는
@@ -99,6 +103,8 @@ struct Window {
     policy: OpenerPolicy,
     /// No document has loaded in it yet.
     blank: bool,
+    /// When the last one did, counted over all windows.
+    landed_at: u64,
     /// Something is to load in it: a blank one is not there for nothing.
     awaits: bool,
     /// The windows whose pages had something for it that does not come: an
@@ -219,6 +225,7 @@ impl Windows {
                 origin,
                 policy,
                 blank: true,
+                landed_at: 0,
                 awaits: false,
                 left: Vec::new(),
                 closing: false,
@@ -279,8 +286,18 @@ impl Windows {
     }
 
     /// Replay: the next one is opened from `opener`, and they reach each other.
-    pub(crate) fn set_next_opener(&self, opener: Option<u32>) {
-        self.0.borrow_mut().next_opener = opener;
+    /// `unheard`: until this is called again, nothing told to that one arrives.
+    pub(crate) fn set_next_opener(&self, opener: Option<u32>, unheard: bool) {
+        let table = &mut *self.0.borrow_mut();
+        table.next_opener = opener;
+        table.deaf = opener.filter(|_| unheard);
+    }
+
+    /// Whether the document in window `id` loaded after the one in `other`.
+    pub(crate) fn landed_after(&self, id: u32, other: u32) -> bool {
+        let table = self.0.borrow();
+        let at = |id| table.open.get(&id).map(|window| window.landed_at);
+        at(id) > at(other)
     }
 
     /// Replay: window `id`, which is there, was opened from `opener` again, and
@@ -375,7 +392,8 @@ impl Windows {
         if data.len() > MAX_MESSAGE_BYTES {
             return Posted::TooLong;
         }
-        if !self.is_open(to) || !self.together(from, to) {
+        let deaf = self.0.borrow().deaf == Some(to);
+        if deaf || !self.is_open(to) || !self.together(from, to) {
             return Posted::Sent;
         }
         let origin = self.origin(from);
@@ -550,6 +568,8 @@ impl Windows {
         let Some(window) = table.open.get_mut(&id) else {
             return id;
         };
+        table.landings += 1;
+        window.landed_at = table.landings;
         // (What was said to the document before it goes with that.)
         table.messages.retain(|message| message.to != id);
         let same_origin = window.origin == origin;
@@ -1129,10 +1149,16 @@ mod tests {
         // (Not in a ring.)
         windows.link(third, inner);
         assert_eq!(windows.opener(third), None);
-        windows.set_next_opener(Some(second));
+        windows.set_next_opener(Some(second), true);
         let next = windows.add(None, "");
         assert_eq!(windows.opener(next), Some(second));
         assert_eq!(windows.opener(windows.add(None, "")), None);
+        // (That one hears nothing until all is there.)
+        windows.post(next, second, "*".into(), "1".into());
+        assert!(!windows.has_messages());
+        windows.set_next_opener(None, false);
+        windows.post(next, second, "*".into(), "1".into());
+        assert!(windows.has_messages());
     }
 
     #[test]

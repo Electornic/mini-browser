@@ -960,12 +960,24 @@ impl Tabs {
 
     /// Whether the page there reaches that one by `window.opener`.
     pub fn is_agent_linked(&self, id: u32) -> bool {
-        let page = |id| self.agents_page(id);
-        let opener = self.agents_place(id).and_then(|at| self.tabs[at].opener);
-        let Some((page, opener)) = page(id).zip(opener.and_then(page)) else {
-            return false;
-        };
-        page.windows().opener(page.window) == Some(opener.window)
+        self.linked_windows(id).is_some()
+    }
+
+    /// Whether what that said as it loaded was heard by a page before the one
+    /// that is in the other tab now.
+    pub fn is_agent_unheard(&self, id: u32) -> bool {
+        let windows = self.session.windows(TabOwner::Agent);
+        let linked = self.linked_windows(id);
+        linked.is_some_and(|(window, opener)| windows.landed_after(opener, window))
+    }
+
+    // The windows of tab `id` and of its opener, if that is its.
+    fn linked_windows(&self, id: u32) -> Option<(u32, u32)> {
+        let page = self.agents_page(id)?;
+        let opener = self.tabs[self.agents_place(id)?].opener?;
+        let opener = self.agents_page(opener)?.window;
+        let linked = page.windows().opener(page.window) == Some(opener);
+        linked.then_some((page.window, opener))
     }
 
     /// Replay: tab `id` of the agent's was opened from `opener`, or none that is
@@ -982,13 +994,12 @@ impl Tabs {
     }
 
     /// Replay: the next tab of the agent's is linked so to `opener` as its page
-    /// loads, or to none.
-    pub fn link_next_agent_tab(&mut self, opener: Option<u32>) {
+    /// loads, or to none. `unheard`: [`Self::is_agent_unheard`].
+    pub fn link_next_agent_tab(&mut self, opener: Option<u32>, unheard: bool) {
         let opener = opener.and_then(|id| self.agents_page(id));
         let opener = opener.map(|page| page.window);
-        self.session
-            .windows(TabOwner::Agent)
-            .set_next_opener(opener);
+        let windows = self.session.windows(TabOwner::Agent);
+        windows.set_next_opener(opener, unheard);
     }
 
     /// The numbers of the tabs whose pages may still send the agent's empty tab
@@ -1827,6 +1838,7 @@ impl Tabs {
     /// since the last look.
     fn close_what_scripts_did(&mut self, size: Option<(usize, usize)>) -> bool {
         let mut any = false;
+        let mut drained = Vec::new();
         self.note_reopened();
         // (One that got a page in another way awaits none, whatever comes after.)
         let filled = self.tabs.iter_mut().filter(|tab| !tab.page.blank);
@@ -1864,15 +1876,16 @@ impl Tabs {
                 continue;
             }
             // (It sent a tab somewhere and closes. A form for one that it sent as
-            // it heard something had no frame to go in.)
+            // it heard something had no frame to go in: it has the one, however
+            // much its handlers ask for as that goes.)
             let id = self.tabs[index].id;
-            if size.is_some()
-                && self
-                    .on(index, |page| page.drain_activation_queue())
-                    .is_none()
-            {
-                self.crash(index, true);
-                continue;
+            if size.is_some() && !drained.contains(&id) {
+                drained.push(id);
+                let ran = self.on(index, |page| page.drain_activation_queue());
+                if ran.is_none() {
+                    self.crash(index, true);
+                    continue;
+                }
             }
             if size.is_some_and(|size| self.do_what_it_asked(id, size)) {
                 continue;

@@ -216,6 +216,8 @@ pub struct StartTab {
     pub popup: bool,
     /// Its page reaches the one in `opener`, by `window.opener`.
     pub linked: bool,
+    /// That one came later: it did not hear what this said as it loaded.
+    pub unheard: bool,
 }
 
 /// A tab of the agent's, for the trusted block: no words of its page's (a

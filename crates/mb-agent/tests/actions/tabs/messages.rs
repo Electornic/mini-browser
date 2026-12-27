@@ -279,7 +279,10 @@ fn a_replay_begins_with_a_tab_that_a_later_one_opened_again() {
     assert_eq!(was.open[1].opener, Some(3));
     let mut again = AgentBrowser::new(AgentConfig::default());
     again.open_start_tabs(&was);
-    assert_eq!(again.start_tabs(), was);
+    let mut now = again.start_tabs();
+    // (There its page came before that tab, and is tied to it once that is in.)
+    assert!(std::mem::take(&mut now.open[1].unheard));
+    assert_eq!(now, was);
 }
 
 #[test]
