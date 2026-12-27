@@ -11,12 +11,14 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use mb_agent::{AgentBrowser, ApproveMode, ElementObservation, ElementValue, Observation};
+use mb_agent::{
+    AgentBrowser, ApproveMode, ElementObservation, ElementValue, Observation, StartTab, StartTabs,
+};
 use mb_page::dom::NodeId;
 use serde_json::{Map, Value, json};
 
 use crate::cli::Options;
-use crate::worker::{Reply, Request};
+use crate::worker::{Reply, Request, TabsAction};
 
 pub const VERSION: u64 = 1;
 pub const REDACTED: &str = "<redacted>";
@@ -59,6 +61,28 @@ impl Target {
     }
 }
 
+/// Whether a call that ended so ended with an answer to its approval card.
+pub fn is_answer(resolved_by: &str) -> bool {
+    let answers = [
+        "person_approved",
+        "person_approved_not_sent",
+        "person_denied",
+    ];
+    answers.contains(&resolved_by)
+}
+
+/// Whether a call that ended so ended with a step the person did, or was to,
+/// so that a replay stops there. (A password it fills in itself.)
+pub fn is_their_step(resolved_by: &str) -> bool {
+    let theirs = ["person_handed_back", "person_took_over"];
+    theirs.contains(&resolved_by)
+}
+
+/// Whether it so ended with an approval card, however that was answered.
+pub fn had_card(resolved_by: &str) -> bool {
+    is_answer(resolved_by) || is_their_step(resolved_by) || resolved_by == "person_changed_sites"
+}
+
 /// How a step that waited for the person ended.
 pub fn resolved_by(outcome: &str) -> Option<&'static str> {
     Some(match outcome {
@@ -68,11 +92,13 @@ pub fn resolved_by(outcome: &str) -> Option<&'static str> {
         "person took over" => "person_took_over",
         "handed back by the person" => "person_handed_back",
         // Took it over, then "I won't do it": a refusal, replayed as one.
-        "taken over, not done" => "person_denied",
+        crate::worker::NOT_DONE => "person_denied",
         "filled in by the person" => "person_filled",
         "declined" => "person_declined",
         // The person changed the allowed sites while the card was up.
         crate::worker::SITE_REMOVED => "person_changed_sites",
+        // The tab it was about went, by the person's hand or its page's.
+        crate::worker::TAB_CLOSED => "tab_closed",
         _ => return None,
     })
 }
@@ -81,6 +107,10 @@ pub fn resolved_by(outcome: &str) -> Option<&'static str> {
 pub struct StepRecord<'a> {
     pub target: Option<&'a Target>,
     pub person_moved: bool,
+    /// It was answered without being run.
+    pub not_run: bool,
+    /// The agent's tab the step ran in, if it had several.
+    pub tab: Option<u32>,
     pub resolved_by: Option<&'a str>,
     /// The cards the person approved in this call before the one
     /// `resolved_by` tells about.
@@ -91,6 +121,8 @@ pub struct StepRecord<'a> {
     pub allow_origins: &'a [String],
     /// A `wait_for`: what its cards asked about.
     pub asked: &'a [String],
+    /// Under its card a page opened a tab, or went elsewhere in one.
+    pub went_on: bool,
 }
 
 /// `auto` / `deny` / `ask`, as in the header and `--approve`.
@@ -151,8 +183,35 @@ impl SessionLog {
     /// A recording started mid-session (⋮ menu): replay must open the
     /// page it started on, not `--start-url`.
     pub fn starting_at(mut self, url: Option<String>) -> Self {
-        if url.is_some() {
-            self.header["start_url"] = json!(url);
+        self.header["start_url"] = json!(url);
+        self
+    }
+
+    /// The agent's tabs then, if it has had several or no page is in the one.
+    pub fn with_tabs(mut self, tabs: &StartTabs) -> Self {
+        let pageless = |tab: &StartTab| tab.failure.is_some() || tab.site.is_some();
+        if tabs.last > 1 || tabs.open.iter().any(pageless) {
+            let one = |tab: &StartTab| {
+                let mut one = json!({"tab": tab.number, "url": tab.url, "opener": tab.opener});
+                if let Some(failure) = &tab.failure {
+                    one["failure"] = json!(failure);
+                }
+                if let Some(site) = &tab.site {
+                    one["site"] = json!(site);
+                }
+                // (An empty one that a page in others is to send somewhere.)
+                if let Some(awaits) = &tab.awaits {
+                    one["awaits"] = json!(awaits);
+                }
+                one
+            };
+            self.header["tabs"] = tabs.open.iter().map(one).collect();
+            // (Where `start_url` is: the one in use.)
+            self.header["tab"] = json!(tabs.used);
+            // (A number is not used again.)
+            self.header["last_tab"] = json!(tabs.last);
+            // (Which comes up when one closes.)
+            self.header["tab_order"] = json!(tabs.order);
         }
         self
     }
@@ -177,11 +236,14 @@ impl SessionLog {
         let StepRecord {
             target,
             person_moved,
+            not_run,
+            tab,
             resolved_by,
             approved_before,
             approve,
             allow_origins,
             asked,
+            went_on,
         } = context;
         let (tool, args) = request_json(request, target);
         let mut line = Map::new();
@@ -189,6 +251,9 @@ impl SessionLog {
         line.insert("n".into(), json!(self.steps));
         line.insert("tool".into(), json!(tool));
         line.insert("args".into(), args);
+        if let Some(tab) = tab {
+            line.insert("tab".into(), json!(tab));
+        }
         if let Some(target) = target {
             line.insert("target".into(), target.to_json());
         }
@@ -207,12 +272,18 @@ impl SessionLog {
             if approved_before > 0 {
                 line.insert("approved_before".into(), json!(approved_before));
             }
+            if went_on {
+                line.insert("went_on".into(), json!(true));
+            }
         }
         if !asked.is_empty() {
             line.insert("asked".into(), json!(asked));
         }
         if person_moved {
             line.insert("person_moved".into(), json!(true));
+        }
+        if not_run {
+            line.insert("not_run".into(), json!(true));
         }
         line.insert("result".into(), result);
         if let Err(error) = self.write(&Value::Object(line)) {
@@ -345,6 +416,7 @@ pub fn element_line(element: &ElementObservation) -> String {
 /// What a step left behind: outcome, URL, title and every element.
 pub fn result_record(browser: &mut AgentBrowser, reply: &Reply) -> Value {
     let snapshot = browser.full_snapshot();
+    let snapshot_tabs = browser.tabs();
     let mut record = Map::new();
     match reply {
         Reply::Error(report) => {
@@ -357,6 +429,24 @@ pub fn result_record(browser: &mut AgentBrowser, reply: &Reply) -> Value {
     }
     record.insert("url".into(), json!(snapshot.url));
     record.insert("title".into(), json!(snapshot.title));
+    if snapshot_tabs.len() > 1 {
+        // (Not where a tab behind was, while another page is on its way there.)
+        // (Whole addresses, as `url`: the agent is told less.)
+        let pages = browser.pages();
+        let lines = snapshot_tabs.iter().map(|tab| {
+            let page = pages.iter().find(|page| page.number == tab.number);
+            let there = page.filter(|page| page.document.is_some());
+            let place = match there {
+                Some(page) => page.address.as_deref().unwrap_or(tab.place()),
+                None => "(no page)",
+            };
+            match tab.used {
+                true => format!("t{} (in use)", tab.number),
+                false => format!("t{} {place}", tab.number),
+            }
+        });
+        record.insert("tabs".into(), json!(lines.collect::<Vec<_>>()));
+    }
     // Visible text too: a regression can be only in the words ("1 of 3
     // done"). Text that changes by itself (clocks) can be skipped at
     // replay with --ignore-text.
@@ -413,6 +503,17 @@ pub fn request_json(request: &Request, target: Option<&Target>) -> (&'static str
             "wait_for",
             json!({"text": text, "id": id, "timeout_ms": timeout_ms}),
         ),
+        Request::Tabs(action) => {
+            let args = match action {
+                TabsAction::List => json!({"action": "list"}),
+                TabsAction::Open { url } => json!({"action": "open", "url": url}),
+                TabsAction::Select { tab } => {
+                    json!({"action": "select", "tab": format!("t{tab}")})
+                }
+                TabsAction::Close { tab } => json!({"action": "close", "tab": format!("t{tab}")}),
+            };
+            ("tabs", args)
+        }
     }
 }
 
@@ -462,6 +563,10 @@ pub fn request_from_json(tool: &str, args: &Value) -> Result<Request, String> {
                 .and_then(Value::as_u64)
                 .unwrap_or(5_000),
         },
+        "tabs" => {
+            let action = TabsAction::parse(&string("action")?, optional("url"), optional("tab"));
+            Request::Tabs(action.map_err(|error| format!("tabs: {error}"))?)
+        }
         other => return Err(format!("unknown tool {other:?}")),
     })
 }
@@ -507,6 +612,12 @@ mod tests {
                 id: None,
                 timeout_ms: 3_000,
             },
+            Request::Tabs(TabsAction::List),
+            Request::Tabs(TabsAction::Open {
+                url: "http://localhost:3000/terms".into(),
+            }),
+            Request::Tabs(TabsAction::Select { tab: 1 }),
+            Request::Tabs(TabsAction::Close { tab: 12 }),
         ];
         let plain = Target {
             role: "textbox".into(),

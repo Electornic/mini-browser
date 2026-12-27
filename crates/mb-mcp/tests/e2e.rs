@@ -209,7 +209,7 @@ fn id_of(page_block: &str, name: &str) -> String {
 }
 
 #[test]
-fn lists_the_ten_tools() {
+fn lists_the_tools() {
     let mut client = Client::start();
     let list = client.request("tools/list", json!({}));
     let mut names: Vec<String> = list["result"]["tools"]
@@ -231,6 +231,7 @@ fn lists_the_ten_tools() {
             "press",
             "screenshot",
             "scroll",
+            "tabs",
             "type",
             "wait_for"
         ]

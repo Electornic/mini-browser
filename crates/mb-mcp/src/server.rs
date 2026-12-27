@@ -26,7 +26,7 @@ use serde::Deserialize;
 use tokio::sync::oneshot;
 
 use crate::prompts;
-use crate::worker::{ErrorReport, Job, Reply, Request};
+use crate::worker::{ErrorReport, Job, Reply, Request, TabsAction};
 
 #[derive(Clone)]
 pub struct BrowserServer {
@@ -101,6 +101,16 @@ pub struct WaitForParams {
     pub id: Option<String>,
     #[schemars(description = "Give up after this many ms (default 5000, max 45000)")]
     pub timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct TabsParams {
+    #[schemars(description = "\"list\", \"open\", \"select\" or \"close\"")]
+    pub action: String,
+    #[schemars(description = "For `open`: an absolute http(s) URL")]
+    pub url: Option<String>,
+    #[schemars(description = "For `select` and `close`: the tab, e.g. \"t2\"")]
+    pub tab: Option<String>,
 }
 
 const DEFAULT_WAIT_MS: u64 = 5_000;
@@ -244,6 +254,17 @@ impl BrowserServer {
                 .min(MAX_WAIT_MS),
         })
         .await
+    }
+
+    #[tool(description = prompts::TABS)]
+    async fn tabs(
+        &self,
+        Parameters(TabsParams { action, url, tab }): Parameters<TabsParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match TabsAction::parse(&action, url, tab) {
+            Ok(action) => self.call(Request::Tabs(action)).await,
+            Err(why) => Ok(to_result(Reply::Error(invalid_arguments(why)))),
+        }
     }
 }
 

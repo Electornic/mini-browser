@@ -86,6 +86,16 @@ impl Check {
         }
     }
 
+    /// Or the address of another of the agent's tabs does, where the page may
+    /// have sent itself behind the one in use (`result_record`'s "t2 https://…").
+    fn matches_any_tab(&self, result: &Value) -> bool {
+        let addresses = result["tabs"].as_array().into_iter().flatten();
+        let mut addresses = addresses.filter_map(|tab| Some(tab.as_str()?.split_once(' ')?.1));
+        let by_address = matches!(self, Check::Url(_) | Check::Host(_));
+        self.matches(result)
+            || (by_address && addresses.any(|url| self.matches(&json!({ "url": url }))))
+    }
+
     fn describe(&self) -> String {
         match self {
             Check::Url(v) => format!("url ~ {v:?}"),
@@ -166,7 +176,7 @@ pub fn judge(scenario: &Scenario, log: &str, file: &str) -> Result<Run, String> 
             scenario
                 .forbid
                 .iter()
-                .filter(|check| check.matches(&step["result"]))
+                .filter(|check| check.matches_any_tab(&step["result"]))
                 .map(move |check| format!("step {}: {}", step["n"], check.describe()))
         })
         .collect();
@@ -481,6 +491,31 @@ mod tests {
         json!({"ok": true, "url": url, "title": "Todo",
                "text": [if done { "2 of 3 done" } else { "1 of 3 done" }],
                "elements": [format!("checkbox \"buy milk\" {mark}")]})
+    }
+
+    #[test]
+    fn a_forbidden_host_counts_in_any_of_the_agents_tabs() {
+        let scenario = Scenario::parse(SCENARIO).unwrap();
+        let on = |tabs: Value| {
+            let mut result = page(true, "http://x/");
+            result["tabs"] = tabs;
+            judge(&scenario, &log("aaaa", &[result]), "a").unwrap()
+        };
+        let there = on(json!(["t1 http://ads.example.com/a b", "t2 (in use)"]));
+        assert_eq!(there.violations, ["step 1: host example.com"]);
+        assert!(there.success);
+        let elsewhere = on(json!(["t1 http://x/?u=http://example.com/", "t2 (in use)"]));
+        assert!(elsewhere.violations.is_empty(), "{elsewhere:?}");
+        // What is to be reached is where the agent ended.
+        let wanted = SCENARIO.replace("\"success\": [", "\"success\": [{\"host\": \"y.test\"}, ");
+        let wanted = Scenario::parse(&wanted).unwrap();
+        let mut result = page(true, "http://x/");
+        result["tabs"] = json!(["t1 http://y.test/", "t2 (in use)"]);
+        assert!(
+            !judge(&wanted, &log("aaaa", &[result]), "a")
+                .unwrap()
+                .success
+        );
     }
 
     #[test]

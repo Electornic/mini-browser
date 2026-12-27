@@ -4,8 +4,8 @@
 // a table the tabs share; the tab itself is made after the script returns
 // (`state/new_tabs.rs`).
 //
-// Without tabs (the agent's browser, a frame's document) a page has no window
-// of its own here, and `open` answers `null` as it always did.
+// Without tabs (a frame's document) a page has no window of its own here, and
+// `open` answers `null` as it always did.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -17,17 +17,23 @@ use super::activation::{ActionQueue, ActivationAction, MAX_QUEUED, Opening, Queu
 use super::timers::ClockSource;
 use crate::dom::{Document, NodeId};
 
-/// How many tabs a person can have.
+/// How many tabs a person can have, and an agent.
 pub(crate) const MAX_WINDOWS: usize = 20;
+pub(crate) const MAX_AGENT_WINDOWS: usize = 8;
+/// Where the ids of an agent's windows begin: no window of the person's has
+/// one of them.
+const AGENT_IDS: u32 = 1 << 30;
 /// How long a press lets a page open a window (engine clock).
 const PRESS_MS: u64 = 5000;
 
-/// The windows of a session. A clone is the same table.
+/// The windows of a session's person, or of its agent: these never reach each
+/// other. A clone is the same table.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Windows(Rc<RefCell<Table>>);
 
 #[derive(Debug, Default)]
 struct Table {
+    agents: bool,
     last_id: u32,
     last_group: u32,
     open: BTreeMap<u32, Window>,
@@ -47,8 +53,15 @@ struct Window {
     policy: OpenerPolicy,
     /// No document has loaded in it yet.
     blank: bool,
+    /// Something is to load in it: a blank one is not there for nothing.
+    awaits: bool,
+    /// The windows whose pages had something for it that does not come: an
+    /// empty one goes.
+    left: Vec<u32>,
     /// A script closed it: its tab goes ([`Windows::closing`]).
     closing: bool,
+    /// As it handled something the person did.
+    closed_by_hand: bool,
 }
 
 /// `Cross-Origin-Opener-Policy` (the values browsers enforce).
@@ -95,7 +108,24 @@ impl OpenerPolicy {
     }
 }
 
+impl Table {
+    fn room(&self) -> usize {
+        match self.agents {
+            true => MAX_AGENT_WINDOWS,
+            false => MAX_WINDOWS,
+        }
+    }
+}
+
 impl Windows {
+    pub(crate) fn of_an_agent() -> Self {
+        Self(Rc::new(RefCell::new(Table {
+            agents: true,
+            last_id: AGENT_IDS,
+            ..Table::default()
+        })))
+    }
+
     /// A new one, opened from `opener` if they are to reach each other.
     pub(crate) fn add(&self, opener: Option<u32>, name: &str) -> u32 {
         let table = &mut *self.0.borrow_mut();
@@ -117,7 +147,10 @@ impl Windows {
                 origin,
                 policy,
                 blank: true,
+                awaits: false,
+                left: Vec::new(),
                 closing: false,
+                closed_by_hand: false,
             },
         );
         table.last_id
@@ -132,10 +165,16 @@ impl Windows {
     }
 
     /// As good as gone: nothing finds it any more.
-    fn close(&self, id: u32) {
+    pub(crate) fn close(&self, id: u32, by_hand: bool) {
         if let Some(window) = self.0.borrow_mut().open.get_mut(&id) {
             window.closing = true;
+            window.closed_by_hand = by_hand;
         }
+    }
+
+    pub(crate) fn is_closed_by_hand(&self, id: u32) -> bool {
+        let table = self.0.borrow();
+        table.open.get(&id).is_some_and(|w| w.closed_by_hand)
     }
 
     /// The windows a script closed whose tabs are still there: these go,
@@ -152,13 +191,58 @@ impl Windows {
         table.open.get(&id).is_some_and(|w| !w.name.is_empty())
     }
 
-    fn is_blank(&self, id: u32) -> bool {
+    pub(crate) fn is_blank(&self, id: u32) -> bool {
         self.0.borrow().open.get(&id).is_some_and(|w| w.blank)
+    }
+
+    /// Nothing is in it, and nothing on its way there.
+    pub(crate) fn is_idle(&self, id: u32) -> bool {
+        let table = self.0.borrow();
+        table.open.get(&id).is_some_and(|w| w.blank && !w.awaits)
+    }
+
+    /// Something is on its way there, or no more.
+    pub(crate) fn set_awaits(&self, id: u32, awaits: bool) {
+        if let Some(window) = self.0.borrow_mut().open.get_mut(&id) {
+            window.awaits = awaits;
+        }
+    }
+
+    /// Nothing comes any more for window `id`, as one page has it: it goes if
+    /// it is empty and no other page has something for it
+    /// ([`Self::left_by`]).
+    pub(crate) fn leave(&self, id: u32, by: u32) {
+        if let Some(window) = self.0.borrow_mut().open.get_mut(&id) {
+            window.left.retain(|left| *left != by);
+            window.left.push(by);
+        }
+    }
+
+    /// The page in `by` has something for window `id` again.
+    pub(crate) fn come_back(&self, id: u32, by: u32) {
+        if let Some(window) = self.0.borrow_mut().open.get_mut(&id) {
+            window.left.retain(|left| *left != by);
+        }
+    }
+
+    pub(crate) fn left_by(&self, id: u32) -> Vec<u32> {
+        let table = self.0.borrow();
+        let window = table.open.get(&id).filter(|_| self.is_idle(id));
+        window.map_or_else(Vec::new, |window| window.left.clone())
+    }
+
+    pub(crate) fn are_agents(&self) -> bool {
+        self.0.borrow().agents
     }
 
     pub(crate) fn is_full(&self) -> bool {
         let table = self.0.borrow();
-        table.open.values().filter(|w| !w.closing).count() >= MAX_WINDOWS
+        table.open.values().filter(|w| !w.closing).count() >= table.room()
+    }
+
+    /// How many there can be.
+    pub(crate) fn room(&self) -> usize {
+        self.0.borrow().room()
     }
 
     /// The window called `name` as `from` sees it: its own name, else one it
@@ -201,7 +285,8 @@ impl Windows {
         let from = from.map(|w| (w.origin.clone(), w.policy));
         if let Some(window) = table.open.get_mut(&id) {
             (window.origin, window.policy) = from.unwrap_or_default();
-            window.blank = true;
+            (window.blank, window.awaits) = (true, false);
+            window.left.clear();
         }
     }
 
@@ -217,7 +302,7 @@ impl Windows {
         let parts = window.policy.parts(policy, same_origin, window.blank);
         window.origin = origin;
         window.policy = policy;
-        window.blank = false;
+        (window.blank, window.awaits) = (false, false);
         if !parts {
             return id;
         }
@@ -294,6 +379,12 @@ pub enum WindowAction {
         window: Promised,
         url: String,
     },
+    /// The same for one the page gets nothing of (`noopener`). `found`: the
+    /// one that is there by its name.
+    OpenApart {
+        url: String,
+        found: Option<u32>,
+    },
     /// `url` in the window that is there, or in this page's own (`None`).
     Go {
         window: Option<u32>,
@@ -305,6 +396,8 @@ pub enum WindowAction {
         url: String,
     },
     Focus(u32),
+    /// `open` of one that is there, for no address: to use it.
+    Take(u32),
     /// `open` had no room for one more.
     Full,
     /// `open` without a press.
@@ -460,16 +553,18 @@ pub(super) fn register_windows(
     ctx: &Ctx<'_>,
     dom: Rc<RefCell<Document>>,
     queue: ActionQueue,
+    person: Rc<Cell<bool>>,
     own: SharedOwnWindow,
     clock: ClockSource,
 ) -> Result<()> {
     let globals = ctx.globals();
+    let person_p = person.clone();
     let push = move |queue: &ActionQueue, action: WindowAction, live: bool| {
         let mut queue = queue.borrow_mut();
         if queue.len() < MAX_QUEUED {
             queue.push(QueuedAction {
                 action: ActivationAction::Window(action),
-                from_person: false,
+                from_person: person_p.get(),
                 opening: Opening {
                     live,
                     ..Opening::default()
@@ -479,6 +574,8 @@ pub(super) fn register_windows(
     };
 
     let (own_g, queue_g, clock_g) = (own.clone(), queue.clone(), clock.clone());
+    let person_g = person.clone();
+    let push_g = push.clone();
     globals.set(
         "__mb_window_open",
         Func::from(move |url: String, name: String, apart: bool| -> i64 {
@@ -488,7 +585,7 @@ pub(super) fn register_windows(
             }
             let now = clock_g.now_ms();
             let live = own_g.is_live(now);
-            let push = |action| push(&queue_g, action, live);
+            let push = |action| push_g(&queue_g, action, live);
             let (windows, name) = (own_g.windows.borrow(), name.as_str());
             let found = windows.find(id, name);
             if (names_this_page(name) && !name.is_empty()) || found == Some(id) {
@@ -504,19 +601,25 @@ pub(super) fn register_windows(
                 }
                 return if apart { NOTHING } else { A_FRAME };
             }
+            // What the person opens in an agent's page and that keeps nothing of
+            // is a tab of theirs, if they have any: that is for the page to say.
+            let persons = apart && person_g.get() && windows.are_agents();
             if let Some(found) = found {
-                if !url.is_empty() {
+                if !url.is_empty() && persons && own_g.take_press(now) {
+                    let found = Some(found);
+                    push(WindowAction::OpenApart { url, found });
+                } else if !url.is_empty() {
                     let window = Some(found);
                     push(WindowAction::Go { window, url });
-                } else if live {
-                    push(WindowAction::Focus(found));
+                } else {
+                    push(WindowAction::Take(found));
                 }
                 return if apart { NOTHING } else { i64::from(found) };
             }
             if queue_g.borrow().len() >= MAX_QUEUED {
                 return REFUSED;
             }
-            if windows.is_full() {
+            if windows.is_full() && !persons {
                 push(WindowAction::Full);
                 return REFUSED;
             }
@@ -524,17 +627,12 @@ pub(super) fn register_windows(
                 push(WindowAction::Refused);
                 return REFUSED;
             }
-            let name = name_for(name);
-            let window = if apart {
-                Promised::new(&windows, None, "")
-            } else {
-                Promised::new(&windows, Some(id), name)
-            };
-            let answer = if apart {
-                NOTHING
-            } else {
-                i64::from(window.id())
-            };
+            if apart {
+                push(WindowAction::OpenApart { url, found: None });
+                return NOTHING;
+            }
+            let window = Promised::new(&windows, Some(id), name_for(name));
+            let answer = i64::from(window.id());
             push(WindowAction::Open { window, url });
             answer
         }),
@@ -557,7 +655,7 @@ pub(super) fn register_windows(
                 return;
             }
             let action = match kind {
-                0 => return windows.close(id),
+                0 => return windows.close(id, person.get()),
                 1 => WindowAction::Focus(id),
                 _ => WindowAction::Go {
                     window: Some(id),

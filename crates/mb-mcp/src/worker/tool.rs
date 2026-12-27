@@ -16,8 +16,13 @@ pub(crate) enum ToolError {
     /// The engine panicked; the browser was rebuilt, on the same page if
     /// that one opened again.
     Crashed {
+        /// The number of the tab it was, if the agent has several.
+        tab: Option<u32>,
         reopened: bool,
     },
+    /// The same in another tab of the agent's (its number) than the one it
+    /// works in: that one is as it was.
+    TabCrashed(u32),
     /// Another call is waiting for the person (approval / password).
     Busy(Waiting),
     /// This call waited a while; the question is still on screen.
@@ -40,7 +45,7 @@ impl ToolError {
             ToolError::TakenOver(_) => "taken_over",
             ToolError::NotDone(_) => "approval_denied",
             ToolError::HandoffDeclined => "handoff_declined",
-            ToolError::Crashed { .. } => "engine_crashed",
+            ToolError::Crashed { .. } | ToolError::TabCrashed(_) => "engine_crashed",
             ToolError::Busy(Waiting::Approval { .. }) => "approval_pending",
             ToolError::Busy(Waiting::Handoff { .. } | Waiting::TakenOver { .. }) => {
                 "handoff_pending"
@@ -66,12 +71,21 @@ impl ToolError {
             ToolError::HandoffDeclined => {
                 "The person watching declined to fill in that field.".into()
             }
-            ToolError::Crashed { reopened: true } => {
-                "The browser engine crashed and was restarted on the same URL.".into()
+            ToolError::Crashed { reopened, tab } => {
+                let how = match reopened {
+                    true => "on the same URL",
+                    false => "without a page",
+                };
+                match tab {
+                    Some(tab) => format!(
+                        "The browser engine crashed on the page of your tab t{tab}, which was restarted {how}. You are in that tab; your others are as they were."
+                    ),
+                    None => format!("The browser engine crashed and was restarted {how}."),
+                }
             }
-            ToolError::Crashed { reopened: false } => {
-                "The browser engine crashed and was restarted without a page.".into()
-            }
+            ToolError::TabCrashed(tab) => format!(
+                "The browser engine crashed on the page of your tab t{tab}, which is gone. The tab you are in is as it was."
+            ),
             ToolError::Paused => {
                 "The person watching paused the agent from the browser window; nothing was done."
                     .into()
@@ -120,10 +134,21 @@ impl ToolError {
                 "Do not retry or look for a workaround; report this to the user."
             }
             ToolError::HandoffDeclined => "Ask the user how they want to proceed.",
-            ToolError::Crashed { reopened: true } => {
+            ToolError::Crashed { reopened: true, .. } => {
                 "Call `observe` to see the reloaded page; form input was lost."
             }
-            ToolError::Crashed { reopened: false } => {
+            ToolError::TabCrashed(_) => {
+                "Part of what your call was to do may be done: `observe`, and check before you do it again. The page of the other tab may crash the engine again."
+            }
+            ToolError::Crashed {
+                reopened: false,
+                tab: Some(_),
+            } => {
+                "No page is open in it now. The page you asked for may crash the engine again: navigate to a different one, go to another of your tabs (`tabs`), or tell the user."
+            }
+            ToolError::Crashed {
+                reopened: false, ..
+            } => {
                 "No page is open now. The page you asked for may crash the engine again: navigate to a different one, or tell the user."
             }
             ToolError::Busy(_) => {
@@ -180,6 +205,8 @@ impl ToolError {
                 | "paused"
                 | "person_away"
                 | "page_changed"
+                | "tab_switched"
+                | "tab_closed"
         )
     }
 
@@ -236,13 +263,20 @@ fn earlier(follow_up: bool) -> &'static str {
 }
 
 /// The final result of a call in which the person approved something says so:
-/// an error would read as if nothing was done. `sent`: something went out;
-/// `just_now`: the last answer was an approval (after a crash nobody knows
-/// how far that one got).
-pub(super) fn tell_approval(reply: &mut Reply, sent: bool, just_now: bool) {
+/// an error would read as if nothing was done, or as if they refused. `sent`:
+/// something went out; `outcome`: of the last card (after a crash nobody knows
+/// how far what they approved got).
+pub(super) fn tell_approval(reply: &mut Reply, sent: bool, outcome: &str) {
+    let just_now = outcome == "approved";
     if let Reply::Error(report) = reply
         && report.code != "wait_interrupted"
     {
+        if outcome == NOT_SENT && report.code == "approval_denied" {
+            report.message = "The person approved this, but it could not be sent any more: the page or window it was for had gone, or was on its way elsewhere.".into();
+            report.hint =
+                "Nobody refused it. Look at the page now, and ask again if it is still needed."
+                    .into();
+        }
         if sent {
             report.message.push_str(" Earlier in this call the person approved an action, and it ran: this is about what came after it.");
         }
@@ -252,10 +286,54 @@ pub(super) fn tell_approval(reply: &mut Reply, sent: bool, just_now: bool) {
         return;
     }
     // Instant or after minutes, it was the person.
-    add_note(reply, "the person approved this action in the window");
+    let what = match sent && !just_now {
+        true => "the person approved an earlier action of this call, and it ran",
+        false => "the person approved this action in the window",
+    };
+    add_note(reply, what);
 }
 
-pub(super) fn add_note(reply: &mut Reply, note: &'static str) {
+/// `reply` says that the agent's tab `gone` was closed, and by whom if that was
+/// the person.
+pub(super) fn tells_of_closing(reply: &Reply, gone: &GoneTab) -> bool {
+    let tab = format!("t{}", gone.number);
+    let what = match gone.by_person {
+        true => vec![format!("closed your tab {tab}")],
+        false => vec![
+            format!("{tab} closed itself"),
+            format!("{tab} was closed"),
+            format!("{tab} is closed"),
+            format!(
+                "tab {tab} was refused (by the person or the approval mode, or outside the allowed sites), and that tab is closed"
+            ),
+        ],
+    };
+    trusted(reply, |text| {
+        what.iter().any(|what| {
+            let mut found = text.match_indices(what);
+            found.any(|(at, _)| !text[at + what.len()..].starts_with(|c: char| c.is_ascii_digit()))
+        })
+    })
+}
+
+/// `reply` has the trusted `note`.
+pub(super) fn tells(reply: &Reply, note: &str) -> bool {
+    trusted(reply, |text| text.contains(note))
+}
+
+// Whether what `reply` says itself, not the page, `says` that.
+fn trusted(reply: &Reply, says: impl Fn(&str) -> bool) -> bool {
+    match reply {
+        Reply::Observation { browser, .. } => says(browser),
+        Reply::Error(report) => {
+            let block = report.observation.as_ref();
+            says(&report.message) || block.is_some_and(|(browser, _)| says(browser))
+        }
+        Reply::Screenshot { .. } => false,
+    }
+}
+
+pub(super) fn add_note(reply: &mut Reply, note: &str) {
     let browser = match reply {
         Reply::Observation { browser, .. } => browser,
         Reply::Error(ErrorReport {
@@ -319,6 +397,12 @@ pub(crate) fn execute(browser: &mut AgentBrowser, request: &Request) -> Result<R
             let condition = wait_condition(text, id)?;
             browser.wait_for(condition, Duration::from_millis(*timeout_ms))?
         }
+        Request::Tabs(action) => match action {
+            TabsAction::List => browser.list_tabs(),
+            TabsAction::Open { url } => browser.open_tab(url)?,
+            TabsAction::Select { tab } => browser.select_tab(*tab)?,
+            TabsAction::Close { tab } => browser.close_tab(*tab)?,
+        },
     };
     Ok(observation_reply(observation))
 }

@@ -138,6 +138,8 @@ pub struct PanelInfo<'a> {
     /// The person is in a tab of their own: the call waiting for them to come
     /// back. What `waiting` asks is not shown there.
     pub away: Option<Option<String>>,
+    /// They are in one of the agent's tabs, but not the one `waiting` is about.
+    pub elsewhere: bool,
     pub allow_origins: &'a [String],
     pub timeline: &'a [TimelineEntry],
     /// A request waiting for the person (approval / password handoff).
