@@ -104,6 +104,10 @@ pub struct AgentBrowser {
     // document that was. NodeIds restart at zero in every new document, so
     // an id is only accepted if this page's observations listed it.
     issued_generation: u64,
+    /// The tabs a call of the agent's came to where the person had been, with
+    /// another page, or one on its way: until it is told.
+    theirs: Vec<u32>,
+    refused_in: Vec<u32>,
     issued: BTreeSet<NodeId>,
     // Element the last click/type aimed at, with the document it was on —
     // for the observation window's highlight.
@@ -146,10 +150,8 @@ struct RunningCall {
     starts: Vec<u32>,
     /// Those, the ones that were in use since, and any they sent somewhere.
     went: Vec<u32>,
-    /// And the last of these alone.
-    sent: Vec<u32>,
-    /// It came to these where the person had been: with another page.
-    theirs: Vec<u32>,
+    /// And the last of these alone, with the page they had then.
+    sent: Vec<(u32, PageKey)>,
 }
 
 /// The page when a step was handed to the person, so the agent's result
@@ -242,6 +244,8 @@ struct Asking {
     moved: bool,
     // A `wait_for`: what it waits for.
     wait: Option<WaitCondition>,
+    // The tab it had come to as it asked, and the page there.
+    came_to: Option<(u32, PageKey)>,
     // An action: another navigation of it was refused with no question.
     refused: bool,
     // An action that was not done to its end, and why.
@@ -346,6 +350,8 @@ impl AgentBrowser {
             settled_generation: 0,
             windowed: false,
             issued_generation: 0,
+            theirs: Vec::new(),
+            refused_in: Vec::new(),
             issued: BTreeSet::new(),
             last_target: None,
             pending_approval: None,
@@ -465,12 +471,12 @@ impl AgentBrowser {
             self.pointer = self.person_pointer.filter(|_| self.windowed);
             self.last_settled = None;
             self.caught_up = false;
-            let theirs = self.changed_by_person();
+            let theirs = self.changed_by_person() || self.state.is_sent_by_person();
             if let Some(call) = &mut self.call
                 && !call.went.contains(&used)
             {
                 call.went.push(used);
-                call.theirs.extend(theirs.then_some(used));
+                self.theirs.extend(theirs.then_some(used));
             }
         }
         self.tell_pages();
@@ -481,8 +487,14 @@ impl AgentBrowser {
         let size = self.window_size();
         for tab in self.running() {
             let sent = self.state.0.serve_agent(tab, size);
+            if self.call.is_some() {
+                for tab in &sent {
+                    self.on_page(*tab, |page| page.note_call(true));
+                }
+            }
+            let keys: Vec<_> = sent.iter().map(|tab| (*tab, self.key_of(*tab))).collect();
             if let Some(call) = &mut self.call {
-                call.sent.extend(sent.iter().copied());
+                call.sent.extend(keys);
                 // (What becomes of that is the call's doing, too.)
                 let new = sent.into_iter().filter(|tab| !call.went.contains(tab));
                 let new: Vec<u32> = new.collect();
@@ -495,6 +507,7 @@ impl AgentBrowser {
     // An action is about these tabs, whatever tab comes up meanwhile.
     fn begin_call(&mut self, mut starts: Vec<u32>) {
         starts.dedup();
+        self.refused_in.clear();
         let mut went = starts.clone();
         if !went.contains(&self.tab) {
             went.push(self.tab);
@@ -503,7 +516,6 @@ impl AgentBrowser {
             starts,
             went,
             sent: Vec::new(),
-            theirs: Vec::new(),
         });
         self.tell_pages();
     }
@@ -566,8 +578,21 @@ impl AgentBrowser {
     fn take_events(&mut self) -> Vec<PolicyEvent> {
         let went = self.call.as_ref().map(|call| call.went.clone());
         let went = went.unwrap_or_else(|| vec![self.tab]).into_iter();
-        went.flat_map(|tab| self.state.0.take_agent_events(tab))
-            .collect()
+        went.flat_map(|tab| self.take_events_of(tab)).collect()
+    }
+
+    fn take_events_of(&mut self, tab: u32) -> Vec<PolicyEvent> {
+        let events = self.state.0.take_agent_events(tab);
+        if events.iter().any(kept_back) {
+            self.refused_in.push(tab);
+        }
+        events
+    }
+
+    /// The numbers of the tabs whose navigations the last action was refused.
+    pub fn refused_in(&self) -> Vec<u32> {
+        let tabs = self.refused_in.iter();
+        tabs.filter_map(|tab| self.number_of(*tab)).collect()
     }
 
     fn end_call(&mut self) {
@@ -577,9 +602,10 @@ impl AgentBrowser {
         }
         if let Some(call) = self.call.take() {
             for tab in call.went {
-                // (So is what is still on its way.)
-                let sent = call.sent.contains(&tab);
-                self.on_page(tab, |page| page.note_call(sent));
+                // (So is what is still on its way, and what became of that.)
+                let mut sent = call.sent.iter().filter(|(sent, _)| *sent == tab);
+                let there = sent.any(|(_, then)| *then != self.key_of(tab));
+                self.on_page(tab, |page| page.note_call(there));
             }
         }
         self.tell_pages();
@@ -716,16 +742,14 @@ impl AgentBrowser {
     // dialog records, and becomes the baseline for `changed_by_person`.
     fn report(&mut self, options: &ObserveOptions, changed_by_person: bool) -> Observation {
         let mut observation = self.observe_raw(options);
-        let theirs = self
-            .call
-            .as_ref()
-            .map(|call| call.theirs.contains(&self.tab));
-        observation.changed_by_person = changed_by_person || theirs == Some(true);
+        let theirs = self.theirs.contains(&self.tab) && self.left(self.reported.get(&self.tab));
+        self.theirs.retain(|tab| *tab != self.tab);
+        observation.changed_by_person = changed_by_person || theirs;
         let by_script = std::mem::take(&mut self.state.moved_by) == MovedBy::Script;
         let own = self.call.as_ref();
         let own = own.is_some_and(|call| {
-            let mut own = call.starts.iter().chain(&call.sent);
-            own.any(|tab| *tab == self.tab)
+            let sent = call.sent.iter().map(|(tab, _)| tab);
+            call.starts.iter().chain(sent).any(|tab| *tab == self.tab)
         });
         if by_script && !own && self.left(self.reported.get(&self.tab)) {
             let did = match self.state.is_empty_tab() {
@@ -1487,6 +1511,7 @@ impl AgentBrowser {
             before: self.full_snapshot(),
             generation_before: self.state.document_generation(),
             wait: None,
+            came_to: None,
             refused: false,
             cut: None,
         }
@@ -1857,8 +1882,22 @@ impl AgentBrowser {
         }
     }
 
+    // The call goes on with the answer to its question: the person may have had
+    // the tab it had come to go elsewhere under the card.
+    fn note_theirs(&mut self, call: &Asking) {
+        let came_to = call.came_to.as_ref().filter(|_| call.tab != self.tab);
+        let Some((_, page)) = came_to.filter(|(tab, _)| *tab == self.tab) else {
+            return;
+        };
+        let went = *page != self.page_key() && self.state.moved_by == MovedBy::Person;
+        if went || self.state.is_sent_by_person() {
+            self.theirs.push(self.tab);
+        }
+    }
+
     // The page holds a navigation: `call` waits for the person's answer.
-    fn ask(&mut self, call: Asking) -> AgentError {
+    fn ask(&mut self, mut call: Asking) -> AgentError {
+        call.came_to = Some((self.tab, self.page_key()));
         let held = self.held_action().map(describe_action);
         let Some((action, tab)) = held.zip(self.held_tab()) else {
             return AgentError::NothingPending;
@@ -2008,6 +2047,7 @@ impl AgentBrowser {
     pub fn block_pending_approval(&mut self) -> Result<Observation, AgentError> {
         let (call, tab) = self.take_question()?;
         self.drop_events();
+        self.note_theirs(&call);
         self.on_page(tab, BrowserState::block_held);
         let events = self.state.0.take_agent_events(tab);
         // (Nor is anybody asked for this call any more.)
@@ -2047,11 +2087,12 @@ impl AgentBrowser {
         // with the page now.)
         let met = self.holds(&call);
         self.drop_events();
+        self.note_theirs(&call);
         self.begin_call(vec![call.tab, tab]);
         self.on_page(tab, |page| page.resolve_held(approve));
         // (What goes to another tab goes there before this page runs on.)
         self.serve_tabs();
-        let mut events = self.state.0.take_agent_events(tab);
+        let mut events = self.take_events_of(tab);
         // (Before the page runs on: in Auto what it sends is approved, too.)
         self.approval_went_out = events
             .iter()

@@ -14,7 +14,7 @@ use mb_agent::{
 };
 use mb_page::dom::NodeId;
 use mb_page::input::WindowInput;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::cli::ReplayOptions;
 use crate::session_log::{
@@ -624,6 +624,23 @@ fn compare(
         recorded.as_object_mut().map(|o| o.remove("text"));
         got.as_object_mut().map(|o| o.remove("text"));
     }
+    // What was on its way behind in the recording may be refused here within the
+    // call.
+    let behind = |number: &u32| {
+        let line = json!(format!("t{number} (no page)"));
+        let mut tabs = recorded["tabs"].as_array().into_iter().flatten();
+        tabs.any(|tab| *tab == line)
+    };
+    let refused = matches!(
+        got["error"].as_str(),
+        Some("approval_denied" | "navigation_blocked")
+    );
+    let refused_in = browser.refused_in();
+    if refused && recorded["ok"] == true && !refused_in.is_empty() && refused_in.iter().all(behind)
+    {
+        got["ok"] = json!(true);
+        got.as_object_mut().map(|o| o.remove("error"));
+    }
     // An error that was recorded is the expected result: say so.
     let expected_error = match recorded["error"].as_str() {
         Some(code) => format!(" ({code}, as recorded)"),
@@ -667,16 +684,7 @@ fn set_id(request: &mut Request, id: NodeId) {
 /// readable difference.
 pub fn difference(recorded: &Value, got: &Value) -> Option<String> {
     let mut out = String::new();
-    // (What was on its way behind may be refused here within the call.)
-    let behind = recorded["tabs"].as_array().is_some_and(|tabs| {
-        let mut lines = tabs.iter().filter_map(Value::as_str);
-        lines.any(|line| line.ends_with("(no page)"))
-    });
-    let late = behind && recorded["ok"] == true && got["error"] == "approval_denied";
     for field in ["ok", "error", "url", "title"] {
-        if late && ["ok", "error"].contains(&field) {
-            continue;
-        }
         if recorded.get(field) != got.get(field) {
             out.push_str(&format!(
                 "  {field}: recorded {} · now {}\n",

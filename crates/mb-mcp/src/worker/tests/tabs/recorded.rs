@@ -1004,21 +1004,27 @@ fn what_is_refused_behind_after_the_call_is_no_regression() {
     let hop: &'static str = format!(">{other}/x").leak();
     let home = "<p>One</p><button onclick=\"window.w = window.open('/two')\">Go</button>
         <button onclick=\"w.location = '/hop'\">Send</button>";
-    let pages = [("/", home), ("/two", "<p>Two</p>"), ("/hop|900", hop)];
-    let (base, _) = serve(Box::leak(Box::new(pages)));
-    let mut window = Window::on(&base);
-    let dir = window.record("refused-behind");
-    let mut rx = window.click("Go");
-    assert!(window.reply(&mut rx).starts_with("ok"));
-    window.select(1);
-    let mut rx = window.click("Send");
-    assert!(window.reply(&mut rx).starts_with("ok"));
-    window.frames(1_500);
-    let said = window.run(observe());
-    assert!(said.contains("in tab t2 was refused"), "{said}");
-    assert!(window.replayed().is_ok(), "{:?}", window.replayed());
-    let log = window.recorded(&dir);
-    assert!(log.contains("t2 (no page)"), "{log}");
+    for list in [false, true] {
+        let pages = [("/", home), ("/two", "<p>Two</p>"), ("/hop|900", hop)];
+        let (base, _) = serve(Box::leak(Box::new(pages)));
+        let mut window = Window::with(&base, |agent| {
+            if list {
+                agent.allow_origins = vec![base.clone()];
+            }
+        });
+        let dir = window.record(&format!("refused-behind-{list}"));
+        let mut rx = window.click("Go");
+        assert!(window.reply(&mut rx).starts_with("ok"));
+        window.select(1);
+        let mut rx = window.click("Send");
+        assert!(window.reply(&mut rx).starts_with("ok"));
+        window.frames(1_500);
+        let said = window.run(observe());
+        assert!(said.contains("in tab t2 was refused"), "{said}");
+        assert!(window.replayed().is_ok(), "{:?}", window.replayed());
+        let log = window.recorded(&dir);
+        assert!(log.contains("t2 (no page)"), "{log}");
+    }
 }
 
 #[test]
@@ -1068,4 +1074,100 @@ fn where_the_person_sent_a_tab_that_was_loading_is_theirs() {
     let log = window.recorded(&dir);
     let last = log.lines().last().unwrap();
     assert!(last.contains("\"person_moved\":true"), "{log}");
+}
+
+#[test]
+fn what_is_refused_to_the_call_itself_is_a_regression_whatever_loads_behind() {
+    let other = other_site("/x");
+    let page = |save: &str| -> &'static str {
+        let page = format!(
+            "<p>One</p><button onclick=\"window.w = window.open('/two')\">Go</button>
+             <button onclick=\"w.location = '/slow'\">Send</button>
+             <button onclick=\"{save}\">Save</button>
+             <form method=post action='{other}/x'></form>"
+        );
+        page.leak()
+    };
+    let site = |home| {
+        let pages = [
+            ("/", home),
+            ("/two", "<p>Two</p>"),
+            ("/slow|1500", "<p>Slow</p>"),
+        ];
+        serve(Box::leak(Box::new(pages))).0
+    };
+    let good = site(page("window.saved = 1"));
+    let bad = site(page("document.querySelector('form').submit()"));
+    let mut window = Window::with(&good, |agent| agent.approve = ApproveMode::Deny);
+    let dir = window.record("refused-itself");
+    let mut rx = window.click("Go");
+    assert!(window.reply(&mut rx).starts_with("ok"));
+    window.select(1);
+    let (send, save) = (window.id("Send"), window.id("Save"));
+    for id in [send, save] {
+        let said = window.run(Request::Click { id });
+        assert!(said.starts_with("ok"), "{said}");
+    }
+    assert!(window.replayed().is_ok(), "{:?}", window.replayed());
+    let file = window.worker.recording().unwrap().file.unwrap();
+    let log = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, log.replace(&good, &bad)).unwrap();
+    let (code, why) = window.replayed().unwrap_err();
+    assert!(code == 1 && why.contains("approval_denied"), "{why}");
+    window.recorded(&dir);
+}
+
+#[test]
+fn what_a_page_does_behind_under_any_card_is_no_regression() {
+    let other = other_site("/x");
+    for how in ["password", "sites", "wont do"] {
+        let ms = if how == "wont do" { 2_500 } else { 500 };
+        let home = format!(
+            "<p>One</p><button onclick=\"window.w = window.open('/two')\">Go</button>
+             <button onclick=\"setTimeout(() => {{ w.location = '/three' }}, 500)\">Soon</button>
+             <form method=post action='{other}/x'></form>
+             <button onclick=\"document.querySelector('form').submit();
+                 setTimeout(() => {{ w.location = '/three' }}, {ms})\">Pay</button>
+             <label for=p>Password</label><input id=p type=password>"
+        );
+        let pages = [
+            ("/", &*home.leak()),
+            ("/two", "<p>Two</p>"),
+            ("/three", "<p>Three</p>"),
+        ];
+        let (base, _) = serve(Box::leak(Box::new(pages)));
+        let mut window = Window::on(&base);
+        let dir = window.record(&format!("any-card-{}", how.replace(' ', "-")));
+        let mut rx = window.click("Go");
+        assert!(window.reply(&mut rx).starts_with("ok"));
+        window.select(1);
+        let mut rx = match how {
+            "password" => {
+                let mut rx = window.click("Soon");
+                assert!(window.reply(&mut rx).starts_with("ok"));
+                let id = window.id("Password");
+                window.call(Request::Type {
+                    id,
+                    text: "x".into(),
+                    clear: false,
+                    submit: false,
+                })
+            }
+            _ => window.click("Pay"),
+        };
+        rests(&mut window);
+        match how {
+            "password" => window.worker.answer(Answer::HandoffCancel),
+            "sites" => window.worker.set_allow_origins(vec![base.clone()]),
+            _ => {
+                window.worker.answer(Answer::TakeOver);
+                window.frames(2_300);
+                window.worker.answer(Answer::WontDo);
+            }
+        }
+        window.reply(&mut rx);
+        assert_needs_person(window.replayed());
+        let log = window.recorded(&dir);
+        assert!(log.contains("\"went_on\":true"), "{how}: {log}");
+    }
 }

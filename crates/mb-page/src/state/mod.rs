@@ -301,6 +301,9 @@ pub struct BrowserState {
     input_from_agent: bool,
     // An agent's page: the person went elsewhere from it ([`Self::note_hand`]).
     by_hand: bool,
+    // An agent's page: the person did something to it since it is there, or since
+    // a call began.
+    touched: bool,
     // The pointer between frames: what it is over, where, the open press
     // (compat round 5 1b — `pointer.rs`).
     pointer: pointer::PointerState,
@@ -733,6 +736,7 @@ impl BrowserState {
             favicon: None,
             input_from_agent: false,
             by_hand: false,
+            touched: false,
             pointer: pointer::PointerState::default(),
             element_scroll: view::ScrollState::default(),
             scroll_seen: (0.0, view::ScrollState::default()),
@@ -1024,6 +1028,7 @@ impl BrowserState {
             self.frames.renew_loads();
         }
         self.note_keys(input);
+        self.touched |= self.is_by_hand() && frames::input::is_for_what_shows(input);
         self.js.set_person_input(!input.from_agent);
         let taken = self.apply_input(input, viewport_width, viewport_height);
         let input = taken.as_ref().unwrap_or(input);
@@ -1048,7 +1053,10 @@ impl BrowserState {
         self.fire_scroll_events(viewport_height);
         self.js.run_animation_frame_callbacks();
         self.sync_scroll_from_js();
-        self.sync_url_from_js();
+        // (What a page says of itself as it comes is nobody's doing.)
+        if self.sync_url_from_js() && self.touched {
+            self.note_moved();
+        }
         self.absorb_script_images();
         self.poll_added_fonts();
 

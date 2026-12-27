@@ -1188,3 +1188,73 @@ fn a_call_that_did_nothing_is_not_what_emptied_a_tab() {
     let said = window.run(observe());
     assert!(said.contains("a script emptied this tab"), "{said}");
 }
+
+#[test]
+fn a_page_the_person_sent_that_comes_as_the_agent_does_is_theirs() {
+    let (base, _) = serve(&[
+        ("/", SENDS),
+        ("/two", "<p>Two</p>"),
+        ("/three|900", "<p>Three</p>"),
+    ]);
+    let mut window = Window::on(&base);
+    let mut rx = window.click("Go");
+    assert!(window.reply(&mut rx).starts_with("ok"));
+    window.select(1);
+    window.press("Send", false);
+    let said = window.run(Request::Tabs(TabsAction::Select { tab: 2 }));
+    assert!(said.contains("Three") && said.contains(THEIRS), "{said}");
+}
+
+#[test]
+fn a_step_of_the_persons_within_a_page_is_theirs_whoever_brought_that() {
+    const THREE: &str = "<p>Three</p><button onclick=\"Promise.resolve().then(() =>
+        history.pushState(null, '', '/step'))\">Step</button>";
+    for press in ["Send", "Soon"] {
+        let home = SENDS.replace(
+            "<a href",
+            "<button onclick=\"setTimeout(() => { w.location = '/three' }, 200)\">Soon</button>
+             <a href",
+        );
+        let pages = [
+            ("/", &*home.leak()),
+            ("/two", "<p>Two</p>"),
+            ("/three", THREE),
+        ];
+        let (base, _) = serve(Box::leak(Box::new(pages)));
+        let mut window = Window::on(&base);
+        let dir = window.record(&format!("step-{press}"));
+        let mut rx = window.click("Go");
+        assert!(window.reply(&mut rx).starts_with("ok"));
+        window.select(1);
+        let mut rx = window.click(press);
+        assert!(window.reply(&mut rx).starts_with("ok"));
+        window.frames(500);
+        window.key(TabKey::Nth(2));
+        window.frames(50);
+        window.press("Step", false);
+        window.frames(100);
+        window.key(TabKey::Nth(1));
+        window.frames(50);
+        let said = window.run(Request::Tabs(TabsAction::Select { tab: 2 }));
+        assert!(said.contains("/step") && said.contains(THEIRS), "{said}");
+        assert!(!said.contains("a script"), "{said}");
+        let log = window.recorded(&dir);
+        let last = log.lines().last().unwrap();
+        assert!(last.contains("\"person_moved\":true"), "{log}");
+    }
+}
+
+#[test]
+fn what_a_page_calls_itself_as_it_comes_is_not_the_persons() {
+    const HOME: &str = "<p>One</p><a href='/slow'>Go</a>";
+    const SLOW: &str = "<p>Slow</p><script>history.replaceState(null, '', '/home')</script>";
+    let (base, _) = serve(&[("/", HOME), ("/slow|900", SLOW)]);
+    let mut window = Window::with(&base, |agent| {
+        agent.settle_timeout = Duration::from_millis(200);
+    });
+    let mut rx = window.click("Go");
+    window.reply(&mut rx);
+    window.frames(1_200);
+    let said = window.run(observe());
+    assert!(said.contains("/home") && !said.contains(THEIRS), "{said}");
+}

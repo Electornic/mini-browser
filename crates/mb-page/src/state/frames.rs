@@ -51,7 +51,7 @@ use crate::{
 };
 
 mod embedding;
-mod input;
+pub(super) mod input;
 mod navigate;
 
 pub(super) use input::Aim;

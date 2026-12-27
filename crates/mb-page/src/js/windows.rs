@@ -55,8 +55,9 @@ struct Window {
     blank: bool,
     /// Something is to load in it: a blank one is not there for nothing.
     awaits: bool,
-    /// What was to come for it does not: an empty one goes.
-    left: Option<u32>,
+    /// The windows whose pages had something for it that does not come: an
+    /// empty one goes.
+    left: Vec<u32>,
     /// A script closed it: its tab goes ([`Windows::closing`]).
     closing: bool,
     /// As it handled something the person did.
@@ -147,7 +148,7 @@ impl Windows {
                 policy,
                 blank: true,
                 awaits: false,
-                left: None,
+                left: Vec::new(),
                 closing: false,
                 closed_by_hand: false,
             },
@@ -204,7 +205,6 @@ impl Windows {
     pub(crate) fn set_awaits(&self, id: u32, awaits: bool) {
         if let Some(window) = self.0.borrow_mut().open.get_mut(&id) {
             window.awaits = awaits;
-            window.left = window.left.filter(|_| !awaits);
         }
     }
 
@@ -213,13 +213,14 @@ impl Windows {
     /// ([`Self::left_by`]).
     pub(crate) fn leave(&self, id: u32, by: u32) {
         if let Some(window) = self.0.borrow_mut().open.get_mut(&id) {
-            window.left = Some(by);
+            window.left.push(by);
         }
     }
 
-    pub(crate) fn left_by(&self, id: u32) -> Option<u32> {
-        let left = self.0.borrow().open.get(&id)?.left;
-        left.filter(|_| self.is_idle(id))
+    pub(crate) fn left_by(&self, id: u32) -> Vec<u32> {
+        let table = self.0.borrow();
+        let window = table.open.get(&id).filter(|_| self.is_idle(id));
+        window.map_or_else(Vec::new, |window| window.left.clone())
     }
 
     pub(crate) fn are_agents(&self) -> bool {
@@ -276,7 +277,8 @@ impl Windows {
         let from = from.map(|w| (w.origin.clone(), w.policy));
         if let Some(window) = table.open.get_mut(&id) {
             (window.origin, window.policy) = from.unwrap_or_default();
-            (window.blank, window.awaits, window.left) = (true, false, None);
+            (window.blank, window.awaits) = (true, false);
+            window.left.clear();
         }
     }
 

@@ -412,24 +412,26 @@ impl BrowserState {
     /// the agent's trusted `url:` line) after `pushState` / `replaceState`.
     /// The JS side only accepts same-origin URLs; the origin check here is
     /// a second line so the trusted URL can never move to another site.
-    pub(super) fn sync_url_from_js(&mut self) {
+    /// Whether it moved.
+    pub(super) fn sync_url_from_js(&mut self) -> bool {
         let href = self.js.location_href();
         let Some(current) = &self.current_url else {
-            return;
+            return false;
         };
         if href.is_empty() || href == current.to_string() {
-            return;
+            return false;
         }
         let Ok(next) = net::Url::parse(&href) else {
-            return;
+            return false;
         };
         if (&next.scheme, &next.host, next.port) != (&current.scheme, &current.host, current.port) {
-            return;
+            return false;
         }
         if !self.address_bar_focused {
             self.address_input = next.to_string();
         }
         self.current_url = Some(next);
+        true
     }
 
     pub(super) fn spawn_navigation(
@@ -497,17 +499,21 @@ impl BrowserState {
         }
     }
 
-    /// A call that did something to this page is over: what it waits for came
-    /// of that. `sent`: the call had another page send this one somewhere, and
-    /// if that is here already it did, too.
-    pub fn note_call(&mut self, sent: bool) {
+    /// A call did something to this page, and is over or sent it somewhere just
+    /// now: what it waits for came of that. `there`: so did where it is.
+    pub fn note_call(&mut self, there: bool) {
         if let Some(pending) = &self.pending_navigation {
             if !pending.by_hand {
                 self.sent_by = MovedBy::Call;
             }
-        } else if sent && self.moved_by == MovedBy::Script {
+        } else if there && self.moved_by == MovedBy::Script {
             self.moved_by = MovedBy::Call;
         }
+    }
+
+    /// The person sent it where it is on its way to, as far as is known.
+    pub fn is_sent_by_person(&self) -> bool {
+        self.pending_navigation.is_some() && self.sent_by == MovedBy::Person
     }
 
     /// This page goes elsewhere, or opens a tab. Is that the person's doing, in
@@ -639,6 +645,7 @@ impl BrowserState {
         };
         let failed = result.is_err();
         self.moved_by = self.sent_by;
+        self.touched = false;
         match kind {
             PendingKind::Refresh => self.commit_refresh(result, &address),
             PendingKind::Navigate { error_title } => {

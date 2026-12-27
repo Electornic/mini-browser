@@ -1226,9 +1226,10 @@ impl Worker {
         if !matches!(self.waiting(), Some(Waiting::Approval { .. })) {
             return;
         }
-        let Some(parked) = self.parked.take() else {
+        let Some(mut parked) = self.parked.take() else {
             return;
         };
+        parked.context.went_on |= self.went_on(&parked.tabs);
         let result = self.execute_guarded(&parked.request, |b| {
             b.block_pending_approval()
                 .map(observation_reply)
@@ -1281,9 +1282,7 @@ impl Worker {
         let Some(mut parked) = parked else {
             return;
         };
-        if matches!(parked.waiting, Waiting::Approval { .. }) {
-            parked.context.went_on |= self.went_on(&parked.tabs);
-        }
+        parked.context.went_on |= self.went_on(&parked.tabs);
         let (result, outcome) = match (&parked.waiting, answer) {
             (Waiting::Approval { .. }, Answer::Approve) => {
                 // (What the answer brings is the call's doing, not what they did

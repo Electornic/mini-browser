@@ -1788,3 +1788,97 @@ fn an_empty_tab_two_pages_have_outlives_what_is_refused_to_one() {
     let _ = b.wait_for(WaitCondition::Text("Card".into()), Duration::from_secs(8));
     assert_eq!(pages.asked("GET /card"), 1);
 }
+
+#[test]
+fn an_empty_tab_refused_to_all_who_have_it_closes() {
+    let home = "<button onclick=\"window.open('/two', 'two')\">Two</button>
+        <button onclick=\"window.w = window.open('', 'pay')\">Go</button>
+        <button onclick=\"w.location = '$other/terms'\">Send</button>";
+    let two = "<button onclick=\"window.w = window.open('about:blank', 'pay');
+        w.location = '$other/terms'\">Take</button>";
+    for mode in [ApproveMode::Deny, ApproveMode::Ask] {
+        let pages = serve(&[("/", home), ("/two", two), TERMS]);
+        let (mut b, seen) = pages.open(mode);
+        b.click(find(&seen, Role::Button, "Two")).unwrap();
+        let home = b.select_tab(1).unwrap();
+        b.click(button(&home)).unwrap();
+        for (tab, press, left) in [(2, "Take", 3), (1, "Send", 2)] {
+            let there = b.select_tab(tab).unwrap();
+            b.click(find(&there, Role::Button, press)).unwrap_err();
+            if b.pending_approval().is_some() {
+                b.resolve_approval(false).unwrap_err();
+            }
+            assert_eq!(b.tab_count(), left, "{mode:?} {press}");
+        }
+    }
+}
+
+#[test]
+fn a_page_a_script_brought_stays_its_doing_when_a_call_brings_none() {
+    let home = "<button onclick=\"window.w = window.open('/two', 'pay');
+        setTimeout(() => { w.location = '/three' }, 2000)\">Go</button>
+        <button onclick=\"w.location = '/away'\">Send</button>";
+    let pages = serve(&[
+        ("/", home),
+        ("/two", "<p>Two</p>"),
+        ("/three", "<p>Three</p>"),
+        ("/away|>", "$other/terms"),
+        TERMS,
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    b.click(button(&seen)).unwrap();
+    b.select_tab(1).unwrap();
+    let never = WaitCondition::Text("never".into());
+    b.wait_for(never, Duration::from_secs(3)).unwrap_err();
+    let home = b.observe(&ObserveOptions::default());
+    b.click(find(&home, Role::Button, "Send")).unwrap_err();
+    let there = b.select_tab(2).unwrap();
+    let script = "a script loaded a new page";
+    assert!(notes(&there).contains(script), "{}", notes(&there));
+}
+
+#[test]
+fn where_the_person_took_the_tab_a_call_came_to_is_told_with_its_answer() {
+    let home = "<button onclick=\"window.w = window.open('/two')\">Go</button>
+        <form method=post action='/in'></form>
+        <button onclick=\"w.focus(); document.querySelector('form').submit()\">Pay</button>";
+    let two = "<p>Two</p><a href='/three'>Three</a>";
+    for yes in [true, false] {
+        let pages = serve(&[
+            ("/", home),
+            ("/two", two),
+            ("/three", "<p>There</p>"),
+            ("/in", "<p>In</p>"),
+        ]);
+        let (mut b, seen) = pages.open(ApproveMode::Ask);
+        b.click(button(&seen)).unwrap();
+        let home = b.select_tab(1).unwrap();
+        b.click(find(&home, Role::Button, "Pay")).unwrap_err();
+        // (As a window does it: the person's press, in the tab in front.)
+        let rect = b.element_boxes().into_iter().find(|e| e.name == "Three");
+        let rect = rect.unwrap().rect;
+        let at = WindowInput {
+            mouse_position: Some((rect.x + 2.0, rect.y + 2.0 + mb_page::chrome::CHROME_HEIGHT)),
+            ..WindowInput::default()
+        };
+        let press = WindowInput {
+            left_mouse_pressed: true,
+            left_mouse_held: true,
+            ..at.clone()
+        };
+        for input in [&press, &at] {
+            b.human_frame(input);
+        }
+        for _ in 0..40 {
+            b.human_frame(&WindowInput::default());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let answer = b.resolve_approval(yes);
+        let there = match &answer {
+            Ok(there) => there,
+            Err(refused) => refused.observation().unwrap(),
+        };
+        assert_eq!(there.text, ["There"]);
+        assert!(there.changed_by_person, "{yes}");
+    }
+}

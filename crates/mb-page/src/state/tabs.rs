@@ -529,7 +529,7 @@ impl Tabs {
             agent.looks = None;
         }
         for tab in &mut self.tabs {
-            tab.page.by_hand = false;
+            (tab.page.by_hand, tab.page.touched) = (false, false);
         }
     }
 
@@ -1542,13 +1542,13 @@ impl Tabs {
             let by = windows.left_by(window);
             let others = |awaits| {
                 let mut there = self.still_there(awaits);
-                there.any(|index| Some(self.tabs[index].page.window) != by)
+                there.any(|index| !by.contains(&self.tabs[index].page.window))
             };
             let awaits = tab.awaits.as_ref();
             let waits = awaits.is_some_and(others);
             let idle = tab.page.blank && windows.is_idle(window);
             // (Any page may have something for it that waits for a yes.)
-            idle && (by.is_some() || awaits.is_some())
+            idle && (!by.is_empty() || awaits.is_some())
                 && !waits
                 && !tab.page.has_pending_navigation()
                 && !self.tabs.iter().any(|other| other.page.holds_for(window))
