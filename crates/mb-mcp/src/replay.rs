@@ -326,6 +326,7 @@ fn start_browser(header: &Value, options: &ReplayOptions) -> Result<AgentBrowser
                 linked: tab["linked"] == true,
                 unheard: tab["unheard"] == true,
                 name: tab["name"].as_str().unwrap_or_default().into(),
+                renamed: tab["renamed"].as_str().map(String::from),
             })
         });
         let order = header["tab_order"].as_array();

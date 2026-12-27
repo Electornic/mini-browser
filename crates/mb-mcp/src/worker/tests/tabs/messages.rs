@@ -439,3 +439,35 @@ fn a_window_has_its_name_in_the_replay() {
     assert_eq!(window.tab_count(), 2);
     assert_eq!(window.replayed(), Ok(3));
 }
+
+#[test]
+fn a_page_finds_the_name_in_the_replay_that_it_found() {
+    // (Not the one that it or a button gave its window since.)
+    let first = "if (!window.name) { window.name = 'seen'; p.textContent = 'First visit' }";
+    let shows = "p.textContent = 'Found [' + window.name + ']'";
+    let clears = "p.textContent = 'Item ' + window.name; window.name = ''";
+    for (found, script) in [
+        ("First visit", first),
+        ("Found []", shows),
+        ("Item 42", clears),
+    ] {
+        let page = format!(
+            "<p id=p>Again</p><button onclick=\"window.name = 'shop'\">Name</button>
+            <button onclick=\"window.open('/', '42')\">Go</button><button
+            onclick=\"document.getElementById('p').textContent = 'now ' + window.name\">Tell</button>
+            <script>const p = document.getElementById('p'); {script}</script>"
+        );
+        let (base, _) = serve(Box::leak(Box::new([("/", &*page.leak())])));
+        let mut window = Window::on(&base);
+        let press = if found == "Item 42" { "Go" } else { "Name" };
+        let mut rx = window.click(press);
+        window.reply(&mut rx);
+        window.record("found-name");
+        let mut rx = window.call(observe());
+        let said = window.reply(&mut rx);
+        assert!(said.contains(found), "{said}");
+        let mut rx = window.click("Tell");
+        assert!(window.reply(&mut rx).contains("now"));
+        assert_eq!(window.replayed(), Ok(3), "{found}");
+    }
+}

@@ -1000,13 +1000,19 @@ impl Tabs {
         }
     }
 
-    /// `window.name` there.
-    pub fn agent_window_name(&self, id: u32) -> String {
-        let page = self.agents_page(id);
-        page.map_or_else(String::new, |page| page.windows().name(page.window))
+    /// `window.name` as the page there found it, and as it is now. (The page at
+    /// the address the tab has: it may be on its way.)
+    pub fn agent_window_names(&self, id: u32) -> (String, String) {
+        let Some(page) = self.agents_page(id) else {
+            return Default::default();
+        };
+        let going = page.address().filter(|_| page.has_pending_navigation());
+        let comes = going.and_then(|url| Url::parse(&url).ok());
+        let comes = comes.map(|url| super::policy::origin_of(&url));
+        page.windows().names(page.window, comes.as_deref())
     }
 
-    /// Replay: the agent's first tab has that name.
+    /// Replay: that tab of the agent's has that name.
     pub fn name_agent_window(&mut self, id: u32, name: &str) {
         if let Some(page) = self.agents_page(id) {
             page.windows().rename(page.window, name.to_string());

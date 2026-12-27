@@ -192,8 +192,10 @@ impl SessionLog {
     /// The agent's tabs then, if it has had several, or the one has a name or no
     /// page.
     pub fn with_tabs(mut self, tabs: &StartTabs) -> Self {
-        let more =
-            |tab: &StartTab| tab.failure.is_some() || tab.site.is_some() || !tab.name.is_empty();
+        let more = |tab: &StartTab| {
+            let named = !tab.name.is_empty() || tab.renamed.is_some();
+            tab.failure.is_some() || tab.site.is_some() || named
+        };
         if tabs.last > 1 || tabs.open.iter().any(more) {
             let one = |tab: &StartTab| {
                 let mut one = json!({"tab": tab.number, "url": tab.url, "opener": tab.opener});
@@ -218,6 +220,9 @@ impl SessionLog {
                 }
                 if !tab.name.is_empty() {
                     one["name"] = json!(tab.name);
+                }
+                if let Some(name) = &tab.renamed {
+                    one["renamed"] = json!(name);
                 }
                 one
             };

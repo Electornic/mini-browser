@@ -89,6 +89,8 @@ impl Message {
 struct Window {
     /// What `target` and `window.open` find it by; empty: nothing does.
     name: String,
+    /// That as its document came, before its scripts; `None`: it has none.
+    found_name: Option<String>,
     /// Those that can reach each other (HTML's browsing context group).
     group: u32,
     /// The one it was opened from, and can reach it.
@@ -160,6 +162,14 @@ impl OpenerPolicy {
     }
 }
 
+impl Window {
+    /// What a site called its window is not for the next one to read, but for a
+    /// popup's: its opener named that.
+    fn keeps_name(&self, origin: &str) -> bool {
+        self.origin == origin || self.blank || self.opener.is_some()
+    }
+}
+
 impl Table {
     fn room(&self) -> usize {
         match self.agents {
@@ -222,6 +232,7 @@ impl Windows {
             table.last_id,
             Window {
                 name: name.to_string(),
+                found_name: None,
                 group,
                 opener,
                 disowned: false,
@@ -357,6 +368,8 @@ impl Windows {
         let table = &mut *self.0.borrow_mut();
         if let Some(window) = table.open.get_mut(&id) {
             (window.opener, window.disowned) = (Some(from), false);
+            // (Once each: a page may do this as often as it likes.)
+            table.reopened.retain(|one| *one != (id, from));
             table.reopened.push((id, from));
         }
     }
@@ -374,8 +387,23 @@ impl Windows {
         }
     }
 
+    /// `window.name` as the document in window `id` found it, and as it is now.
+    /// `comes`: the origin of one that is on its way, which these are for then.
+    pub(crate) fn names(&self, id: u32, comes: Option<&str>) -> (String, String) {
+        let table = self.0.borrow();
+        let Some(window) = table.open.get(&id) else {
+            return Default::default();
+        };
+        let now = match comes {
+            Some(origin) if !window.keeps_name(origin) => String::new(),
+            _ => window.name.clone(),
+        };
+        let found = window.found_name.clone().filter(|_| comes.is_none());
+        (found.unwrap_or_else(|| now.clone()), now)
+    }
+
     /// `window.name`.
-    pub(crate) fn name(&self, id: u32) -> String {
+    fn name(&self, id: u32) -> String {
         let table = self.0.borrow();
         table
             .open
@@ -566,6 +594,7 @@ impl Windows {
         if let Some(window) = table.open.get_mut(&id) {
             (window.origin, window.policy) = from.unwrap_or_default();
             (window.blank, window.awaits) = (true, false);
+            window.found_name = None;
             window.left.clear();
         }
         table.messages.retain(|message| message.to != id);
@@ -585,15 +614,14 @@ impl Windows {
         table.messages.retain(|message| message.to != id);
         let same_origin = window.origin == origin;
         let parts = window.policy.parts(policy, same_origin, window.blank);
-        // What a site called its window is not for the next one to read, but
-        // for a popup's: its opener named that.
-        if !same_origin && !window.blank && window.opener.is_none() {
+        if !window.keeps_name(&origin) {
             window.name.clear();
         }
         window.origin = origin;
         window.policy = policy;
         (window.blank, window.awaits) = (false, false);
         if !parts {
+            window.found_name = Some(window.name.clone());
             return id;
         }
         table.last_group += 1;
@@ -607,6 +635,7 @@ impl Windows {
                 new_id,
                 Window {
                     name: String::new(),
+                    found_name: Some(String::new()),
                     group,
                     opener: None,
                     ..window
@@ -1147,6 +1176,28 @@ mod tests {
             assert_eq!(windows.is_open(window), together, "{case:?}");
             assert_eq!(windows.find(page, "pop").is_some(), together, "{case:?}");
         }
+    }
+
+    #[test]
+    fn a_window_says_what_its_page_found_it_called() {
+        let windows = Windows::default();
+        let names = |id, comes| {
+            let (found, now) = windows.names(id, comes);
+            format!("{found}/{now}")
+        };
+        let page = windows.add(None, "a");
+        assert_eq!(names(page, None), "a/a");
+        let page = windows.landed(page, "https://a.test".into(), OpenerPolicy::UnsafeNone);
+        windows.rename(page, "b".into());
+        assert_eq!(names(page, None), "a/b");
+        assert_eq!(names(page, Some("https://a.test")), "b/b");
+        assert_eq!(names(page, Some("https://b.test")), "/");
+        windows.landed(page, "https://a.test".into(), OpenerPolicy::UnsafeNone);
+        assert_eq!(names(page, None), "b/b");
+        // (Opened again and again: known once.)
+        let popup = windows.add(Some(page), "");
+        (0..100).for_each(|_| windows.reopen(page, popup));
+        assert_eq!(windows.take_reopened(), [(popup, page)]);
     }
 
     #[test]

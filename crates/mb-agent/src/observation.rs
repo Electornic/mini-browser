@@ -218,8 +218,10 @@ pub struct StartTab {
     pub linked: bool,
     /// That one came later: it did not hear what this said as it loaded.
     pub unheard: bool,
-    /// `window.name`; empty also if it is too long to be one.
+    /// `window.name` as its page found it, and another one it has since. (None
+    /// of them if it is too long to be one.)
     pub name: String,
+    pub renamed: Option<String>,
 }
 
 /// A tab of the agent's, for the trusted block: no words of its page's (a
