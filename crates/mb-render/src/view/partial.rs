@@ -757,8 +757,8 @@ fn stretched_in_its_row(
         _ => None,
     };
     let auto_margin = |name: &str| keyword(node, name).as_deref() == Some("auto");
-    // The legacy grid grows every item without a height to its rows,
-    // whatever its alignment.
+    // (In the legacy grid what `align-self` puts somewhere isn't stretched
+    // either: it comes out at another size, the result check.)
     height_is_auto(node)
         && (legacy
             || !auto_margin("margin-top")
@@ -769,6 +769,31 @@ fn stretched_in_its_row(
                         .is_none_or(|a| matches!(a, "normal" | "stretch")),
                     Some(a) => matches!(a, "normal" | "stretch"),
                 })
+}
+
+/// Whether the `auto` rows of the grid `layout_box`, in `around`, may be taller
+/// than what is in them: they share what is left of a height that the grid has
+/// from elsewhere (css-grid §12.8), so each is as tall as its content and that
+/// share. (`fr` rows leave nothing.)
+fn rows_share_what_is_left(layout_box: &LayoutBox, around: Option<&LayoutBox>) -> bool {
+    let layout::BoxType::GridNode(grid) = &layout_box.box_type else {
+        return false;
+    };
+    let is_item = around.is_some_and(|around| {
+        (around.styled_node()).is_some_and(layout::is_flex_or_grid_container)
+    });
+    let has_a_height = is_item
+        || !height_is_auto(grid)
+        || !matches!(
+            grid.value("min-height"),
+            None | Some(css::Value::Keyword(_))
+        );
+    let has_a_flexible_row = matches!(grid.value("grid-template-rows"),
+    Some(css::Value::TrackList(rows)) if rows.tracks.iter().any(|row| matches!(
+        row,
+        css::TrackSize::Fraction(_) | css::TrackSize::MinMax(_, css::TrackBreadth::Fraction(_))
+    )));
+    has_a_height && !has_a_flexible_row
 }
 
 /// Lays `node` out alone with its border box `width` wide — and `height`
@@ -875,6 +900,14 @@ fn relay_out(
                 };
                 if old_content >= old_border.height - 0.01 {
                     return Err("a stretched boundary was its row's tallest");
+                }
+                let around = path.len().checked_sub(2).map(|above| &path[..above]);
+                let around = around.and_then(|above| box_at(old_root, above));
+                if !boundary.legacy
+                    && !same(content_height, old_content)
+                    && parent.is_some_and(|grid| rows_share_what_is_left(grid, around))
+                {
+                    return Err("a stretched boundary's row takes a share of its grid's height");
                 }
                 if boundary.legacy {
                     // The legacy grid grows the item's content box after

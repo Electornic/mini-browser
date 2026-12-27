@@ -70,7 +70,12 @@ pub(super) fn layout_grid_children<'a>(
     // their containing block.
     let column_gap = gap_value(container, "column-gap", content_width);
     let row_gap = gap_value(container, "row-gap", 0.0);
-    let column_axis = effective_column_tracks(container, content_width, column_gap);
+    let mut column_axis = effective_column_tracks(container, content_width, column_gap);
+    let place_columns = place_of_the_columns(container);
+    if place_columns.is_some() && column_axis.tracks.is_empty() {
+        // One that isn't stretched over the box.
+        column_axis.tracks.push(TrackSize::Auto);
+    }
     let row_axis = expand_axis(
         container.value("grid-template-rows"),
         containing_block_height(),
@@ -257,7 +262,13 @@ pub(super) fn layout_grid_children<'a>(
             base,
         )
     };
-    let col_offsets = track_offsets(&columns, column_gap, &collapsed);
+    let mut col_offsets = track_offsets(&columns, column_gap, &collapsed);
+    if let Some(place) = place_columns {
+        let free = content_width - span_size(&columns, column_gap, &collapsed, 0, columns.len());
+        if free > 0.0 && !in_intrinsic_probe() {
+            col_offsets.iter_mut().for_each(|x| *x += place * free);
+        }
+    }
 
     // Pass 3.
     for &(area, box_idx, child) in &cell_assignments {
@@ -550,6 +561,23 @@ pub(super) fn layout_grid_children<'a>(
 
     let auto_content_height: f32 = row_heights.iter().sum::<f32>() + row_gaps;
     (boxes.into_iter().flatten().collect(), auto_content_height)
+}
+
+/// How much of the room beside all the columns of `grid` goes before them
+/// (css-grid §10.5). `None` where they start at its edge, and for what isn't
+/// read: `space-between` and the like.
+fn place_of_the_columns(grid: &StyledNode) -> Option<f32> {
+    let place = grid
+        .value("justify-content")
+        .or_else(|| grid.value("place-content"))?;
+    match place {
+        Value::Keyword(keyword) => match keyword.as_str() {
+            "center" => Some(0.5),
+            "end" | "flex-end" | "right" => Some(1.0),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy)]

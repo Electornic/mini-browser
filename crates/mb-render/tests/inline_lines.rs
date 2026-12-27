@@ -8721,3 +8721,72 @@ fn a_flex_link_that_says_so_is_as_wide_as_its_content_and_where_align_puts_it() 
         }
     }
 }
+
+#[test]
+fn what_is_in_a_flex_link_or_button_is_where_it_is_in_its_box() {
+    let css = "* { margin: 0 } body { line-height: 20px } .b { width: 300px } \
+               button { padding: 0; border: 0 } svg, img { vertical-align: top }";
+    let icon = "<img id=t width=20 height=20>";
+    let svg = "<svg id=t viewBox=\"0 0 120 40\"></svg>";
+    let name = width_of("Name");
+    for (html, [x, y, width, height]) in [
+        // A percentage is of the button, not of what is around it.
+        (
+            format!("<button style=\"display: flex; width: 40px; height: 40px\"><span style=\"display: flex; width: 100%; height: 100%; align-items: center; justify-content: center\">{icon}</span></button>"),
+            [10.0, 10.0, 20.0, 20.0],
+        ),
+        (
+            format!("<button style=\"display: grid; width: 100px\"><span style=\"display: flex; min-width: 100%; justify-content: space-between\"><i>x</i>{icon}</span></button>"),
+            [80.0, 0.0, 20.0, 20.0],
+        ),
+        // A picture that has a ratio and no size is as wide as its box.
+        (
+            format!("<div style=\"width: 120px\"><a style=\"display: flex\">{svg}</a></div>"),
+            [0.0, 0.0, 120.0, 40.0],
+        ),
+        (
+            format!("<div style=\"width: 120px\"><a style=\"display: grid\">{svg}</a></div>"),
+            [0.0, 0.0, 120.0, 40.0],
+        ),
+        (
+            format!("<div style=\"width: 120px\"><a style=\"display: flex; flex-direction: column\">{svg}</a></div>"),
+            [0.0, 0.0, 120.0, 40.0],
+        ),
+        (
+            format!("<button style=\"width: 40px\"><span style=\"display: flex; width: 24px\">{svg}</span></button>"),
+            [0.0, 0.0, 24.0, 8.0],
+        ),
+        // The columns of a grid are where `justify-content` puts them.
+        (
+            format!("<a style=\"display: grid; justify-content: center\">{icon}</a>"),
+            [140.0, 0.0, 20.0, 20.0],
+        ),
+        (
+            format!("<a style=\"display: grid; place-content: end\">{icon}</a>"),
+            [280.0, 0.0, 20.0, 20.0],
+        ),
+        (
+            format!("<a style=\"display: grid; grid-template-columns: 20px auto; gap: 5px; justify-content: center\">{icon}<span>Name</span></a>"),
+            [(275.0 - name) / 2.0, 0.0, 20.0, 20.0],
+        ),
+        // A link that `max-width` makes narrower than its line.
+        (
+            "<div align=center><a id=t style=\"display: flex; max-width: 80px; margin: 0 10px\">Name</a></div>".into(),
+            [110.0, 0.0, 80.0, 20.0],
+        ),
+        (
+            "<div align=right><a id=t style=\"display: flex; max-width: 800px; margin: 0 10px; padding: 0 5px\">Name</a></div>".into(),
+            [15.0, 0.0, 270.0, 20.0],
+        ),
+    ] {
+        let html = format!("<div class=b>{html}</div>");
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t")[0];
+            let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+            assert!(
+                near(t.x, x) && near(t.y, y) && near(t.width, width) && near(t.height, height),
+                "{html}: {t:?}"
+            );
+        }
+    }
+}

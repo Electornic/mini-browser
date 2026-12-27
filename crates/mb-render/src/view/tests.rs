@@ -1878,6 +1878,25 @@ fn a_width_that_gives_way_to_its_content_holds_no_boundary() {
         partial_view(&item("News"), &item("Seoul to Busan express train"), css);
         partial_view(&item("Seoul to Busan express train"), &item("News"), css);
     }
+    // The rows of a grid with a height are as tall as what is in them and a
+    // share of the rest.
+    let css = "* { margin: 0 } a, .g { display: grid; height: 200px; width: 300px; \
+               grid-template-columns: minmax(0, 1fr) } .t { overflow: hidden }";
+    for (tag, rows) in [
+        ("a", ""),
+        ("div", ""),
+        ("a", "grid-template-rows: auto 1fr"),
+    ] {
+        let item = |text: &str| {
+            format!(
+                r#"<html><body><{tag} class="g" style="{rows}"><img width="40" height="40"><div class="t"><h3>{text}</h3><p>x</p></div></{tag}></body></html>"#
+            )
+        };
+        let long = "Seoul to Busan by the express train of this morning, and back again";
+        partial_view(&item("Hi"), &item(long), css);
+        partial_view(&item(long), &item("Hi"), css);
+        assert!(partial_view(&item("Hi"), &item("Ho"), css).is_partial());
+    }
     // One that says how many px it is wide holds it.
     let css = ".w { width: 160px } .t { overflow: hidden; white-space: nowrap }";
     for display in ["inline-block", "inline-flex", "inline-grid"] {

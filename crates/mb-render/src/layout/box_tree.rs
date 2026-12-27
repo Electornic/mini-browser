@@ -47,8 +47,8 @@
 //
 // 7. An inline that says a width in a `<button>` with `display: flex` or
 //    `grid` (WPT `wpt-shrink`): that is laid out on a line, but it is an item,
-//    so a block. A `<span>` in one that is a flex or grid box itself is beside
-//    the others as an item is: an `inline-flex` or `inline-grid`.
+//    so a block. A button around a `<span>` that is a flex or grid box itself is
+//    an `inline-flex` or `inline-grid`, so what is in it are items.
 //
 // 8. The text right in an `<a>` or `<label>` with `display: flex` or `grid`,
 //    and in the flex and grid boxes in one: a run of texts and `<br>`s gets the
@@ -56,7 +56,9 @@
 //    `line-height` and where `text-align` puts them. (Elsewhere bare text is one
 //    glyph row so far, docs/gotchas/layout.md. Such a link used to be laid out
 //    on a line, and the links of a menu were as tall as one.) The block has the
-//    `NodeId` of the first node in it, and `Pseudo::Text`.
+//    `NodeId` of the first node in it, and `Pseudo::Text`. An `<svg>` there that
+//    has a `viewBox` and no size is as wide as its box, as on a line, not 300×150
+//    (`properties::svg_fill_size`).
 //
 // 9. Such a link that is a block was on a line before it was one: there it was
 //    as wide as its content, and `align="center"` moved it. A width that isn't
@@ -81,7 +83,10 @@
 use std::borrow::Cow;
 
 use crate::{
-    css::Value,
+    css::{
+        Unit, Value,
+        calc::{Calc, CalcSum},
+    },
     dom::{ElementData, NodeType},
     style::{Pseudo, PseudoPart, StyledNode},
 };
@@ -90,6 +95,7 @@ use super::flex::is_flex_container;
 use super::grid::is_grid_container;
 use super::inline::{is_inline_node, is_splittable_inline};
 use super::line_flow::collapsible_text;
+use super::properties::svg_fill_ratio;
 use super::{
     has_float, is_display_none, is_document_white_space, is_layout_whitespace_text, is_out_of_flow,
 };
@@ -336,27 +342,28 @@ fn fix_items_of_inline_tags(root: &mut StyledNode) {
     while let Some((node, is_box, in_a_link, align)) = stack.pop() {
         let has_items = is_flex_container(node) || is_grid_container(node);
         let is_a_line = !is_box && is_inline_node(node) && !super::inline::is_inline_block(node);
-        let in_a_link = in_a_link || !is_box && super::inline::is_link_like_flex_box(node);
+        let is_a_button_around_boxes = has_items
+            && is_a_line
+            && (node.children.iter()).any(super::inline::is_link_like_flex_box);
+        if is_a_button_around_boxes {
+            let grid = is_grid_container(node);
+            set(
+                node,
+                "display",
+                if grid { "inline-grid" } else { "inline-flex" },
+            );
+        }
+        let is_a_line = is_a_line && !is_a_button_around_boxes;
+        let in_a_link = in_a_link
+            || is_a_button_around_boxes
+            || !is_box && super::inline::is_link_like_flex_box(node);
         if has_items && is_a_line {
             for index in items_with_a_width(node) {
-                node.children[index]
-                    .specified_values
-                    .insert("display".into(), Value::Keyword("block".into()));
-            }
-            for child in &mut node.children {
-                if super::inline::is_link_like_flex_box(child) {
-                    let inside = if is_grid_container(child) {
-                        "grid"
-                    } else {
-                        "flex"
-                    };
-                    child
-                        .specified_values
-                        .insert("display".into(), Value::Keyword(format!("inline-{inside}")));
-                }
+                set(&mut node.children[index], "display", "block");
             }
         } else if has_items && in_a_link {
             wrap_texts(node);
+            fit_pictures(node);
         }
         let holds_boxes = has_items && !is_a_line;
         let align = align_of_blocks_in(node, align);
@@ -405,10 +412,6 @@ fn align_of_blocks_in(node: &StyledNode, outer: Option<BlockAlign>) -> Option<Bl
 
 /// 9 on the link `node`.
 fn fit_and_align(node: &mut StyledNode, align: Option<BlockAlign>) {
-    let set = |node: &mut StyledNode, name: &str, value: &str| {
-        node.specified_values
-            .insert(name.into(), Value::Keyword(value.into()));
-    };
     let is_content = |k: &str| k.ends_with("-content");
     let fits = match keyword(node, "width") {
         Some("max-content" | "fit-content" | "-moz-fit-content") => false,
@@ -427,19 +430,53 @@ fn fit_and_align(node: &mut StyledNode, align: Option<BlockAlign>) {
         BlockAlign::Center => &["margin-left", "margin-right"],
         BlockAlign::Right => &["margin-left"],
     };
-    // (A link as wide as its line keeps its margins.)
+    // A link as wide as its line keeps its margins, whatever its `max-width`.
     let moves = has_width
         || sides.iter().all(|side| match node.value(side) {
             None => true,
             Some(Value::Length(margin, _)) => *margin == 0.0,
             Some(_) => false,
-        });
+        })
+        || leave_room_for_margins(node);
     let is_auto = |side: &&str| keyword(node, side) == Some("auto");
     if moves && !["margin-left", "margin-right"].iter().any(is_auto) {
         for side in sides {
             set(node, side, "auto");
         }
     }
+}
+
+/// Makes the px `max-width` of `node` what its margins leave of its line, where
+/// that is less. Whether it has one.
+fn leave_room_for_margins(node: &mut StyledNode) -> bool {
+    let Some(Value::Length(max, Unit::Px)) = node.value("max-width") else {
+        return false;
+    };
+    let max = CalcSum {
+        px: *max,
+        ..CalcSum::default()
+    };
+    let mut room = CalcSum {
+        percent: 100.0,
+        ..CalcSum::default()
+    };
+    let names: &[&str] = match super::properties::is_border_box(node) {
+        true => &["margin"],
+        false => &["margin", "border", "padding"],
+    };
+    for name in names {
+        for side in ["left", "right"] {
+            match node.value(&format!("{name}-{side}")) {
+                Some(Value::Length(edge, Unit::Px)) => room.px -= edge,
+                Some(Value::Length(edge, Unit::Percent)) => room.percent -= edge,
+                _ => {}
+            }
+        }
+    }
+    let least = Calc::Min(vec![Calc::Sum(max), Calc::Sum(room)]);
+    node.specified_values
+        .insert("max-width".into(), Value::Calc(Box::new(least)));
+    true
 }
 
 /// Whether `child` of a flex or grid container is in the anonymous item around
@@ -453,6 +490,29 @@ fn is_in_a_text_item(child: &StyledNode) -> (bool, bool) {
         _ => {
             let is_break = super::inline::is_forced_break(child);
             (is_break, is_break)
+        }
+    }
+}
+
+fn set(node: &mut StyledNode, name: &str, value: &str) {
+    node.specified_values
+        .insert(name.into(), Value::Keyword(value.into()));
+}
+
+/// Gives the pictures without a size in the flex or grid container `node` that
+/// of [`svg_fill_ratio`]. (In a row what is beside one takes its room first.)
+fn fit_pictures(node: &mut StyledNode) {
+    let in_row = is_flex_container(node) && !super::flex::is_column_flex(node);
+    for child in &mut node.children {
+        let Some(ratio) = svg_fill_ratio(child) else {
+            continue;
+        };
+        let values = &mut child.specified_values;
+        if !matches!(values.get("aspect-ratio"), Some(Value::Number(_))) {
+            values.insert("aspect-ratio".into(), Value::Number(ratio));
+        }
+        if !in_row {
+            values.insert("width".into(), Value::Length(100.0, Unit::Percent));
         }
     }
 }
@@ -643,10 +703,6 @@ fn clamps_lines(node: &StyledNode) -> bool {
 /// 5 on `node` (read before any of its values is rewritten): the
 /// `display` it lays out as.
 fn map_webkit_box(node: &mut StyledNode) {
-    let set = |node: &mut StyledNode, name: &str, value: &str| {
-        node.specified_values
-            .insert(name.into(), Value::Keyword(value.into()));
-    };
     if !is_webkit_box(node) {
         node.specified_values.remove(LINE_CLAMP);
         return;
@@ -728,7 +784,7 @@ pub(super) mod reference {
     };
     use crate::{css::Value, dom::NodeType, style::StyledNode};
 
-    use super::is_splittable_inline;
+    use super::{is_splittable_inline, set};
 
     /// The styled tree layout runs on: `root` itself when neither fix-up
     /// applies anywhere (no copy), else a copy with every `contents` element
@@ -851,10 +907,6 @@ pub(super) mod reference {
 
     /// 5 on a copy of `original`: the `display` it lays out as.
     fn map_webkit_box(copy: &mut StyledNode, original: &StyledNode) {
-        let set = |copy: &mut StyledNode, name: &str, value: &str| {
-            copy.specified_values
-                .insert(name.into(), Value::Keyword(value.into()));
-        };
         if !is_webkit_box(original) {
             copy.specified_values.remove(LINE_CLAMP);
             return;
