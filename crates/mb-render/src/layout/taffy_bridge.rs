@@ -3173,7 +3173,8 @@ fn size_picture_of_a_share(
     // (Another one that is measured is as narrow as that already.)
     let is_measured = !is_native && !says_width;
     let own = match super::min_content::is_player(child) {
-        true => super::min_content::width_of_a_player(child),
+        true => super::min_content::width_of_a_player(child)
+            .or((!is_player).then_some(super::min_content::PLAYER_WIDTH)),
         false => Some(super::min_content::own_width_of_a_picture(child)),
     };
     if style.aspect_ratio.is_some() && !is_player
@@ -3496,9 +3497,12 @@ fn build_taffy_node(
                         let mut limits = None;
                         // (Taffy fills the lines of a row that has a
                         // `max-width` up to this, padding and all. One that
-                        // is as wide as both needs none.)
+                        // is as wide as both needs none. A `fit-content` of
+                        // a player isn't its `max-width`.)
                         if matches!(child.value("max-width"), Some(Value::Length(_, Unit::Px)))
                             && style.max_size.width.into_raw().value() <= width + 0.01
+                            && !(super::min_content::is_player(child)
+                                && is_fit_content_width(child))
                         {
                             limits = Some((
                                 style.size.width,

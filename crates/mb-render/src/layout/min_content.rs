@@ -61,6 +61,7 @@ pub(super) fn automatic_min_width_of(
     let width = if is_player(node) {
         let own = width_of_a_player(node);
         declared.map_or(own.unwrap_or(0.0), |width| {
+            // (That share of a height is `auto` in most rows.)
             width.min(own.unwrap_or(PLAYER_WIDTH))
         })
     } else if is_replaced(node) && has_percent(node, "width") {
@@ -228,7 +229,7 @@ pub(super) fn natural_width(node: &StyledNode) -> Option<f32> {
 }
 
 /// How wide a `<video>` is that hasn't said.
-const PLAYER_WIDTH: f32 = 300.0;
+pub(super) const PLAYER_WIDTH: f32 = 300.0;
 
 /// How wide the player `node` is by itself: its height, or a limit of that, and
 /// its ratio say another width. `None` where that is so much of a height that

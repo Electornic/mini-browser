@@ -7424,6 +7424,30 @@ fn a_picture_of_a_share_keeps_it_in_a_row() {
             300.0,
         ),
         (
+            "<video id=t style=\"width: 100%; height: 100%; aspect-ratio: 16/9\"></video>",
+            300.0,
+        ),
+        (
+            "<video id=t style=\"width: 40%; max-height: 100%; aspect-ratio: 16/9\"></video>",
+            160.0,
+        ),
+        (
+            "<svg id=t width=48 height=24 style=\"width: 200px; height: 50px; aspect-ratio: 1\"></svg>",
+            50.0,
+        ),
+        (
+            "<svg id=t width=24 height=24 style=\"width: 200px; height: 40px; min-height: 80px\"></svg>",
+            80.0,
+        ),
+        (
+            "<svg id=t width=24 height=24 style=\"width: 200px; max-height: 12px\"></svg>",
+            12.0,
+        ),
+        (
+            "<svg id=t viewBox=\"0 0 48 24\" style=\"width: 200px; height: 60px; padding: 12px; box-sizing: border-box\"></svg>",
+            72.0,
+        ),
+        (
             "<video id=t style=\"width: fit-content; max-width: 100%\"></video>",
             300.0,
         ),
@@ -7567,6 +7591,11 @@ fn a_player_is_no_wider_than_it_says_in_a_row() {
         (
             r#"<div class=r style="width: 800px; flex-direction: column; align-items: center"><main style="display: block"><section style="width: 400px"><div><svg viewBox="0 0 400 100" width=400 height=100 style="max-width: 40%"></svg><p id=t style="white-space: nowrap">The council approved a new budget for the harbour works</p></div></section></main></div>"#,
             360.0,
+        ),
+        // Its own width is no `max-width` of it.
+        (
+            r#"<div class=r style="width: 800px"><video style="width: fit-content; flex: 1; max-width: 480px"></video><p id=t>Hi</p></div>"#,
+            480.0,
         ),
         // It starts from a basis narrower than itself.
         (

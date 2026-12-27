@@ -640,18 +640,27 @@ pub(crate) fn svg_intrinsic_size(node: &StyledNode, element: &ElementData) -> (f
 }
 
 /// How wide an `<svg>` is by itself, whatever width CSS gives it: its `width`,
-/// or what its height and its ratio make. `None` where it says no width.
+/// or what its height, or a limit of that, and its ratio make. `None` where it
+/// says no width.
 pub(crate) fn svg_width_by_itself(node: &StyledNode, element: &ElementData) -> Option<f32> {
     let [width, height] = ["width", "height"].map(|name| svg_attribute(node, element, name));
-    let ratio = match (width, height) {
-        (Some(width), Some(height)) if width > 0.0 && height > 0.0 => Some(width / height),
-        _ => svg_view_box_ratio(element),
+    let by_itself = width.unwrap_or(300.0);
+    let by_height = if aspect_ratio(node).is_some() {
+        ratio_content_width(node, 0.0).or_else(|| width_by_height_limits(node, by_itself))
+    } else {
+        let ratio = match (width, height) {
+            (Some(width), Some(height)) if width > 0.0 && height > 0.0 => Some(width / height),
+            _ => svg_view_box_ratio(element),
+        };
+        ratio.and_then(|ratio| {
+            let tall = by_itself / ratio;
+            let limited = definite_height(node).unwrap_or_else(|| clamp_height(node, tall));
+            ((limited - tall).abs() > 0.01).then_some(limited * ratio)
+        })
     };
-    match (node.value("height"), ratio) {
-        (Some(Value::Length(height, Unit::Px)), Some(ratio)) => Some(height * ratio),
-        _ => width,
-    }
-    .filter(|width| (0.0..=MAX_CSS_LENGTH).contains(width))
+    by_height
+        .or(width)
+        .filter(|width| (0.0..=MAX_CSS_LENGTH).contains(width))
 }
 
 /// The px that the attribute `name` of an `<svg>` says.
