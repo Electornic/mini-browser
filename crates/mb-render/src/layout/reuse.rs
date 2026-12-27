@@ -57,6 +57,9 @@ std::thread_local! {
     static RECORDS: RefCell<Option<HashMap<BoxKey, Record>>> = const { RefCell::new(None) };
     static TAKEN: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
     static CLAMPED: Cell<bool> = const { Cell::new(false) };
+    static MEASURING: Cell<bool> = const { Cell::new(false) };
+    static AGAIN: Cell<bool> = const { Cell::new(false) };
+    static WITH_HEIGHT: Cell<bool> = const { Cell::new(false) };
     static FORCED: Cell<Option<bool>> = const { Cell::new(None) };
     static CHANGED: RefCell<Option<Changed>> = const { RefCell::new(None) };
     static UNDER_BLOCKING: Cell<bool> = const { Cell::new(false) };
@@ -109,6 +112,47 @@ pub(super) fn under() -> bool {
 /// measure runs with the state its leaf was made in.
 pub(super) fn with_under<R>(on: bool, layout: impl FnOnce() -> R) -> R {
     with_flag(&UNDER_BLOCKING, on, layout)
+}
+
+/// Run `measure`, a layout for a size alone: it takes no box from the last
+/// frame, and the next one none that it made. `None` inside another one.
+pub(super) fn unless_measuring<R>(measure: impl FnOnce() -> R) -> Option<R> {
+    if MEASURING.with(Cell::get) {
+        return None;
+    }
+    // (`CLAMPED`: neither takes nor records.)
+    Some(with_flag(&MEASURING, true, || {
+        with_flag(&CLAMPED, true, measure)
+    }))
+}
+
+/// Run `layout`, that of a box again at the size it got in its container: it
+/// takes no box from the last frame, and the next one none that it made. `None`
+/// inside another one, or in a measure.
+pub(super) fn unless_again<R>(layout: impl FnOnce() -> R) -> Option<R> {
+    if MEASURING.with(Cell::get) || AGAIN.with(Cell::get) {
+        return None;
+    }
+    Some(with_flag(&AGAIN, true, || {
+        with_flag(&CLAMPED, true, layout)
+    }))
+}
+
+/// [`unless_again`] for a box that got a height for what is in it to go by: that
+/// may be laid out again in it, once. (More would double the time each level of a
+/// page.)
+pub(super) fn unless_nested<R>(layout: impl FnOnce() -> R) -> Option<R> {
+    if MEASURING.with(Cell::get) || is_again() {
+        return None;
+    }
+    Some(with_flag(&WITH_HEIGHT, true, || {
+        with_flag(&CLAMPED, true, layout)
+    }))
+}
+
+/// Whether either of these is running.
+pub(super) fn is_again() -> bool {
+    AGAIN.with(Cell::get) || WITH_HEIGHT.with(Cell::get)
 }
 
 /// Run `layout` (`node`'s children) with "under a clamp" set when `node`

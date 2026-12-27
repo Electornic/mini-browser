@@ -486,6 +486,34 @@ pub(super) fn has_content_keyword_width(node: &StyledNode) -> bool {
         && !is_table_container(node)
 }
 
+/// `width: stretch`: as wide as the room there is, wherever that aligns it.
+/// (In a block `auto` is that already. The last two are what a page writes for
+/// other browsers, after the one it means.)
+pub(super) fn fills_its_room(node: &StyledNode) -> bool {
+    let fills = |name| {
+        matches!(node.value(name), Some(Value::Keyword(k)) if matches!(
+            k.as_str(),
+            "stretch" | "-webkit-fill-available" | "-moz-available" | "fill-available"
+        ))
+    };
+    fills("width")
+        || fills("min-width")
+            && matches!(node.value("width"), None | Some(Value::Keyword(_)))
+            && !has_content_keyword_width(node)
+}
+
+/// Whether `node` [fills](fills_its_room) a room `width` wide and is no wider
+/// than that: a `min-width: stretch` is no limit to what doesn't fit.
+fn fills_its_room_in(node: &StyledNode, width: f32) -> bool {
+    fills_its_room(node) && (!fills_at_least(node) || min_content::outer_min(node) <= width + 0.01)
+}
+
+/// Whether it is only its `min-width` that [fills](fills_its_room) the room.
+fn fills_at_least(node: &StyledNode) -> bool {
+    matches!(node.value("width"), None | Some(Value::Keyword(_)))
+        && !matches!(node.value("width"), Some(Value::Keyword(k)) if k != "auto")
+}
+
 /// A flex or grid container: its in-flow children are items.
 pub(crate) fn is_flex_or_grid_container(node: &StyledNode) -> bool {
     is_flex_container(node) || is_grid_container(node)

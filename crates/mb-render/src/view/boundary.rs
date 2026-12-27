@@ -244,14 +244,29 @@ fn width_from_outside(
             *grids
                 .entry(grid as *const style::StyledNode)
                 .or_insert_with(|| grid_columns_ignore_content(grid))
-                && keyword(node, "justify-self")
-                    .is_none_or(|j| matches!(j.as_str(), "auto" | "normal" | "stretch"))
-                && keyword(grid, "justify-items")
-                    .is_none_or(|j| matches!(j.as_str(), "normal" | "stretch" | "legacy"))
+                && stretches_over_its_columns(node, grid)
                 && width_from_outside(parent, above, grids)
         }
         _ => false,
     }
+}
+
+/// Whether `node` is as wide as its columns of `grid`, or a percentage of them.
+fn stretches_over_its_columns(node: &style::StyledNode, grid: &style::StyledNode) -> bool {
+    let is_auto = |side: &str| {
+        let value = node.value(side).or_else(|| node.value("margin"));
+        matches!(value, Some(css::Value::Keyword(k)) if k.eq_ignore_ascii_case("auto"))
+    };
+    let is_share = matches!(
+        node.value("width"),
+        Some(css::Value::Length(..) | css::Value::Calc(_))
+    );
+    // (An `auto` margin takes the room beside an item as wide as its content.)
+    (is_share || !is_auto("margin-left") && !is_auto("margin-right"))
+        && keyword(node, "justify-self")
+            .is_none_or(|j| matches!(j.as_str(), "auto" | "normal" | "stretch"))
+        && keyword(grid, "justify-items")
+            .is_none_or(|j| matches!(j.as_str(), "normal" | "stretch" | "legacy"))
 }
 
 /// Whether `node`'s own style lets its box be a layout boundary: it clips
@@ -466,11 +481,7 @@ fn width_miss(
                 .or_insert_with(|| grid_columns_ignore_content(grid))
             {
                 Some("its grid's columns read content")
-            } else if !(keyword(node, "justify-self")
-                .is_none_or(|j| matches!(j.as_str(), "auto" | "normal" | "stretch"))
-                && keyword(grid, "justify-items")
-                    .is_none_or(|j| matches!(j.as_str(), "normal" | "stretch" | "legacy")))
-            {
+            } else if !stretches_over_its_columns(node, grid) {
                 Some("not stretched over its grid columns")
             } else if !width_from_outside(parent, above, grids) {
                 Some("its parent's width is not from outside")

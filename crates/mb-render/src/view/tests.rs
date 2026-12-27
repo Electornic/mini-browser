@@ -1801,6 +1801,33 @@ fn a_width_that_gives_way_to_its_content_holds_no_boundary() {
         )
     };
     assert!(!partial_view(&table(""), &table("wide"), css).is_partial());
+    // Beside an `auto` margin a grid's item is as wide as its content.
+    for style in ["margin: 0 auto", "margin-left: auto"] {
+        let css = format!(
+            "{css} .g {{ display: grid; grid-template-columns: minmax(0, 1fr) }} .g > div {{ {style} }}"
+        );
+        let grid = |class: &str| {
+            format!(
+                r#"<html><body><div class="g"><div><div class="c"><div class="x {class}"></div></div><p>x</p></div></div></body></html>"#
+            )
+        };
+        assert!(!partial_view(&grid(""), &grid("wide"), &css).is_partial());
+        let css = format!("{css} .g > div {{ width: 100% }}");
+        assert!(partial_view(&grid(""), &grid("wide"), &css).is_partial());
+    }
+    // A box as wide as its height makes it, so much of one that isn't known.
+    let column = |class: &str| {
+        format!(
+            r#"<html><body><div class="k"><div><div class="r"><p>a</p></div><p>Name</p></div><div class="{class}">x</div></div></body></html>"#
+        )
+    };
+    for align in ["align-items: center", "flex-wrap: wrap"] {
+        let css = format!(
+            "* {{ margin: 0 }} p, .x {{ height: 20px }} .y {{ height: 60px }} .r {{ aspect-ratio: 1; height: 100% }} \
+             .k {{ display: flex; flex-direction: column; height: 200px; width: 300px; overflow: auto; {align} }}"
+        );
+        assert!(partial_view(&column("x"), &column("y"), &css).is_partial());
+    }
     // An inline is as wide as its text, whatever width it says.
     for style in [
         "width: 60px; overflow: hidden",
@@ -1835,9 +1862,9 @@ fn a_width_that_gives_way_to_its_content_holds_no_boundary() {
 fn a_boundary_under_a_legacy_ancestor_is_laid_out_by_the_legacy_paths() {
     // Inside a table cell taffy hands the subtree to the legacy paths:
     // laid out alone, the scroller must go the same way (the legacy flex
-    // reads `row-reverse` as a forward row).
-    let css = ".s { display: flex; flex-direction: row-reverse; width: 100px; height: 40px; overflow: hidden } \
-               .s div { width: 20px; height: 20px } .s .wide { width: 40px }";
+    // doesn't line up baselines).
+    let css = ".s { display: flex; align-items: baseline; width: 100px; height: 40px; overflow: hidden } \
+               .s div { width: 20px; height: 20px; padding-top: 9px } .s .wide { width: 40px; padding-top: 0 }";
     let page = |class: &str| {
         format!(
             r#"<html><body><table><tr><td><div class="s"><div class="{class}">a</div><div>b</div></div></td>
