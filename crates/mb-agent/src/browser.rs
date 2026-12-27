@@ -1601,7 +1601,7 @@ impl AgentBrowser {
                     self.state.open_empty_agent_tab();
                     self.serve_tabs();
                     if let Ok(id) = self.tab_with(tab.number) {
-                        self.state.0.set_agent_awaits(id, tab.awaits);
+                        self.state.0.set_agent_awaits(id, None);
                     }
                     self.show_failure(tab);
                 }
@@ -1610,6 +1610,13 @@ impl AgentBrowser {
                 && let Ok(id) = self.tab_with(tab.number)
             {
                 self.state.0.forget_agent_opener(id);
+            }
+        }
+        // (Also one that waits for a later tab.)
+        for tab in tabs.open.iter().filter(|tab| tab.awaits.is_some()) {
+            let from = tab.awaits.map(|(from, front)| (self.tab_with(from), front));
+            if let (Ok(id), Some((Ok(from), front))) = (self.tab_with(tab.number), from) {
+                self.state.0.set_agent_awaits(id, Some((from, front)));
             }
         }
         self.state

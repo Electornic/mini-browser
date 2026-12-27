@@ -1582,3 +1582,62 @@ fn a_tab_emptied_for_an_address_to_come_comes_up_with_it() {
     let left = b.click(find(&emptied, Role::Link, "Leave")).unwrap();
     assert_eq!(tabs(&left), "one tab");
 }
+
+#[test]
+fn an_emptied_tab_waits_for_the_page_that_emptied_it() {
+    let home = "<button onclick=\"window.open('/two', 'pay')\">Two</button>
+        <button onclick=\"window.open('/three', 'three')\">Three</button><a href='/x'>Leave</a>";
+    let three = "<button onclick=\"window.w = window.open('about:blank', 'pay');
+        setTimeout(() => { w.location.href = '/card' }, 1500)\">Pay</button><a href='/x'>Leave</a>";
+    for leaves in [None, Some(1), Some(3)] {
+        let pages = serve(&[
+            ("/", home),
+            ("/two", "<p>Two</p>"),
+            ("/three", three),
+            ("/card", "<p>Card</p>"),
+            ("/x", "<p>X</p>"),
+        ]);
+        let (mut b, seen) = pages.open(ApproveMode::Auto);
+        b.click(find(&seen, Role::Button, "Two")).unwrap();
+        let home = b.select_tab(1).unwrap();
+        let three = b.click(find(&home, Role::Button, "Three")).unwrap();
+        b.click(find(&three, Role::Button, "Pay")).unwrap();
+        // (As it was when a recording began, too.)
+        let was = b.start_tabs();
+        assert_eq!(was.open[1].awaits, Some((3, true)));
+        assert_eq!(was.open[1].opener, Some(1));
+        let mut again = AgentBrowser::new(AgentConfig {
+            approve: ApproveMode::Auto,
+            ..AgentConfig::default()
+        });
+        again.open_start_tabs(&was);
+        assert_eq!(again.start_tabs(), was);
+        for b in [&mut b, &mut again] {
+            if let Some(tab) = leaves {
+                let there = b.select_tab(tab).unwrap();
+                b.click(find(&there, Role::Link, "Leave")).unwrap();
+            }
+            let now = b.select_tab(3).unwrap();
+            let gone = leaves == Some(3);
+            assert_eq!(!tabs(&now).contains("t2 (empty)"), gone, "{leaves:?}");
+        }
+        let _ = b.wait_for(WaitCondition::Text("Card".into()), Duration::from_secs(5));
+        assert_eq!(pages.asked("GET /card"), usize::from(leaves != Some(3)));
+    }
+}
+
+#[test]
+fn a_tab_that_had_a_page_awaits_none_when_that_goes() {
+    let home = "<button onclick=\"window.open('', 'pay')\">Go</button><a href='/x'>Leave</a>";
+    let two = "<button onclick=\"window.open('about:blank', '_self')\">Clear</button>";
+    let pages = serve(&[("/", home), ("/two", two), ("/x", "<p>X</p>")]);
+    let (mut b, seen) = pages.open(ApproveMode::Auto);
+    b.click(button(&seen)).unwrap();
+    b.select_tab(2).unwrap();
+    b.navigate(&format!("{}/two", pages.base)).unwrap();
+    let home = b.select_tab(1).unwrap();
+    b.click(find(&home, Role::Link, "Leave")).unwrap();
+    let two = b.select_tab(2).unwrap();
+    let cleared = b.click(find(&two, Role::Button, "Clear")).unwrap();
+    assert_eq!(tabs(&cleared), "tabs: t1 /x · t2 (this one)");
+}

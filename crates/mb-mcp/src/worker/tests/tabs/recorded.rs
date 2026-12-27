@@ -243,6 +243,49 @@ fn an_empty_tab_waits_in_a_replay_only_if_it_did() {
 }
 
 #[test]
+fn a_tab_that_waits_for_a_later_one_replays() {
+    const SHOP: &str = "<p>Shop</p><button onclick=\"window.open('/item')\">One</button>
+        <button onclick=\"window.open('/item2')\">Two</button><a href='/x'>Leave</a>";
+    const ITEM: &str = "<button onclick=\"window.w = window.open('about:blank', 'pay');
+        setTimeout(() => { w.location = '/card' }, 300)\">Pay</button>";
+    for comes in [true, false] {
+        let (base, _) = serve(&[
+            ("/", SHOP),
+            ("/item", ITEM),
+            ("/item2", ITEM),
+            ("/card", "<p>Card</p>"),
+            ("/x", "<p>X</p>"),
+        ]);
+        let mut window = Window::on(&base);
+        let press = |window: &mut Window, button| {
+            let mut rx = window.click(button);
+            assert!(window.reply(&mut rx).starts_with("ok"), "{button}");
+        };
+        press(&mut window, "One");
+        press(&mut window, "Pay");
+        window.frames(700);
+        window.select(1);
+        window.run(Request::Tabs(TabsAction::Close { tab: 2 }));
+        press(&mut window, "Two");
+        press(&mut window, "Pay");
+        if comes {
+            window.frames(700);
+            window.run(observe());
+        }
+        let dir = window.record(if comes { "came" } else { "comes" });
+        if comes {
+            window.run(Request::Tabs(TabsAction::Close { tab: 3 }));
+        } else {
+            window.select(1);
+            press(&mut window, "Leave");
+        }
+        assert!(window.run(observe()).starts_with("ok"));
+        assert!(matches!(window.replayed(), Ok(2..)), "{comes}");
+        window.recorded(&dir);
+    }
+}
+
+#[test]
 fn where_the_person_goes_during_a_wait_is_theirs() {
     const HOME: &str = "<p>One</p><button onclick=\"window.open('/two')\">Go</button>
         <a href='/three'>Three</a>";
