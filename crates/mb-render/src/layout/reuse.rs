@@ -137,6 +137,11 @@ pub(super) fn unless_again<R>(layout: impl FnOnce() -> R) -> Option<R> {
     }))
 }
 
+/// Whether that is what is running.
+pub(super) fn is_again() -> bool {
+    AGAIN.with(Cell::get)
+}
+
 /// Run `layout` (`node`'s children) with "under a clamp" set when `node`
 /// clamps its lines: the clamp rewrites the boxes below it after they are
 /// laid out, so the old ones are not what a layout makes.

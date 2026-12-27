@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-139 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-157 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -331,7 +331,7 @@ css/css-flexbox/flex-minimum-height-flex-items-007.xht	PASS
 css/css-flexbox/flex-minimum-height-flex-items-008.xht	PASS
 css/css-flexbox/flex-minimum-height-flex-items-011.xht	PASS
 css/css-flexbox/flex-minimum-height-flex-items-013.html	PASS
-css/css-flexbox/flex-minimum-height-flex-items-014.html	FAIL
+css/css-flexbox/flex-minimum-height-flex-items-014.html	PASS
 css/css-flexbox/flex-minimum-height-flex-items-015.html	PASS
 css/css-flexbox/flex-minimum-height-flex-items-016.html	PASS
 css/css-flexbox/flex-minimum-height-flex-items-017.html	PASS

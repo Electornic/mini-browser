@@ -999,7 +999,10 @@ impl NodeBoundary {
             && let Some(width) = super::inline::width_at_its_height(
                 node,
                 base,
-                (height - vertical).max(0.0),
+                // (Taffy doesn't know the limits of a leaf yet.)
+                with_containing_block_height(containing.height, || {
+                    super::clamp_height(node, height - vertical)
+                }),
                 self.in_tall_column.get(),
             )
         {
@@ -2670,6 +2673,22 @@ fn holds_a_percent_width(node: &StyledNode) -> bool {
     has_a_percent_width_in(node) && !holds_a_player(node)
 }
 
+/// Whether a row in `node` has an item that grows from so many px: taffy takes
+/// that for all that it needs, and not how wide what is in it is (css-flexbox
+/// §9.9.1).
+fn holds_a_low_item(node: &StyledNode) -> bool {
+    let is_low = |item: &StyledNode| {
+        super::flex::flex_grow(item) > 0.0
+            && matches!(item.value("flex-basis"),
+                Some(Value::Length(_, unit)) if *unit != Unit::Percent)
+    };
+    super::flex::is_flex_container(node) && is_row_flex(node) && node.children.iter().any(is_low)
+        || node
+            .children
+            .iter()
+            .any(|child| !says_a_px_width(child) && holds_a_low_item(child))
+}
+
 /// Whether an item of `column`, or what is in a column or a block in it, says
 /// that it is so much of its width.
 fn says_a_percent_width_in(column: &StyledNode) -> bool {
@@ -2810,7 +2829,7 @@ fn fit_item(
         let is_row = super::flex::is_flex_container(child) && is_row_flex(child);
         if is_native_block(child)
             && !is_row
-            && holds_a_percent_width(child)
+            && (has_a_percent_width_in(child) || holds_a_low_item(child))
             && let Ok(style) = tree.style(id)
             && style.size.width.is_auto()
             && let max = style.max_size.width.into_raw()
@@ -2864,16 +2883,23 @@ fn fit_item(
     {
         // Taffy gives a row that doesn't wrap all its items need.
         let least = super::min_content::content_min(child) + edges;
+        if holds_a_low_item(child) {
+            let widest = shrink_to_fit_probe(child, children_height) + room_for_lines(child);
+            let wants = Wants::Px(widest + edges);
+            FITTED.with_borrow_mut(|fitted| fitted.wanted.push((id, wants)));
+        }
         style.min_size.width = LengthPercentageAuto::length(least);
         style.max_size.width = LengthPercentageAuto::percent(1.0);
         tree.set_style(id, style).ok()?;
     } else if !is_native_block(child) {
         return Some(());
-    } else if super::flex::is_column_flex(child) && says_a_percent_width_in(child) {
+    } else if super::flex::is_column_flex(child)
+        && (says_a_percent_width_in(child) || holds_a_low_item(child))
+    {
         let wants = Wants::Column(children_height, room_for_lines(child));
         FITTED.with_borrow_mut(|fitted| fitted.wanted.push((id, wants)));
     } else if !matches!(display_value(child), Display::Flex | Display::Grid)
-        && holds_a_percent_width(child)
+        && (holds_a_percent_width(child) || holds_a_low_item(child))
     {
         // It asks what is in a block how wide it gets in that room, and a
         // percentage takes all of it.
@@ -3198,7 +3224,7 @@ fn build_taffy_node(
                             && child.children.is_empty()
                 };
                 (super::min_content::is_player(node)
-                    && is_auto
+                    && (is_auto || node.value("width").is_none())
                     && node.children.iter().all(is_empty))
                 .then(|| super::min_content::own_width_of_a_picture(node))
             });

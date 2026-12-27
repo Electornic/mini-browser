@@ -238,9 +238,9 @@ pub(super) fn layout_flex_children(
         let is_full = size.is_some_and(|size| total + gaps(in_flow.len()) > size);
         for &(i, child) in &in_flow {
             let laid = &boxes[i].dimensions.content;
-            // (What is in it isn't laid out again when it gets lower: where only
-            // a `max-height` makes it so, one that aligns that stays.)
-            if containing_block_height().is_none() && aligns_by_its_height(child) {
+            // (Only one that can be laid out again gets lower than what aligns
+            // its content.)
+            if super::reuse::is_again() && aligns_by_its_height(child) {
                 continue;
             }
             if least_heights[i] > 0.0
@@ -403,6 +403,16 @@ pub(super) fn layout_flex_children(
 
     if direction == FlexDirection::Column && !in_intrinsic_probe() {
         for &(i, child) in &in_flow {
+            // (What is in one that got lower goes by that.)
+            let laid = boxes[i].dimensions.content;
+            if laid.height + 0.01 < own_heights[i] && aligns_by_its_height(child) {
+                let size = (laid.width, laid.height);
+                let at = (content_x, content_y);
+                if let Some(again) = super::inline::layout_in_size(child, at, content_width, size) {
+                    boxes[i] = again;
+                }
+                continue;
+            }
             let is_aligned = !matches!(align_self(child, align), AlignItems::Stretch)
                 || has_auto_cross_margin(child, direction);
             if is_aligned && !has_explicit_cross_size(child, direction) {
@@ -610,9 +620,11 @@ fn has_no_automatic_min_height(node: &StyledNode) -> bool {
         || super::min_content::clips(node)
 }
 
-/// Whether `node` is as tall as its ratio makes it, or as what is in it.
+/// Whether `node` is as tall as its ratio makes it, or as what is in it. (Not up
+/// to a share of what is around it: how tall that is isn't known in it.)
 fn grows_past_its_ratio(node: &StyledNode) -> bool {
     length_like(node, "height").is_none()
+        && !super::has_percent(node, "max-height")
         && matches!(node.value("aspect-ratio"), Some(Value::Number(_)))
 }
 
@@ -1319,6 +1331,7 @@ fn stretch_item_to_cross(
         FlexDirection::Row => {
             let height = clamp_height(node, content.height + delta);
             content.height = content.height.max(height);
+            super::inline::lay_out_stretched(layout_box, node, content_width);
         }
         FlexDirection::Column => {
             let width = clamp_width(node, content.width + delta, content_width);
