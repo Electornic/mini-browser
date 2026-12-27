@@ -3766,12 +3766,13 @@ fn a_grid_column_has_room_for_what_its_items_say() {
         let share = (all[0].1.width - 8.0) / 2.0;
         assert!(close(g.width, share * 3.0 + 16.0), "{g:?} {all:?}");
     }
-    // `grid-auto-columns` isn't supported: no squeezed columns in its place.
+    // The columns are as wide as `grid-auto-columns` says, more than there is room.
     let html = format!(
         "<div style=\"width: 300px; display: grid; grid-auto-flow: column; grid-auto-columns: 200px\">{cards}</div>"
     );
-    let [_, legacy] = both_ways(&html, "");
-    assert!(close(rects(&legacy, "b")[0].width, 300.0));
+    for layout in both_ways(&html, "") {
+        assert!(close(rects(&layout, "b")[0].width, 200.0));
+    }
 }
 
 #[test]
