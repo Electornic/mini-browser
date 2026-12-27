@@ -7491,7 +7491,7 @@ fn a_picture_of_a_share_keeps_it_in_a_row() {
         ),
     ] {
         let html = format!(
-            "<div class=r>{picture}<p>The council approved a new budget for the harbour works</p></div>"
+            "<div class=r>{picture}<p>The council approved a new budget for the harbour works and the old town</p></div>"
         );
         for layout in both_ways(&html, css) {
             let t = rects(&layout, "t")[0].width;
@@ -7530,7 +7530,7 @@ fn a_picture_beside_one_held_to_its_share_keeps_its_width() {
 #[test]
 fn a_picture_is_its_share_of_a_row_that_narrows() {
     let css = "* { margin: 0; box-sizing: border-box } .r, .r div { display: flex } h3 { white-space: nowrap; overflow: hidden }";
-    let html = r#"<div class=r style="width: 600px"><img width=200 height=150 style="min-width: 0"><div style="flex: 1; display: block"><h3>The council approved a new budget for the harbour works</h3></div><div id=r style="max-width: 60%"><p style="flex: 1; min-width: 0">More of the words in it</p><video id=t style="max-width: 20%; flex: 2 1 100px"></video><img width=50 height=50 style="width: 50px"></div></div>"#;
+    let html = r#"<div class=r style="width: 600px"><img width=200 height=150 style="min-width: 0"><div style="flex: 1; display: block"><h3>The council approved a new budget for the harbour works and the old town</h3></div><div id=r style="max-width: 60%"><p style="flex: 1; min-width: 0">More of the words in it</p><video id=t style="max-width: 20%; flex: 2 1 100px"></video><img width=50 height=50 style="width: 50px"></div></div>"#;
     for layout in both_ways(html, css) {
         let [t, row] = ["t", "r"].map(|id| rects(&layout, id)[0].width);
         assert!(t <= row * 0.2 + 0.5, "{t} of {row}");
@@ -7589,7 +7589,7 @@ fn a_player_is_no_wider_than_it_says_in_a_row() {
             100.0,
         ),
         (
-            r#"<div class=r style="width: 800px; flex-direction: column; align-items: center"><main style="display: block"><section style="width: 400px"><div><svg viewBox="0 0 400 100" width=400 height=100 style="max-width: 40%"></svg><p id=t style="white-space: nowrap">The council approved a new budget for the harbour works</p></div></section></main></div>"#,
+            r#"<div class=r style="width: 800px; flex-direction: column; align-items: center"><main style="display: block"><section style="width: 400px"><div><svg viewBox="0 0 400 100" width=400 height=100 style="max-width: 40%"></svg><p id=t style="white-space: nowrap">The council approved a new budget for the harbour works and the old town</p></div></section></main></div>"#,
             360.0,
         ),
         // Its own width is no `max-width` of it.
@@ -7606,6 +7606,27 @@ fn a_player_is_no_wider_than_it_says_in_a_row() {
         for layout in both_ways(html, css) {
             let t = rects(&layout, "t")[0].x;
             assert!(close(t, x), "{html}: {t}");
+        }
+    }
+}
+
+/// A percentage of a padding doesn't come out of a picture that is a border box.
+#[test]
+fn a_share_of_a_padding_leaves_the_picture() {
+    let css = "* { margin: 0; box-sizing: border-box } .r { display: flex; width: 400px } p { white-space: nowrap }";
+    for picture in [
+        "<canvas id=t width=100 height=50 style=\"width: 200px; max-width: 35%; padding: 5%\"></canvas>",
+        "<canvas id=t width=100 height=50 style=\"width: 200px; max-width: 100%; padding: 0 12%\"></canvas>",
+        "<svg id=t width=100 height=50 style=\"width: 200px; max-width: 35%; padding: 5%\"></svg>",
+        "<svg id=t width=100 height=50 style=\"width: 200px; max-width: 100%; padding: 0 5%\"></svg>",
+        "<svg id=t width=100 height=50 style=\"width: 200px; padding: 0 5%\"></svg>",
+    ] {
+        let html = format!(
+            "<div class=r>{picture}<p>The council approved a new budget for the harbour works and the old town</p></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t")[0].width;
+            assert!(t > 99.9, "{picture}: {t}");
         }
     }
 }

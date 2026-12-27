@@ -415,7 +415,7 @@ fn picture_min_width(child: &StyledNode) -> Option<f32> {
         content_box_extra(child)
     };
     let own = super::content_width_value(child, "width", 0.0)?;
-    let less = own - super::min_content::automatic_min_width(child, 0.0);
+    let less = own - super::min_content::min_width_in_taffy(child);
     Some(width + extra - less.max(0.0))
 }
 
@@ -3180,6 +3180,12 @@ fn size_picture_of_a_share(
     if style.aspect_ratio.is_some() && !is_player
         || own.is_none()
         || !is_player && (shares == [None; 2] || shares[0].is_none() && is_measured)
+        // (A share of a padding isn't known here, and would come out of it.)
+        || !is_native
+            && says_width
+            && shares[0].is_none()
+            && super::properties::is_border_box(child)
+            && super::min_content::pads_by_a_share(child)
     {
         return Some(());
     }
@@ -3192,7 +3198,7 @@ fn size_picture_of_a_share(
     };
     let mut width = match shares[0] {
         Some(_) => own.unwrap_or_default(),
-        None => super::min_content::automatic_min_width(child, 0.0),
+        None => super::min_content::min_width_in_taffy(child),
     };
     width += edges - outside;
     if max.tag() == taffy::CompactLength::LENGTH_TAG {

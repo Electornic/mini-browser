@@ -140,7 +140,7 @@ pub(super) fn automatic_border_min(item: &StyledNode) -> Option<f32> {
     let content = if has_percent(item, "width") {
         limited(item, content_min(item))
     } else {
-        automatic_min_width(item, 0.0)
+        min_width_in_taffy(item)
     };
     let inside = ["padding", "border"].map(|name| edge_sizes(item, name, 0.0));
     Some(
@@ -150,6 +150,26 @@ pub(super) fn automatic_border_min(item: &StyledNode) -> Option<f32> {
                 .map(|edge| edge.left + edge.right)
                 .sum::<f32>(),
     )
+}
+
+/// Whether a padding beside what is in `node` is a percentage, of a width that
+/// isn't known here.
+pub(super) fn pads_by_a_share(node: &StyledNode) -> bool {
+    ["padding-left", "padding-right"]
+        .iter()
+        .any(|name| has_percent(node, name))
+}
+
+/// [`automatic_min_width`] in a row whose width isn't known. (An `<svg>` that
+/// is a border box keeps the width it says where its padding is a percentage:
+/// that would come out of the picture.)
+pub(super) fn min_width_in_taffy(item: &StyledNode) -> f32 {
+    let is_svg = matches!(&item.node_type, NodeType::Element(e) if e.tag_name == "svg");
+    if is_svg && super::properties::is_border_box(item) && pads_by_a_share(item) {
+        automatic_min_width_of(item, 0.0, natural_width(item))
+    } else {
+        automatic_min_width(item, 0.0)
+    }
 }
 
 /// Whether an item of a row needs just its px `flex-basis`: it doesn't grow
