@@ -2134,7 +2134,8 @@ impl AgentBrowser {
         if by_person || !self.has_tab() {
             let waited = call.as_ref().is_some_and(|call| call.wait.is_some());
             let was = match call {
-                Some(_) if waited => CallWas::Waiting,
+                // (With no tab there is nothing else to say it with.)
+                Some(_) if waited && self.has_tab() => CallWas::Waiting,
                 Some(_) if sent => CallWas::Sent,
                 Some(_) => CallWas::Asking,
                 None => CallWas::Theirs,

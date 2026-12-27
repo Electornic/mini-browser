@@ -577,3 +577,63 @@ fn what_is_composed_in_a_refused_tab_is_not_for_the_persons_page() {
     };
     assert!(shows("none") && !shows("got"));
 }
+
+#[test]
+fn keys_meant_for_a_refused_tab_do_nothing_in_the_persons() {
+    let form = "<form action='/sent'><input id=q name=q></form>\
+        <script>history.replaceState(null, '', '/out');
+        document.getElementById('q').focus();</script>";
+    let (base, asked) = serve(Box::leak(Box::new([
+        ("/", "<p>Work</p>"),
+        ("/mine", form),
+        ("/out|600", ">http://localhost:1/x"),
+        ("/sent", "<p>Sent</p>"),
+    ])));
+    let mut window = Window::on(&base);
+    window.worker.set_allow_origins(vec![base.clone()]);
+    window.key(TabKey::New);
+    window.enter(&format!("{base}/mine"));
+    assert!(window.hand_over());
+    window.frame();
+    window.input(WindowInput {
+        focus_address_bar: true,
+        ..WindowInput::default()
+    });
+    // (They type on while the window stands still.)
+    let _rx = window.call(observe());
+    assert!(!window.worker.away_now());
+    window.input(WindowInput {
+        typed: "secret".into(),
+        enter_pressed: true,
+        ..WindowInput::default()
+    });
+    assert!(window.worker.away_now());
+    window.frames(300);
+    let asked = asked.lock().unwrap();
+    assert!(
+        !asked.iter().any(|line| line.contains("/sent")),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn a_shortcut_meant_for_a_refused_tab_leaves_the_persons_open() {
+    let (mut window, ..) = gets_another_that_is_refused(5_000);
+    let refused = |window: &mut Window| {
+        let page = window.worker.browser().state();
+        page.status_text.contains("policy")
+    };
+    while !refused(&mut window) {
+        window.frame();
+    }
+    let came = Instant::now();
+    std::thread::sleep(Duration::from_millis(5));
+    window.frame();
+    assert!(window.worker.away_now() && window.tab_count() == 2);
+    window.input(WindowInput {
+        tab_key: Some(TabKey::Close),
+        came: Some(came),
+        ..WindowInput::default()
+    });
+    assert_eq!(window.tab_count(), 2);
+}

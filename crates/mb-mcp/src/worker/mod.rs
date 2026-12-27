@@ -876,6 +876,11 @@ impl Worker {
         };
         // (Before it: what a page tried since the last frame has its card.)
         self.ask_alone();
+        if !self.paused && !self.browser.has_tab() {
+            // (A step under a card that was no call's, and the call that waited.)
+            self.notice_closed_question();
+            self.notice_no_tab();
+        }
         let Some(job) = self.if_it_has_a_tab(job) else {
             return;
         };

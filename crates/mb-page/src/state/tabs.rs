@@ -1377,6 +1377,12 @@ impl Tabs {
             routed.close_window = self.as_person(|tabs| tabs.click(input, window_width));
         }
         routed.by_person = self.tabs[self.front].id != shown;
+        // (What they did themselves they know, also before it is drawn.)
+        if self.strip() != strip
+            && (&self.strip_seen.tabs, self.strip_seen.front) == (&strip.0, strip.1)
+        {
+            (self.strip_seen.tabs, self.strip_seen.front) = self.strip();
+        }
         // (The page that went may have closed others as it did.)
         let closing = self.closing();
         // (But one where a refusal came goes back to being empty.)
@@ -1387,19 +1393,18 @@ impl Tabs {
         if (0..self.tabs.len()).all(goes) {
             routed.close_window = true;
         } else {
-            let front = &self.tabs[self.front];
-            let (front, composing) = (front.id, front.page.is_composing());
+            let front = self.tabs[self.front].id;
             self.close_what_scripts_did(None);
-            if composing && self.tabs[self.front].id != front {
-                // (Composed in the page that went.)
-                input.ime.clear();
+            if self.tabs[self.front].id != front {
+                // (Typed and pressed in the page that went.)
+                self.held_elsewhere |= input.left_mouse_held;
+                *input = WindowInput {
+                    mouse_position: input.mouse_position,
+                    left_mouse_held: input.left_mouse_held,
+                    came: input.came,
+                    ..WindowInput::default()
+                };
             }
-        }
-        // (What they did themselves they know, also before it is drawn.)
-        if self.strip() != strip
-            && (&self.strip_seen.tabs, self.strip_seen.front) == (&strip.0, strip.1)
-        {
-            (self.strip_seen.tabs, self.strip_seen.front) = self.strip();
         }
         self.hovered = self.part_under(input, window_width);
         let held = input.left_mouse_held;

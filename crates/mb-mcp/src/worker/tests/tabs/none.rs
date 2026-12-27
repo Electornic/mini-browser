@@ -357,3 +357,116 @@ fn a_card_ends_with_the_last_tab_though_an_open_comes_at_once() {
     assert!(said.starts_with("ok") && said.contains("New"), "{said}");
     assert!(!asked.lock().unwrap().iter().any(|line| line == "/order"));
 }
+
+/// They close the tab in front, and what comes next comes before that is drawn,
+/// as the window does it.
+fn close_in_the_frame(window: &mut Window) {
+    let mut input = WindowInput {
+        tab_key: Some(TabKey::Close),
+        ..WindowInput::default()
+    };
+    window.worker.browser().route(&mut input);
+    window.worker.follow_tabs();
+}
+
+#[test]
+fn a_call_that_waited_ends_with_the_last_tab_though_an_open_comes_at_once() {
+    let sends = "<p>One</p><form id=f method=post action='/order'></form><script>
+        setTimeout(() => document.getElementById('f').submit(), 1500);</script>";
+    for card in [false, true] {
+        let (base, _) = serve(Box::leak(Box::new([
+            ("/", if card { sends } else { "<p>One</p>" }),
+            ("/n", "<p>New</p>"),
+        ])));
+        let mut window = Window::on(&base);
+        window.key(TabKey::New);
+        if card {
+            window.key(TabKey::Nth(1));
+            while !window.worker.asks_alone() {
+                window.frame();
+            }
+        }
+        let mut waits = window.call(press("Tab"));
+        window.frame();
+        if !card {
+            // (There and gone at once.)
+            let mut input = WindowInput {
+                tab_key: Some(TabKey::Nth(1)),
+                ..WindowInput::default()
+            };
+            window.worker.browser().route(&mut input);
+        }
+        close_in_the_frame(&mut window);
+        let url = format!("{base}/n");
+        let mut rx = window.call(Request::Tabs(TabsAction::Open { url }));
+        let said = window.reply(&mut waits);
+        assert!(said.starts_with("tab_closed"), "{card}: {said}");
+        window.key(TabKey::Nth(2));
+        let said = window.reply(&mut rx);
+        assert!(said.starts_with("ok") && said.contains("New"), "{said}");
+    }
+}
+
+#[test]
+fn a_step_under_a_card_ends_with_the_last_tab_though_an_open_comes_at_once() {
+    let page = "<input type=password aria-label=Password><form id=f method=post action='/order'>\
+        </form><script>setTimeout(() => document.getElementById('f').submit(), 1500);</script>";
+    let (base, _) = serve(Box::leak(Box::new([("/", page), ("/n", "<p>New</p>")])));
+    let mut window = Window::on(&base);
+    window.key(TabKey::New);
+    window.key(TabKey::Nth(1));
+    let id = window.id("Password");
+    let mut step = window.call(Request::Type {
+        id,
+        text: "x".into(),
+        clear: false,
+        submit: false,
+    });
+    while !window.worker.asks_alone() {
+        window.frame();
+    }
+    close_in_the_frame(&mut window);
+    let url = format!("{base}/n");
+    let _rx = window.call(Request::Tabs(TabsAction::Open { url }));
+    assert!(window.reply(&mut step).starts_with("tab_closed"));
+    assert!(window.worker.waiting().is_none());
+}
+
+#[test]
+fn what_they_sent_under_a_wait_is_told_with_the_last_tab_gone() {
+    let page = "<form id=f method=post action='/order'><button>Buy</button></form><script>
+        setTimeout(() => document.getElementById('f').submit(), 1200);</script>";
+    for sends in [true, false] {
+        let (base, _) = serve(Box::leak(Box::new([
+            ("/", page),
+            ("/order|1500", "<p>Ordered</p>"),
+        ])));
+        let mut window = Window::on(&base);
+        window.key(TabKey::New);
+        window.key(TabKey::Nth(1));
+        let mut rx = window.call(Request::WaitFor {
+            text: Some("Never".into()),
+            id: None,
+            timeout_ms: 20_000,
+        });
+        while window.worker.waiting().is_none() {
+            window.frame();
+        }
+        window.frames(1_100);
+        if sends {
+            window.press("Buy", false);
+            window.frames(200);
+        }
+        window.key(TabKey::Close);
+        window.frame();
+        let Ok(Reply::Error(report)) = rx.try_recv() else {
+            panic!("no error");
+        };
+        let word = match sends {
+            true => "they sent that themselves",
+            false => "that was not sent",
+        };
+        assert_eq!(report.code, "tab_closed");
+        assert!(report.hint.contains(word), "{}", report.hint);
+    }
+}
