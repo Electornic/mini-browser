@@ -1341,3 +1341,73 @@ fn a_page_the_person_leaves_with_escape_is_their_doing() {
     let said = window.run(observe());
     assert!(said.contains("/list") && said.contains(THEIRS), "{said}");
 }
+
+#[test]
+fn what_the_person_did_to_the_tab_a_call_leaves_is_told_there() {
+    const HOME: &str =
+        "<p>One</p><button onclick=\"window.w = window.open('/two', 'pay')\">Go</button>
+        <a href='/three'>Link</a><form method=post action='/pay' target=pay><button>Pay</button></form>";
+    for how in ["open", "select", "card"] {
+        let (base, _) = serve(&[
+            ("/", HOME),
+            ("/two", "<p>Two</p>"),
+            ("/three", "<p>Three</p>"),
+            ("/pay", "<p>Paid</p>"),
+        ]);
+        let mut window = Window::on(&base);
+        let mut rx = window.click("Go");
+        assert!(window.reply(&mut rx).starts_with("ok"));
+        window.select(1);
+        let mut rx = match how {
+            "card" => window.click("Pay"),
+            _ => {
+                window.press("Link", false);
+                window.frames(300);
+                let url = format!("{base}/two");
+                window.call(Request::Tabs(match how {
+                    "open" => TabsAction::Open { url },
+                    _ => TabsAction::Select { tab: 2 },
+                }))
+            }
+        };
+        if how == "card" {
+            window.frames(1_200);
+            window.key(TabKey::Nth(1));
+            window.press("Link", false);
+            window.frames(300);
+            window.worker.answer(Answer::Approve);
+        }
+        let said = window.reply(&mut rx);
+        assert!(!said.contains(THEIRS), "{how}: {said}");
+        let said = window.run(Request::Tabs(TabsAction::Select { tab: 1 }));
+        assert!(
+            said.contains(THEIRS) && said.contains("Three"),
+            "{how}: {said}"
+        );
+        // (Once.)
+        let said = window.run(observe());
+        assert!(!said.contains(THEIRS), "{how}: {said}");
+    }
+}
+
+#[test]
+fn a_tab_that_crashes_behind_is_not_the_persons_doing() {
+    let home = format!(
+        "<p id=p>One</p><button onclick=\"window.open('/two'); setTimeout(() =>
+            document.getElementById('p').textContent = '{}', 2500)\">Go</button>",
+        crashing_text()
+    );
+    let (base, _) = serve(Box::leak(Box::new([
+        ("/", &*home.leak()),
+        ("/two", "<p>Two</p>"),
+    ])));
+    let mut window = Window::with_fonts(&base, true);
+    let mut rx = window.click("Go");
+    assert!(window.reply(&mut rx).contains("Two"));
+    window.frames(4_500);
+    let said = window.run(Request::Tabs(TabsAction::Select { tab: 1 }));
+    assert!(said.contains("this page crashed"), "{said}");
+    assert!(!said.contains(THEIRS), "{said}");
+    let note = "the page of this tab crashed since your last result";
+    assert!(said.contains(note), "{said}");
+}

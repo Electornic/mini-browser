@@ -37,6 +37,8 @@ use crate::{
 
 /// The most tabs a person can have open.
 pub const MAX_TABS: usize = crate::js::windows::MAX_WINDOWS;
+/// The title of the page that takes the place of one that panicked the engine.
+pub const CRASHED: &str = "this page crashed";
 /// The longest title a label carries, in characters: more never fits.
 const MAX_TITLE_CHARS: usize = 120;
 /// How often one frame is tried: as it is, after a title was replaced, and
@@ -1039,8 +1041,12 @@ impl Tabs {
         page.forward_stack = forward;
         page.address_input = address;
         page.address_bar_focused = false;
+        // (Nobody sent it there. In the tab in use that is an error of its own.)
+        if !self.agent.as_ref().is_some_and(|agent| agent.used == id) {
+            page.moved_by = MovedBy::Script;
+        }
         page.show_error_page(
-            "this page crashed",
+            CRASHED,
             "The browser engine failed on this page. Your other tabs are fine.",
         );
         if let Some(site) = site {

@@ -78,6 +78,11 @@ pub fn is_their_step(resolved_by: &str) -> bool {
     theirs.contains(&resolved_by)
 }
 
+/// Whether it so ended with an approval card, however that was answered.
+pub fn had_card(resolved_by: &str) -> bool {
+    is_answer(resolved_by) || is_their_step(resolved_by) || resolved_by == "person_changed_sites"
+}
+
 /// How a step that waited for the person ended.
 pub fn resolved_by(outcome: &str) -> Option<&'static str> {
     Some(match outcome {

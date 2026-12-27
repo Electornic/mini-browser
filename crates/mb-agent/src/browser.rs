@@ -15,7 +15,9 @@ use mb_page::layout::Rect;
 use mb_page::net::Url;
 use mb_page::render::rasterize;
 use mb_page::state::policy::{ApproveMode, GatedAction, GatedKind, PolicyDecision, PolicyEvent};
-use mb_page::state::{AgentTabInfo, BrowserState, ByPerson, MAX_FONT_ROUNDS, MovedBy, discard};
+use mb_page::state::{
+    AgentTabInfo, BrowserState, ByPerson, CRASHED, MAX_FONT_ROUNDS, MovedBy, discard,
+};
 use mb_page::view;
 
 use crate::error::{AgentError, CallWas};
@@ -163,6 +165,9 @@ struct RunningCall {
     /// And the last of these alone, with the page they had until then: `None`
     /// for a new one.
     sent: Vec<(u32, Option<PageKey>)>,
+    /// The documents the person had brought to those it starts in, which the
+    /// agent was not told of.
+    theirs: Vec<(u32, u64)>,
 }
 
 /// The page when a step was handed to the person, so the agent's result
@@ -537,7 +542,14 @@ impl AgentBrowser {
         if !went.contains(&self.tab) {
             went.push(self.tab);
         }
+        let theirs = starts.iter().filter_map(|start| {
+            let by_person = self.state.0.agents_page(*start)?.moved_by == MovedBy::Person;
+            let now = self.key_of(*start);
+            let told = self.reported.get(start)? == &now;
+            (by_person && !told).then_some((*start, now.0))
+        });
         self.call = Some(RunningCall {
+            theirs: theirs.collect(),
             starts,
             went,
             sent: Vec::new(),
@@ -635,8 +647,13 @@ impl AgentBrowser {
 
     fn end_call(&mut self) {
         for tab in self.running().into_iter().skip(1) {
-            // (Where it left that page was its own doing, not the person's.)
-            self.reported.insert(tab, self.key_of(tab));
+            // (Where it left that page was its own doing, not the person's:
+            // what was theirs is told when the agent is there again.)
+            let now = self.key_of(tab);
+            let theirs = self.call.iter().flat_map(|call| &call.theirs);
+            if !theirs.into_iter().any(|theirs| *theirs == (tab, now.0)) {
+                self.reported.insert(tab, now);
+            }
         }
         let went = self.call.as_ref().map(|call| call.went.clone());
         for tab in went.into_iter().flatten() {
@@ -797,11 +814,16 @@ impl AgentBrowser {
         let own = self.call.as_ref();
         let own = own.is_some_and(|call| call.starts.contains(&self.tab)) || self.brought(self.tab);
         if by_script && !own && self.left(self.reported.get(&self.tab)) {
+            let crashed = self
+                .state
+                .failure()
+                .is_some_and(|(what, _)| what == CRASHED);
             let did = match self.state.is_empty_tab() {
-                true => "emptied this tab",
-                false => "loaded a new page in this tab",
+                _ if crashed => "the page of this tab crashed",
+                true => "a script emptied this tab",
+                false => "a script loaded a new page in this tab",
             };
-            let note = format!("a script {did} since your last result");
+            let note = format!("{did} since your last result");
             observation.notes.push(note);
         }
         if self.state.0.agent_tabs().len() > 1 {
@@ -2022,7 +2044,9 @@ impl AgentBrowser {
         events: Vec<PolicyEvent>,
     ) -> Result<Observation, AgentError> {
         let after = self.full_snapshot();
-        let mut observation = self.report(&ObserveOptions::default(), call.moved);
+        // (What they did to the page it started on is told there.)
+        let moved = call.moved && call.tab == self.tab;
+        let mut observation = self.report(&ObserveOptions::default(), moved);
         observation.changed =
             Some(self.changes((&call.before, call.tab, call.generation_before), &after));
         observation.notes.extend(call.cut.map(String::from));
@@ -2239,7 +2263,17 @@ impl AgentBrowser {
     // Where the call left the agent, if that is another tab.
     fn tab_note(&self, call: &Asking) -> Option<String> {
         if self.tab == call.tab {
-            return None;
+            // (It may have been in another one meanwhile.)
+            let went = self.call.iter().flat_map(|call| &call.went);
+            let mut gone = went.filter_map(|tab| self.state.0.gone_agent_tab(*tab));
+            let gone = gone.next_back()?;
+            let (gone, by) = (gone.number, gone.by_person);
+            let closed = match by {
+                true => "was closed by the person",
+                false => "closed itself",
+            };
+            let now = self.tab_number();
+            return Some(format!("tab t{gone} {closed}; you are in tab t{now} now"));
         }
         let (from, now) = (self.number_of(call.tab)?, self.tab_number());
         let left = match self.state.0.gone_agent_tab(call.tab) {
@@ -2268,7 +2302,9 @@ impl AgentBrowser {
     // `call`: the agent's, when it was already under way.
     fn begin_turn(&mut self, kind: TurnKind, call: Option<Asking>) {
         let generation = self.state.document_generation();
-        let moved = call.as_ref().is_some_and(|call| call.moved);
+        let moved = call
+            .as_ref()
+            .is_some_and(|call| call.moved && call.tab == self.tab);
         // What changed since they got it — unless the page the agent knows
         // is gone by now: then since the call began.
         let note = call.as_ref().and_then(|call| self.tab_note(call));

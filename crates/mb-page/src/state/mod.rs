@@ -32,7 +32,9 @@ mod typed_address;
 
 pub use ime::ImeRequest;
 pub use session::Session;
-pub use tabs::{AgentTabInfo, ByPerson, GoneTab, MAX_TABS, Routed, Shown, TabOwner, Tabs, discard};
+pub use tabs::{
+    AgentTabInfo, ByPerson, CRASHED, GoneTab, MAX_TABS, Routed, Shown, TabOwner, Tabs, discard,
+};
 
 use std::{cell::RefCell, collections::HashMap, env, rc::Rc, sync::Arc, sync::mpsc};
 

@@ -1214,14 +1214,14 @@ fn what_a_page_asks_as_the_agent_goes_to_it_is_no_regression() {
          <script>document.querySelector('form').submit()</script>"
     )
     .leak();
-    for answer in [Answer::Approve, Answer::Deny] {
+    for how in ["approve", "deny", "hand-back", "sites"] {
         let (base, _) = serve(Box::leak(Box::new([
             ("/", home),
             ("/two", "<p>Two</p>"),
             ("/pay|900", pay),
         ])));
         let mut window = Window::on(&base);
-        let dir = window.record(&format!("asks-there-{answer:?}"));
+        let dir = window.record(&format!("asks-there-{how}"));
         let mut rx = window.click("Go");
         assert!(window.reply(&mut rx).starts_with("ok"));
         window.select(1);
@@ -1229,9 +1229,84 @@ fn what_a_page_asks_as_the_agent_goes_to_it_is_no_regression() {
         assert!(window.reply(&mut rx).starts_with("ok"));
         let mut rx = window.call(Request::Tabs(TabsAction::Select { tab: 2 }));
         rests(&mut window);
-        window.worker.answer(answer);
+        match how {
+            "approve" => window.worker.answer(Answer::Approve),
+            "deny" => window.worker.answer(Answer::Deny),
+            "sites" => window.worker.set_allow_origins(vec![base.clone()]),
+            _ => {
+                window.worker.answer(Answer::TakeOver);
+                window.frames(1_200);
+                window.worker.answer(Answer::HandBack);
+            }
+        }
         window.reply(&mut rx);
         assert_needs_person(window.replayed());
         window.recorded(&dir);
     }
+}
+
+// (3-D Secure: a shop's page sends itself to the bank's, and that one back.)
+#[test]
+fn a_page_that_asks_twice_as_the_agent_goes_to_it_is_no_regression() {
+    let sends_to = |action: String| -> &'static str {
+        format!(
+            "<p>Paying</p><form method=post action='{action}'></form>
+             <script>document.querySelector('form').submit()</script>"
+        )
+        .leak()
+    };
+    let last = other_site("/done");
+    let bank = sends_to(format!("{last}/done"));
+    let (bank, _) = serve(Box::leak(Box::new([("/bank", bank)])));
+    let bank = bank.replace("127.0.0.1", "localhost");
+    let home = "<p>One</p><button onclick=\"window.w = window.open('/two')\">Go</button>
+        <button onclick=\"w.location = '/pay'\">Send</button>";
+    let (base, _) = serve(Box::leak(Box::new([
+        ("/", home),
+        ("/two", "<p>Two</p>"),
+        ("/pay|900", sends_to(format!("{bank}/bank"))),
+    ])));
+    let mut window = Window::on(&base);
+    let dir = window.record("asks-twice-there");
+    let mut rx = window.click("Go");
+    assert!(window.reply(&mut rx).starts_with("ok"));
+    window.select(1);
+    let mut rx = window.click("Send");
+    assert!(window.reply(&mut rx).starts_with("ok"));
+    let mut rx = window.call(Request::Tabs(TabsAction::Select { tab: 2 }));
+    for _ in 0..2 {
+        rests(&mut window);
+        window.worker.answer(Answer::Approve);
+    }
+    assert!(window.reply(&mut rx).starts_with("ok"));
+    assert_needs_person(window.replayed());
+    assert!(window.recorded(&dir).contains("\"approved_before\":1"));
+}
+
+#[test]
+fn a_call_refused_in_two_tabs_replays_as_recorded() {
+    let other = other_site("/x");
+    let hop: &'static str = format!(">{other}/x").leak();
+    let home: &'static str = format!(
+        "<p>One</p><button onclick=\"window.w = window.open('/two')\">Go</button>
+        <button onclick=\"w.location = '/hop'; document.querySelector('form').submit()\">Send</button>
+        <form method=post action='{other}/x'></form>"
+    )
+    .leak();
+    let (base, _) = serve(Box::leak(Box::new([
+        ("/", home),
+        ("/two", "<p>Two</p>"),
+        ("/hop|900", hop),
+    ])));
+    let mut window = Window::with(&base, |agent| agent.approve = ApproveMode::Deny);
+    let dir = window.record("refused-twice");
+    let mut rx = window.click("Go");
+    assert!(window.reply(&mut rx).starts_with("ok"));
+    window.select(1);
+    let mut rx = window.click("Send");
+    assert!(window.reply(&mut rx).contains("approval_denied"));
+    let said = window.run(Request::Tabs(TabsAction::Select { tab: 2 }));
+    assert!(said.contains("approval_denied"), "{said}");
+    window.replayed().unwrap();
+    window.recorded(&dir);
 }

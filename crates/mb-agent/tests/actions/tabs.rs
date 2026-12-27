@@ -1969,3 +1969,19 @@ fn a_call_that_sends_a_tab_where_it_is_is_no_scripts_doing() {
         );
     }
 }
+
+#[test]
+fn a_tab_that_closes_itself_as_the_agent_goes_there_is_told() {
+    const HOME: &str = "<p>One</p><button onclick=\"window.w = window.open('/two')\">Go</button>
+        <button onclick=\"setTimeout(() => w.close(), 100)\">Close</button>";
+    let pages = serve(&[("/", HOME), ("/two", "<p>Two</p>")]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    b.click(button(&seen)).unwrap();
+    let home = b.select_tab(1).unwrap();
+    let close = home.elements.iter().find(|e| e.name == "Close").unwrap();
+    b.click(close.id).unwrap();
+    let now = b.select_tab(2).unwrap();
+    assert_eq!(tabs(&now), "one tab");
+    let note = "tab t2 closed itself; you are in tab t1 now";
+    assert!(notes(&now).contains(note), "{}", now.to_text());
+}

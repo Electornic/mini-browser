@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::cli::ReplayOptions;
 use crate::session_log::{
-    REDACTED, Target, find_target, is_answer, request_from_json, result_record,
+    REDACTED, Target, find_target, had_card, is_answer, request_from_json, result_record,
 };
 use crate::worker::{self, Reply, Request, ToolError};
 
@@ -524,6 +524,10 @@ fn replay_step(
         _ => None,
     });
     let mut executed = worker::execute(browser, &request);
+    let asked = matches!(
+        executed,
+        Err(ToolError::Agent(AgentError::ApprovalPending { .. }))
+    );
     // Cards the person approved one after another in this call.
     for _ in 0..step["approved_before"].as_u64().unwrap_or(0) {
         if !matches!(
@@ -538,11 +542,6 @@ fn replay_step(
             .map(worker::observation_reply)
             .map_err(ToolError::from);
     }
-    let asked = step["approved_before"].as_u64().unwrap_or(0) > 0
-        || matches!(
-            executed,
-            Err(ToolError::Agent(AgentError::ApprovalPending { .. }))
-        );
     // (The person answers a card in its tab.)
     if resolved_by.is_some_and(is_answer) {
         browser.show_agent_tab(&mut WindowInput::default());
@@ -612,7 +611,7 @@ fn replay_step(
 
     // Nor is it one if the page that asked had asked before it could, here.
     let asked_early = !asked
-        && resolved_by.is_some_and(is_answer)
+        && resolved_by.is_some_and(had_card)
         && early
             .dropped
             .iter()
@@ -673,7 +672,6 @@ fn compare(
         if !refused_in.is_empty() && refused_in.iter().all(late) {
             got["ok"] = json!(true);
             got.as_object_mut().map(|o| o.remove("error"));
-            early.refused.extend(refused_in);
         }
     } else if of_refusal(&recorded)
         && got["ok"] == true
@@ -682,6 +680,7 @@ fn compare(
         got["ok"] = json!(false);
         got["error"] = recorded["error"].clone();
     }
+    early.refused.extend(refused_in);
     early.dropped.extend(browser.dropped_in());
     early.refused.retain(late);
     early.dropped.retain(late);
