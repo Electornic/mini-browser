@@ -45,6 +45,7 @@ use crate::style::StyledNode;
 use super::block::{
     MarginSet, first_child_top_margin, last_child_bottom_margin, layout_block_box, text_indent,
 };
+use super::inline::Tall;
 use super::inline::{
     BlockChild, LineStyle, group_block_children, inline_block_shrink_to_fit_width,
     layout_inline_run, line_style_for, max_content_width_of_lines, uses_inline_flow,
@@ -755,7 +756,7 @@ struct NodeBoundary {
     /// up to the room there is.
     fits_in_column: std::cell::Cell<bool>,
     /// Whether its column gives it a height to go by (css-flexbox §9.8).
-    in_tall_column: std::cell::Cell<bool>,
+    in_tall_column: std::cell::Cell<Tall>,
     /// Whether a percentage of its height is `auto`: its column is as tall as
     /// what is in it.
     is_no_share: std::cell::Cell<bool>,
@@ -821,7 +822,7 @@ impl NodeBoundary {
             row_item: std::cell::Cell::new(false),
             in_fitted_row: std::cell::Cell::new(false),
             fits_in_column: std::cell::Cell::new(false),
-            in_tall_column: std::cell::Cell::new(false),
+            in_tall_column: std::cell::Cell::new(Tall::No),
             is_no_share: std::cell::Cell::new(false),
             is_seen_share: std::cell::Cell::new(false),
             limits_itself: std::cell::Cell::new(false),
@@ -1003,7 +1004,11 @@ impl NodeBoundary {
                 with_containing_block_height(containing.height, || {
                     super::clamp_height(node, height - vertical)
                 }),
-                self.in_tall_column.get(),
+                // (That of a row or a grid is there in the end.)
+                match self.in_tall_column.get() {
+                    Tall::ForShares if containing.height.is_none() => Tall::No,
+                    tall => tall,
+                },
             )
         {
             return Some(width + edges);
@@ -2090,6 +2095,7 @@ fn widen_to_content(
         };
         let beside = margins + edges;
         let max = style.max_size.width.into_raw();
+        let is_column = matches!(wants, Wants::Column(..));
         let wants = match *wants {
             Wants::Px(wants) => wants,
             Wants::Room => container - beside,
@@ -2108,14 +2114,6 @@ fn widen_to_content(
                 width.max(least)
             }
             Wants::Column(height, room) => {
-                let limit = match max.tag() {
-                    taffy::CompactLength::LENGTH_TAG => max.value(),
-                    taffy::CompactLength::PERCENT_TAG => max.value() * container,
-                    _ => f32::INFINITY,
-                };
-                if own.size.width - edges + 0.5 >= limit.min(container - beside) {
-                    continue;
-                }
                 let Some(node) = nodes.get(tree, id) else {
                     continue;
                 };
@@ -2128,6 +2126,14 @@ fn widen_to_content(
                 widest
             }
         };
+        // A column may have got its room for a picture that is so much of it. (How
+        // wide a share of its height makes it isn't in what it wants.)
+        let narrows = is_column
+            && own.size.width - edges > wants + 0.5
+            && nodes.get(tree, id).is_some_and(|node| {
+                let mut children = node.children.iter();
+                !children.any(super::inline::is_wide_by_a_share)
+            });
         let mut width = wants.min(container - beside);
         let is_share = max.tag() == taffy::CompactLength::PERCENT_TAG || share != 0.0;
         let mut around = container;
@@ -2161,7 +2167,7 @@ fn widen_to_content(
         }
         // (One that fills its room says so in any case: what is in it may be so
         // much of that.)
-        if fills || own.size.width - edges + 0.5 < width {
+        if fills || narrows || own.size.width - edges + 0.5 < width {
             style.size.width = Dimension::length(width);
             if fills {
                 filling.push((id, style));
@@ -2307,11 +2313,12 @@ fn width_by_height(
     container: f32,
     is_tall: bool,
 ) -> Option<f32> {
+    let tall = Tall::is(is_tall);
     let (padding, border) = (own.padding, own.border);
     let vertical = padding.top + padding.bottom + border.top + border.bottom;
     let height = own.size.height - vertical;
     with_containing_block_height(Some(height), || {
-        super::inline::width_at_its_height(node, container, height, is_tall)
+        super::inline::width_at_its_height(node, container, height, tall)
     })
 }
 
@@ -2598,16 +2605,6 @@ thread_local! {
     static IS_TALL: std::cell::Cell<Tall> = const { std::cell::Cell::new(Tall::No) };
 }
 
-/// Whether a box has a height for what is in it to go by.
-#[derive(Clone, Copy, PartialEq)]
-enum Tall {
-    No,
-    /// Only for what is a share of it: that of a row or a grid, which what is in
-    /// it can make higher.
-    ForShares,
-    Yes,
-}
-
 /// Puts [`IN_GRID`], [`IS_FITTED`], [`IS_TALL`] and [`IN_FITTED`] back, also where
 /// the tree is given up.
 struct RestoreInGrid(bool, bool, Tall, bool);
@@ -2737,6 +2734,7 @@ fn is_tall_by_its_width(node: &StyledNode) -> bool {
             && !says_a_length(node, "width")
         || has_float(node)
         || has_lines_of_boxes(node)
+        || shares_its_room(node)
         || node.children.iter().any(is_tall_by_its_width)
 }
 
@@ -2746,6 +2744,16 @@ fn has_lines_of_boxes(node: &StyledNode) -> bool {
         || super::grid::is_grid_container(node)
             && matches!(node.value("grid-template-columns"),
                 Some(Value::TrackList(list)) if list.auto_repeat.is_some())
+}
+
+/// Whether the items of the row `node` get their widths of its own.
+fn shares_its_room(node: &StyledNode) -> bool {
+    super::flex::is_flex_container(node)
+        && is_row_flex(node)
+        && node
+            .children
+            .iter()
+            .any(|item| super::flex::flex_grow(item) > 0.0)
 }
 
 /// [`is_tall_by_its_width`] of a box that taffy lays out, without what is in it
@@ -2761,6 +2769,7 @@ fn is_box_tall_by_its_width(node: &StyledNode) -> bool {
         || matches!(node.value("aspect-ratio"), Some(Value::Number(_)))
             && !says_a_length(node, "width")
         || has_lines_of_boxes(node)
+        || shares_its_room(node)
 }
 
 fn has_a_percent_width_in(node: &StyledNode) -> bool {
@@ -3218,15 +3227,8 @@ fn build_taffy_node(
             .flatten()
             .or_else(|| {
                 // (So is a player, with its sources in it.)
-                let is_empty = |child: &StyledNode| {
-                    is_layout_whitespace_text(child)
-                        || matches!(child.node_type, NodeType::Element(_))
-                            && child.children.is_empty()
-                };
-                (super::min_content::is_player(node)
-                    && (is_auto || node.value("width").is_none())
-                    && node.children.iter().all(is_empty))
-                .then(|| super::min_content::own_width_of_a_picture(node))
+                (super::min_content::is_player(node) && (is_auto || node.value("width").is_none()))
+                    .then(|| super::min_content::own_width_of_a_picture(node))
             });
         if super::inline::is_frame(node) || is_button_input(node) || field.is_some() {
             let natural = Size {
@@ -3311,7 +3313,7 @@ fn build_taffy_node(
                         let is_table = super::table::is_table_container(child)
                             && matches!(child.value("width"), None | Some(Value::Keyword(_)));
                         boundary.fits_in_column.set(fits && (fills || is_table));
-                        boundary.in_tall_column.set(tall == Tall::Yes);
+                        boundary.in_tall_column.set(tall);
                         let is_share = is_column && super::inline::is_wide_by_a_share(child);
                         let is_no_share = is_share && fits && tall == Tall::No;
                         boundary
@@ -3872,6 +3874,8 @@ pub(super) fn is_native_block(node: &StyledNode) -> bool {
         // where the legacy block paths size a box.
         || super::line_clamp::line_clamp(node).is_some()
         || keyword_width_needs_containing_width(node)
+        // (What is in it says nothing about its width.)
+        || super::min_content::has_a_fallback(node)
     {
         return false;
     }

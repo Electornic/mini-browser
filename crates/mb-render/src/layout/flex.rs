@@ -265,7 +265,11 @@ pub(super) fn layout_flex_children(
                 && !super::fills_its_room_in(child, content_width)
                 && (!matches!(align_self(child, align), AlignItems::Stretch)
                     || has_auto_cross_margin(child, direction))
-                && super::inline::is_wide_by_shares(child)
+                && (super::inline::is_wide_by_shares(child)
+                    || flex_grow(child) > 0.0
+                        && super::aspect_ratio(child).is_some()
+                        && !super::inline::is_replaced(child)
+                        && has_a_share_of_its_height(child))
             {
                 let natural = super::with_containing_block_height(None, || {
                     super::inline::inline_block_shrink_to_fit_width(child, content_width)
@@ -406,7 +410,17 @@ pub(super) fn layout_flex_children(
             // (What is in one that got lower goes by that.)
             let laid = boxes[i].dimensions.content;
             if laid.height + 0.01 < own_heights[i] && aligns_by_its_height(child) {
-                let size = (laid.width, laid.height);
+                let has_width = has_explicit_cross_size(child, direction)
+                    || matches!(align_self(child, align), AlignItems::Stretch)
+                        && !has_auto_cross_margin(child, direction);
+                let tall = super::inline::Tall::is(containing_block_height().is_some());
+                let width = (!has_width)
+                    .then(|| {
+                        let height = laid.height;
+                        super::inline::width_at_its_height(child, content_width, height, tall)
+                    })
+                    .flatten();
+                let size = (width.unwrap_or(laid.width), laid.height);
                 let at = (content_x, content_y);
                 if let Some(again) = super::inline::layout_in_size(child, at, content_width, size) {
                     boxes[i] = again;
@@ -632,11 +646,13 @@ fn grows_past_its_ratio(node: &StyledNode) -> bool {
 fn aligns_by_its_height(node: &StyledNode) -> bool {
     super::definite_height(node).is_some()
         && !node.children.is_empty()
-        && (super::is_flex_or_grid_container(node)
-            || node
-                .children
-                .iter()
-                .any(|child| super::has_percent(child, "height")))
+        && (super::is_flex_or_grid_container(node) || has_a_share_of_its_height(node))
+}
+
+fn has_a_share_of_its_height(node: &StyledNode) -> bool {
+    node.children
+        .iter()
+        .any(|child| super::has_percent(child, "height"))
 }
 
 /// Whether a `<select>` shows its options one below another.

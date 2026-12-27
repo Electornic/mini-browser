@@ -229,6 +229,16 @@ pub(super) fn is_player(node: &StyledNode) -> bool {
         if matches!(element.tag_name.as_str(), "video" | "object" | "embed"))
 }
 
+/// Whether there is something in the player `node` for one that can't show it: a
+/// text, a link.
+pub(super) fn has_a_fallback(node: &StyledNode) -> bool {
+    let is_empty = |child: &StyledNode| {
+        super::is_layout_whitespace_text(child)
+            || matches!(child.node_type, NodeType::Element(_)) && child.children.is_empty()
+    };
+    is_player(node) && !node.children.iter().all(is_empty)
+}
+
 /// The natural width of a picture or a `<video>`, 0 where it isn't known.
 pub(super) fn own_width_of_a_picture(node: &StyledNode) -> f32 {
     if is_player(node) {

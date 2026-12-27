@@ -1698,16 +1698,35 @@ fn player_height(node: &StyledNode, content_width: f32) -> f32 {
     }
 }
 
+/// Whether a box has a height for what is in it to go by.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Tall {
+    No,
+    /// Only for what is a share of it: that of a row or a grid, which what is in
+    /// it can make higher.
+    ForShares,
+    Yes,
+}
+
+impl Tall {
+    pub(super) fn is(tall: bool) -> Tall {
+        match tall {
+            true => Tall::Yes,
+            false => Tall::No,
+        }
+    }
+}
+
 /// How wide an item of a column is, with no width of its own, once it is as tall
 /// as its column makes it (css-flexbox §9.4): through its ratio, or that of what
 /// has a percentage of its height. `None` where the height doesn't matter, as in
-/// a column that has none to go by (not `is_tall`), unless it says how tall it
+/// a column that has none to go by (not `Tall::Yes`), unless it says how tall it
 /// starts.
 pub(super) fn width_at_its_height(
     node: &StyledNode,
     available_width: f32,
     height: f32,
-    is_tall: bool,
+    tall: Tall,
 ) -> Option<f32> {
     if is_replaced(node) {
         return None;
@@ -1755,15 +1774,22 @@ pub(super) fn width_at_its_height(
         // has no room for it.)
         let width = super::clamp_width(node, width, available_width);
         let is_flexed = grows || starts_low;
-        return match is_tall {
-            true => (is_flexed || width <= room + 0.01).then_some(width),
-            false if starts_px => Some(width),
-            false => grows.then_some(width.min(room)),
+        return match tall {
+            Tall::Yes => (is_flexed || width <= room + 0.01).then_some(width),
+            _ if starts_px => Some(width),
+            Tall::ForShares => grows.then_some(width.min(room)),
+            Tall::No if grows => {
+                // (That is as tall as what is in it by its own width.)
+                let width = width.min(room);
+                let needs = height_of_its_content(node, available_width, width);
+                (needs <= height + 0.5).then_some(width)
+            }
+            Tall::No => None,
         };
     }
     // (One that is as tall as what is in it has no share for that.)
     match grows || starts_low {
-        true => by_shares().filter(|_| is_tall || starts_px),
+        true => by_shares().filter(|_| tall == Tall::Yes || starts_px),
         false => None,
     }
 }
@@ -1802,11 +1828,25 @@ fn width_by_shares(node: &StyledNode, available_width: f32, natural: f32) -> Opt
     let widest = shares.iter().map(|(width, _)| *width).reduce(f32::max)?;
     let is_line =
         uses_inline_flow(node) || is_flex_container(node) && !super::flex::is_column_flex(node);
+    let says_px = length_like(node, "height").is_some_and(|height| !height.has_percent());
     let width = match is_line {
         true => natural + shares.iter().map(|(_, more)| more).sum::<f32>(),
+        // (That is at the height it says, which isn't the one it has.)
+        false if says_px => {
+            let others = node
+                .children
+                .iter()
+                .filter(|child| !is_wide_by_a_share(child) && takes_inline_space(child));
+            others
+                .map(|child| inline_block_outer_size(child, super::MAX_CONTENT_WIDTH).width)
+                .fold(0.0, f32::max)
+        }
         false => natural,
     };
-    let least = widest.max(super::min_content::content_min(node));
+    let least = match says_px && !is_line {
+        true => widest,
+        false => widest.max(super::min_content::content_min(node)),
+    };
     let width = width.max(widest).min(room).max(least);
     Some(super::clamp_width(node, width, available_width))
 }
@@ -1826,31 +1866,29 @@ pub(super) fn layout_at_flexed_height(
     available_width: f32,
     (width, height): (f32, f32),
 ) -> Option<LayoutBox> {
-    let is_tall = super::containing_block_height().is_some();
-    let wide = width_at_its_height(node, available_width, height, is_tall)?;
+    let tall = Tall::is(super::containing_block_height().is_some());
+    let wide = width_at_its_height(node, available_width, height, tall)?;
     if (wide - width).abs() < 0.01 {
         return None;
     }
-    layout_in_size(node, (x, y), available_width, (wide, height))
+    super::reuse::unless_again(|| {
+        let mode = ItemWidth::ExactBox(wide, height);
+        layout_inline_block_node_as(node, x, y, available_width, mode)
+    })
 }
 
 /// `node` laid out again as an item of a column that made it so large. (Not in
-/// such a layout, unless it is empty.)
+/// such a layout.)
 pub(super) fn layout_in_size(
     node: &StyledNode,
     (x, y): (f32, f32),
     available_width: f32,
     (width, height): (f32, f32),
 ) -> Option<LayoutBox> {
-    let lay_out = || {
+    super::reuse::unless_nested(|| {
         let mode = ItemWidth::ExactBox(width, height);
         layout_inline_block_node_as(node, x, y, available_width, mode)
-    };
-    // (One with nothing in it takes no time.)
-    match node.children.is_empty() {
-        true => Some(lay_out()),
-        false => super::reuse::unless_again(lay_out),
-    }
+    })
 }
 
 /// Lays `node` out again, now that its row made it as tall as `laid` is, where
@@ -1871,7 +1909,10 @@ pub(super) fn lay_out_stretched(laid: &mut LayoutBox, node: &StyledNode, availab
         laid.dimensions.content.width,
         laid.dimensions.content.height,
     );
-    if let Some(again) = layout_in_size(node, (outer.x, outer.y), available_width, size) {
+    if let Some(mut again) = layout_in_size(node, (outer.x, outer.y), available_width, size) {
+        // (A `position: relative` moved it already.)
+        let at = outer_rect(&again);
+        super::shift_layout_subtree(&mut again, outer.x - at.x, outer.y - at.y);
         *laid = again;
     }
 }

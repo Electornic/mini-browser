@@ -59,6 +59,7 @@ std::thread_local! {
     static CLAMPED: Cell<bool> = const { Cell::new(false) };
     static MEASURING: Cell<bool> = const { Cell::new(false) };
     static AGAIN: Cell<bool> = const { Cell::new(false) };
+    static WITH_HEIGHT: Cell<bool> = const { Cell::new(false) };
     static FORCED: Cell<Option<bool>> = const { Cell::new(None) };
     static CHANGED: RefCell<Option<Changed>> = const { RefCell::new(None) };
     static UNDER_BLOCKING: Cell<bool> = const { Cell::new(false) };
@@ -137,9 +138,21 @@ pub(super) fn unless_again<R>(layout: impl FnOnce() -> R) -> Option<R> {
     }))
 }
 
-/// Whether that is what is running.
+/// [`unless_again`] for a box that got a height for what is in it to go by: that
+/// may be laid out again in it, once. (More would double the time each level of a
+/// page.)
+pub(super) fn unless_nested<R>(layout: impl FnOnce() -> R) -> Option<R> {
+    if MEASURING.with(Cell::get) || is_again() {
+        return None;
+    }
+    Some(with_flag(&WITH_HEIGHT, true, || {
+        with_flag(&CLAMPED, true, layout)
+    }))
+}
+
+/// Whether either of these is running.
 pub(super) fn is_again() -> bool {
-    AGAIN.with(Cell::get)
+    AGAIN.with(Cell::get) || WITH_HEIGHT.with(Cell::get)
 }
 
 /// Run `layout` (`node`'s children) with "under a clamp" set when `node`

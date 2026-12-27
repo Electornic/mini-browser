@@ -7825,6 +7825,11 @@ fn a_box_with_lines_and_blocks_is_as_wide_as_they_are() {
             "<p></p><video style=\"height: 20px\"></video>".to_string(),
             300.0,
         ),
+        // (What is in it is for one that can't show it.)
+        (
+            "<p></p><video style=\"width: 100%; height: 20px\"><source><i class=s></i></video>".to_string(),
+            300.0,
+        ),
         // (A row counts what is in an item that grows, not what it grows from.)
         (
             "<p></p><div style=\"display: flex; gap: 10px\"><div style=\"flex: 1 1 0; min-width: 0\"><p></p></div><div style=\"flex: 1 1 0; min-width: 0\"><p></p></div></div>".to_string(),
@@ -7875,6 +7880,14 @@ fn a_fitted_box_is_as_tall_as_its_last_width_makes_it() {
         ),
         (
             "<div><div style=\"padding-top: 50%\"></div></div>".to_string(),
+            70.0,
+        ),
+        // (A row whose items share its room: each square is half of it.)
+        (
+            format!(
+                "<div style=\"display: flex\">{0}{0}</div>",
+                "<div style=\"flex: 1\"><div style=\"aspect-ratio: 1\"></div></div>"
+            ),
             70.0,
         ),
     ] {
@@ -7934,14 +7947,54 @@ fn an_item_that_got_lower_lays_out_what_is_in_it_again() {
             assert!(fits, "{html}: {t:?}");
         }
     }
-    // One that a row makes as tall as the next one knows that height.
-    let tall = "<p style=\"height: 120px\"></p>";
-    for around in [
-        "display: flex",
-        "display: grid; grid-template-columns: 1fr 1fr",
+    // In a column that is as tall as what is in it an item is as wide as that:
+    // at the width of its ratio a picture in it would be taller.
+    let html = "<div style=\"display: flex; flex-direction: column; align-items: center; width: 400px\"><div id=t style=\"flex: 1; aspect-ratio: 2\"><div style=\"width: 20px; height: 10px\"></div><div style=\"padding-top: 100%\"></div></div><p id=l></p></div>";
+    for layout in both_ways(html, css) {
+        let (t, l) = (rects(&layout, "t")[0], rects(&layout, "l")[0]);
+        assert!(close(t.width, 20.0) && close(l.y, 30.0), "{t:?} {l:?}");
+    }
+    // What got lower is as wide as what is a share of that.
+    let html = "<div style=\"display: flex; flex-direction: column; align-items: center; width: 400px; height: 300px\"><div id=t style=\"height: 100%; min-height: 0\"><div style=\"height: 100%; aspect-ratio: 1\"></div></div><p style=\"height: 100px; flex: none\"></p></div>";
+    for layout in both_ways(html, css) {
+        let t = rects(&layout, "t")[0];
+        assert!(close(t.width, 200.0) && close(t.x, 100.0), "{t:?}");
+    }
+    // Where a row makes it so tall, its place and its edges stay.
+    for (around, card, x, width) in [
+        (
+            "display: flex; height: 100px",
+            "position: relative; left: 10%; width: 60px",
+            40.0,
+            60.0,
+        ),
+        (
+            "display: grid; grid-template-columns: 300px; grid-template-rows: 100px",
+            "width: 100px; padding-left: 10%",
+            30.0,
+            70.0,
+        ),
     ] {
         let html = format!(
-            "<div style=\"{around}\"><div style=\"flex: 1; display: flex; flex-direction: column; align-items: center\"><div id=t style=\"flex: 1; aspect-ratio: 1\"></div><p></p></div>{tall}</div>"
+            "<div style=\"width: 400px; {around}\"><div id=c style=\"display: flex; flex-direction: column; align-items: center; {card}\"><div id=t style=\"flex: 1; min-height: 0; aspect-ratio: 1\"></div></div></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let (c, t) = (rects(&layout, "c")[0], rects(&layout, "t")[0]);
+            assert!(close(c.x, x) && close(c.width, width), "{html}: {c:?}");
+            assert!(close(t.width, 100.0), "{html}: {t:?}");
+        }
+    }
+    // One that a row makes as tall as the next one knows that height.
+    let tall = "<p style=\"height: 120px\"></p>";
+    let filling = "<p style=\"width: 100%; height: 100%\"></p>";
+    for (around, inside) in [
+        ("display: flex", ""),
+        ("display: flex", filling),
+        ("display: grid; grid-template-columns: 1fr 1fr", ""),
+        ("display: grid; grid-template-columns: 1fr 1fr", filling),
+    ] {
+        let html = format!(
+            "<div style=\"{around}\"><div style=\"flex: 1; display: flex; flex-direction: column; align-items: center\"><div id=t style=\"flex: 1; aspect-ratio: 1\">{inside}</div><p></p></div>{tall}</div>"
         );
         for layout in both_ways(&html, css) {
             let t = rects(&layout, "t")[0];
