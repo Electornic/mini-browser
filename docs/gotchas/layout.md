@@ -72,7 +72,8 @@
   (`<div>` 아이템은 이미 그렇다).
 - 격자 아이템의 `align-self`·`justify-self`(없으면 `place-self`, 상자의 `*-items`, `place-items` 차례)는 옛 경로가 읽는다
   (`place_in_its_area`), 열 전체는 `justify-content` 가 놓는다(`place_of_the_columns`, `space-*` 는 아직): 안 읽으면 그림 위에 겹친 배지와 캡션이 칸 전체로 늘어나 그림을 덮는다. 새 경로(자식에 `<div>` 같은
-  블록이 있는 격자)는 taffy 에 넘긴다. 다만 글만 든 아이템은 거기서 칸만큼 넓은 채로 남는다. 두 낱말로 쓴 `place-items: center start` 는 버려진다. `auto` 옆 여백은
+  블록이 있는 격자)는 링크·`<span>`·`<label>` 인 격자만 taffy 에 넘긴다(`justify_self_value`; `place-*` 는 상자 트리가 긴 이름으로 푼다). 모든 상자에 넘기지 말 것: taffy 는 격자가 아닌
+  보통 블록에서도 `justify-self` 를 읽어 줄인다. `<div>` 격자는 전처럼 칸만큼 넓다. 두 낱말로 쓴 `place-items: center start` 는 버려진다. `auto` 옆 여백은
   맞춤보다 먼저다. 아이템을 옮길 때는 지금 자리가 아니라 놓은 자리에서 잰다: `position: relative` 가 이미 옮겨 놓았다. 높이를 적은 격자의
   `auto` 행은 늘어나지 않아, 한 줄짜리는 위에 놓인다.
 - 이렇게 줄 위에 놓는 flex·grid 상자 안의 인라인은 항목이라 쓴 폭을 지킨다(`box_tree.rs` 7. 그 태그가 항목·float 이면 이미 flex 상자라 뺀다. 자라거나 `flex-basis` 가 있는 항목의 `width: 0`·`1%`·`60px` 는 시작 크기일 뿐이라 인라인으로 두고, `33%` 같은 행의 몫과 `flex-basis` 와 같은 폭은 블록으로 한다). 흐름 밖 상자와 float 의 폭도 그대로다:

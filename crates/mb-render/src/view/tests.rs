@@ -1778,6 +1778,42 @@ fn a_table_cell_is_no_boundary() {
     assert!(!partial_view(&page(""), &page("wide"), css).is_partial());
 }
 
+/// What is left of a grid's height goes to its rows on top of what is in them.
+#[test]
+fn a_box_in_a_row_that_gets_a_share_of_what_is_left_holds_no_boundary() {
+    let css = ".g { display: grid; grid-template-columns: minmax(0, 1fr); height: 200px } \
+               .c { overflow: hidden } .half { height: 100px } .low { height: 40px } p { margin: 0 }";
+    let outcome = |rows: &str, class: &str| {
+        let grid = |class: &str| {
+            format!(
+                r#"<html><body><div class="g" style="{rows}"><div class="c"><div class="{class}"><p>x</p></div></div>
+                   <div class="c"><p>x</p></div></div></body></html>"#
+            )
+        };
+        partial_view(&grid(""), &grid(class), css)
+    };
+    for rows in [
+        "",
+        "align-content: baseline",
+        "grid-template-rows: auto auto",
+        "grid-template-rows: auto .5fr",
+    ] {
+        // Also where that is now as tall as the row was.
+        for class in ["low", "half"] {
+            let PartialOutcome::Whole(reason) = outcome(rows, class) else {
+                panic!("{rows} {class}");
+            };
+            assert!(
+                reason.contains("share") || rows.contains("fr"),
+                "{rows} {class}: {reason}"
+            );
+        }
+    }
+    // One row alone gets all of it, whatever is in it.
+    assert!(outcome("grid-template-rows: auto 60px", "low").is_partial());
+    assert!(outcome("grid-template-rows: 60px auto; align-content: normal", "").is_partial());
+}
+
 #[test]
 fn a_width_that_gives_way_to_its_content_holds_no_boundary() {
     let css = ".f { display: flex; width: 200px } .room { width: 700px } .i { width: 300px } \

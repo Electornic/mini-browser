@@ -8799,8 +8799,27 @@ fn what_is_in_a_flex_link_or_button_is_where_it_is_in_its_box() {
             [284.0, -4.0, 20.0, 20.0],
         ),
         (
-            format!("<div style=\"display: grid; place-items: center\">{icon}<div>Name</div></div>"),
+            format!("<a style=\"display: grid; place-items: center\">{icon}<div>Name</div></a>"),
             [140.0, 0.0, 20.0, 20.0],
+        ),
+        // Up and down, too, whatever is in the item.
+        (
+            format!("<a style=\"display: grid\"><img height=100 width=300 style=\"grid-area: 1/1\"><div id=t style=\"grid-area: 1/1; place-self: center\"><p>Name</p></div></a>"),
+            [(300.0 - name) / 2.0, 40.0, name, 20.0],
+        ),
+        (
+            format!("<a style=\"display: grid; align-items: end; justify-items: right\"><img height=100 width=300 style=\"grid-area: 1/1\"><div id=t style=\"grid-area: 1/1\">Name</div></a>"),
+            [300.0 - name, 80.0, name, 20.0],
+        ),
+        // A `<video>` gets no wider than the room there is.
+        (
+            "<a style=\"display: grid; width: 150px; justify-items: center\"><div id=t><video style=\"width: 100%; height: 20px\"></video><p>x</p></div></a>".into(),
+            [0.0, 0.0, 150.0, 40.0],
+        ),
+        // A block isn't put anywhere by what is said to a grid.
+        (
+            "<div style=\"justify-items: center\"><div id=t style=\"justify-self: center\"><p>Name</p></div></div>".into(),
+            [0.0, 0.0, 300.0, 20.0],
         ),
         // A link that `max-width` makes narrower than its line.
         (

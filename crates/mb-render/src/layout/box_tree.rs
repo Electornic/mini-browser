@@ -65,6 +65,10 @@
 //    read (`min-content`, `max-width: max-content`) is `fit-content` for it,
 //    and what `align` says (HTML §15.3.3, "align descendants") is in its margins.
 //
+// 10. The `place-*` shorthands of such a link that is a grid, and of its items,
+//    are said as the longhands they are of: those are what taffy is told of.
+//    (On a line `text-align` put its pictures where they go.)
+//
 // The tree is fixed up in place when layout owns it (the per-frame view —
 // compat round 6 3a; before, any of them meant a deep copy of the whole
 // tree, most of round 5's enwiki regression), and copied only when a caller
@@ -365,6 +369,9 @@ fn fix_items_of_inline_tags(root: &mut StyledNode) {
             wrap_texts(node);
             fit_pictures(node);
         }
+        if is_grid_container(node) && super::inline::is_link_like_flex_box(node) {
+            say_where_items_go(node);
+        }
         let holds_boxes = has_items && !is_a_line;
         let align = align_of_blocks_in(node, align);
         for child in &mut node.children {
@@ -408,6 +415,25 @@ fn align_of_blocks_in(node: &StyledNode, outer: Option<BlockAlign>) -> Option<Bl
         BlockAlign::Right => "right",
     };
     own.filter(|_| keyword(node, "text-align") == Some(holds))
+}
+
+/// 10 on the grid `node`.
+fn say_where_items_go(node: &mut StyledNode) {
+    fn say(node: &mut StyledNode, both: &str, each: [&str; 2]) {
+        let Some(place) = keyword(node, both).map(String::from) else {
+            return;
+        };
+        for name in each {
+            if matches!(keyword(node, name), None | Some("auto")) {
+                set(node, name, &place);
+            }
+        }
+    }
+    say(node, "place-items", ["align-items", "justify-items"]);
+    say(node, "place-content", ["align-content", "justify-content"]);
+    for child in &mut node.children {
+        say(child, "place-self", ["align-self", "justify-self"]);
+    }
 }
 
 /// 9 on the link `node`.

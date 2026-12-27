@@ -180,6 +180,10 @@ fn parse_track_list_or_none<'i>(input: &mut CssParser<'i>) -> Result<Value, Pars
 /// `[ row | column ] || dense`, as `row`, `column dense`, …
 pub(super) fn parse_grid_auto_flow<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseError> {
     let (mut along, mut dense) = (None, false);
+    if input.is_exhausted() {
+        let at = input.position().byte_index();
+        return Err(ParseError::new(at, "grid-auto-flow says nothing"));
+    }
     while !input.is_exhausted() {
         let at = input.position().byte_index();
         let word = input

@@ -121,9 +121,6 @@ pub fn to_taffy_style(node: &StyledNode) -> Style {
     style.grid_auto_flow = grid_auto_flow_value(node);
     style.grid_template_columns = grid_template(node.value("grid-template-columns"));
     style.grid_template_rows = grid_template(node.value("grid-template-rows"));
-    // (Only what is in a grid or is one reads these.)
-    style.justify_items = along(node, "justify-items", "place-items").unwrap_or(AlignItems::NORMAL);
-    style.justify_self = along(node, "justify-self", "place-self");
     if let Some(Value::TrackList(list)) = node.value("grid-auto-columns")
         && list.calcs.is_empty()
     {
@@ -196,10 +193,21 @@ fn flex_wrap_value(node: &StyledNode) -> FlexWrap {
     }
 }
 
-/// What `own`, or the shorthand `both`, says of where items go.
-fn along(node: &StyledNode, own: &str, both: &str) -> Option<AlignItems> {
-    let value = node.value(own).or_else(|| node.value(both));
-    keyword(value).and_then(parse_align_items)
+/// Where in its columns `child` of the grid `node` goes, if it isn't stretched
+/// over them. (Only said of an `<a>` that is a grid so far. On a `<div>` it has
+/// to hold for each kind of item, and taffy reads it on a block, too.)
+fn justify_self_value(node: &StyledNode, child: &StyledNode) -> Option<AlignItems> {
+    if !super::grid::is_grid_container(node) || !super::inline::is_link_like_flex_box(node) {
+        return None;
+    }
+    let says = |node: &StyledNode, name: &str| match keyword(node.value(name))? {
+        "left" => Some(AlignItems::START),
+        "right" => Some(AlignItems::END),
+        place => parse_align_items(place),
+    };
+    says(child, "justify-self")
+        .or_else(|| says(node, "justify-items"))
+        .filter(|place| !place.is_stretch_or_normal())
 }
 
 fn align_items_value(node: &StyledNode) -> Option<AlignItems> {
@@ -2910,6 +2918,7 @@ fn fits_its_content(container: &StyledNode, child: &StyledNode, is_fitted: bool)
     inherits
         || !super::fills_its_room(child)
             && (is_column && (super::flex::wraps(container) || aligned())
+                || justify_self_value(container, child).is_some()
                 || (is_column || is_grid) && (is_auto("margin-left") || is_auto("margin-right")))
 }
 
@@ -2929,7 +2938,7 @@ fn fit_item(
     if !(super::flex::is_column_flex(node) || in_grid)
         || super::flex::wraps(node)
         || !IS_FITTED.get()
-        || is_stretched(node, child)
+        || is_stretched(node, child) && justify_self_value(node, child).is_none()
         || super::fills_its_room(child)
         || says_a_length(child, "width")
     {
@@ -3441,6 +3450,19 @@ fn build_taffy_node(
                     {
                         style.item_is_replaced = true;
                         tree.set_style(id, style).ok()?;
+                    }
+                    if let Some(place) = justify_self_value(node, child)
+                        && let Ok(mut style) = tree.style(id).cloned()
+                    {
+                        style.justify_self = Some(place);
+                        tree.set_style(id, style).ok()?;
+                        if let Some(boundary) = tree.get_node_context(id) {
+                            let fills = with_containing_block_height(children_height, || {
+                                fills_a_block(boundary)
+                            });
+                            let fits = fills && !super::fills_its_room(child);
+                            boundary.fits_in_column.set(fits);
+                        }
                     }
                     if display_value(node) == Display::Flex
                         && let Some(boundary) = tree.get_node_context(id)
