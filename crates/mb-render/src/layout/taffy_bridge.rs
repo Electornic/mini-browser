@@ -378,8 +378,13 @@ fn automatic_border_min(item: &StyledNode) -> Option<f32> {
 /// `<video>` that says no width is as wide as its column in a grid.
 #[inline(never)]
 fn automatic_border_min_in(node: &StyledNode, item: &StyledNode) -> Option<f32> {
+    let has_none = super::min_content::says_no_width(item);
+    if has_none && is_row_flex(node) && has_percent(item, "max-width") {
+        // ([`size_picture_of_a_share`] does.)
+        return None;
+    }
     let width = automatic_border_min(item)?;
-    if is_row_flex(node) || !super::min_content::says_no_width(item) {
+    if is_row_flex(node) || !has_none {
         return Some(width);
     }
     Some(super::min_content::limited(item, 0.0) + edges_size(item).width)
@@ -1281,6 +1286,7 @@ pub(super) fn layout_via_taffy(
     let mut fitted = FITTED.replace(outer_fitted);
     let mut wanted = std::mem::take(&mut fitted.wanted);
     let root_id = root_id?;
+    give_least_widths(&mut tree, &mut held, &fitted);
     // The document element establishes the initial block formatting
     // context: its margins never collapse with its children's (CSS 2.1
     // 8.3.1), so `<body>`'s margin stays inside `<html>` and the page height
@@ -1797,8 +1803,8 @@ struct Held {
     widest: Option<(f32, f32)>,
     /// The share of its container that it is at most (its `max-width`).
     share: Option<f32>,
-    /// How many times it was held: again where the container is narrower now.
-    turns: u8,
+    /// Whether it is yet to get that least width ([`give_least_widths`]).
+    waits: bool,
 }
 
 impl Held {
@@ -1822,6 +1828,70 @@ impl Held {
         }
         Some(room)
     }
+}
+
+/// Gives those of `held` that wait for it their least width. Taffy counts that
+/// for how wide the row around is where it looks at what is in there, and it is
+/// nothing there (CSS Sizing 3 §5.2.2): one in such a row stays without.
+fn give_least_widths(tree: &mut TaffyTree<NodeBoundary>, held: &mut Vec<Held>, fitted: &Fitted) {
+    let mut known = std::collections::HashMap::new();
+    held.retain_mut(|item| {
+        if !std::mem::take(&mut item.waits) {
+            return true;
+        }
+        let row = tree.parent(item.id);
+        if !row.is_some_and(|row| ignores_its_content(tree, row, fitted, &mut known)) {
+            return false;
+        }
+        let Ok(mut style) = tree.style(item.id).cloned() else {
+            return false;
+        };
+        // (Taffy adds the edges of a content box.)
+        let outside = match (style.box_sizing, item.widest) {
+            (BoxSizing::ContentBox, Some((px, _))) => px,
+            _ => 0.0,
+        };
+        style.min_size.width = LengthPercentageAuto::length(item.least - outside);
+        tree.set_style(item.id, style).is_ok()
+    });
+}
+
+/// Whether how wide the box `id` is doesn't come from what is in it.
+fn ignores_its_content(
+    tree: &TaffyTree<NodeBoundary>,
+    id: NodeId,
+    fitted: &Fitted,
+    known: &mut std::collections::HashMap<NodeId, bool>,
+) -> bool {
+    let mut seen = Vec::new();
+    let mut below = id;
+    let answer = loop {
+        if let Some(answer) = known.get(&below) {
+            break *answer;
+        }
+        seen.push(below);
+        let (Some(above), Ok(own)) = (tree.parent(below), tree.style(below)) else {
+            break true;
+        };
+        let Ok(around) = tree.style(above) else {
+            break false;
+        };
+        let says_width = !own.size.width.is_auto();
+        let is_row = shares_its_width(tree, above);
+        // (An item of a row says what it starts from and its least width.)
+        let is_item = around.display == Display::Flex
+            && !own.min_size.width.is_auto()
+            && (says_width || !own.flex_basis.is_auto());
+        if fitted.containers.contains(&below) && !says_width || is_row && !is_item {
+            break false;
+        }
+        if !is_row && own.size.width.into_option().is_some() {
+            break true;
+        }
+        below = above;
+    };
+    known.extend(seen.into_iter().map(|id| (id, answer)));
+    answer
 }
 
 /// The side padding and borders of `layout`.
@@ -2522,8 +2592,6 @@ fn hold_by_container(
     let mut seen = HashSet::new();
     let mut done = HashSet::new();
     let mut changed = false;
-    // Those of a share in px: what is around them may get narrower with them.
-    let mut in_px_of_a_share = HashMap::new();
     // Those that get so many px: what is around them would get narrower with
     // them, though they have all its room.
     let mut in_px = Vec::new();
@@ -2580,10 +2648,7 @@ fn hold_by_container(
                         Some((_, share)) if style.box_sizing == BoxSizing::ContentBox => {
                             LengthPercentageAuto::percent(share)
                         }
-                        Some(_) => {
-                            in_px_of_a_share.insert(*id, room);
-                            LengthPercentageAuto::length(room.max(0.0))
-                        }
+                        Some(_) => LengthPercentageAuto::length(room.max(0.0)),
                         None => LengthPercentageAuto::percent(1.0),
                     };
                 }
@@ -2601,14 +2666,6 @@ fn hold_by_container(
             changed |= tree.set_style(*id, style).is_ok();
         }
         done.insert(*id);
-    }
-    for item in held.iter_mut() {
-        if item.turns < 6
-            && let Some(room) = in_px_of_a_share.get(&item.id)
-        {
-            (item.least, item.turns) = (*room, item.turns + 1);
-            done.remove(&item.id);
-        }
     }
     if changed || which == Hold::Shares {
         held.retain(|item| !done.contains(&item.id));
@@ -2899,7 +2956,7 @@ fn fit_item(
                     fits: true,
                     widest: None,
                     share: None,
-                    turns: 0,
+                    waits: false,
                 };
                 HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
             }
@@ -2986,7 +3043,7 @@ fn fit_item(
             fits: true,
             widest: widest_held,
             share,
-            turns: 0,
+            waits: false,
         };
         HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
     }
@@ -3111,7 +3168,12 @@ fn size_picture_of_a_share(
     let is_player = super::min_content::says_no_width(child);
     // (Another one that is measured is as narrow as that already.)
     let is_measured = !is_native && !says_width;
+    let own = match super::min_content::is_player(child) {
+        true => super::min_content::width_of_a_player(child),
+        false => Some(super::min_content::own_width_of_a_picture(child)),
+    };
     if style.aspect_ratio.is_some() && !is_player
+        || own.is_none()
         || !is_player && (shares == [None; 2] || shares[0].is_none() && is_measured)
     {
         return Some(());
@@ -3124,16 +3186,20 @@ fn size_picture_of_a_share(
         false => content_box_extra(child),
     };
     let mut width = match shares[0] {
-        Some(_) => super::min_content::own_width_of_a_picture(child),
+        Some(_) => own.unwrap_or_default(),
         None => super::min_content::automatic_min_width(child, 0.0),
     };
     width += edges - outside;
     if max.tag() == taffy::CompactLength::LENGTH_TAG {
         width = width.min(max.value());
     }
-    style.min_size.width = LengthPercentageAuto::length(width);
-    tree.set_style(id, style).ok()?;
-    let Some(part) = shares.into_iter().flatten().reduce(f32::min) else {
+    let part = shares.into_iter().flatten().reduce(f32::min);
+    let waits = part.is_some() && shares[0].is_none();
+    if !waits {
+        style.min_size.width = LengthPercentageAuto::length(width);
+        tree.set_style(id, style).ok()?;
+    }
+    let Some(part) = part else {
         return Some(());
     };
     let item = Held {
@@ -3143,7 +3209,7 @@ fn size_picture_of_a_share(
         fits: false,
         widest: Some((beside, part)),
         share: None,
-        turns: 0,
+        waits,
     };
     HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
     Some(())
@@ -3186,7 +3252,7 @@ fn size_button(
         fits: false,
         widest: Some((content_box_extra(child), shares[0].min(shares[1]))),
         share: None,
-        turns: 0,
+        waits: false,
     };
     HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
     Some(())
@@ -3449,7 +3515,7 @@ fn build_taffy_node(
                                 fits: false,
                                 widest: None,
                                 share: None,
-                                turns: 0,
+                                waits: false,
                             };
                             HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
                         }

@@ -7488,6 +7488,51 @@ fn a_picture_is_its_share_of_a_row_that_narrows() {
     }
 }
 
+/// What is beside a `<video>`, or around it, has the room that leaves.
+#[test]
+fn a_player_is_no_wider_than_it_says_in_a_row() {
+    let css = "* { margin: 0 } .r, .r div { display: flex }";
+    for (html, x) in [
+        // Its height is so much of the row's.
+        (
+            r#"<div style="height: 600px"><div class=r style="height: 200px; width: 800px"><video style="height: 100%; aspect-ratio: 2"></video><p id=t>Hi</p></div></div>"#,
+            400.0,
+        ),
+        (
+            r#"<div style="height: 600px"><div class=r style="height: 200px; width: 800px"><div style="height: 100%"><video style="height: 100%; aspect-ratio: 2"></video></div><p id=t>Hi</p></div></div>"#,
+            400.0,
+        ),
+        // It says how wide and how tall it is, and a ratio.
+        (
+            r#"<div class=r style="width: 800px"><video width=640 height=360 style="max-width: 100%; aspect-ratio: 16/9"></video><p id=t style="width: 400px">Hi</p></div>"#,
+            640.0,
+        ),
+        // The row in the row is as narrow as the other one leaves it.
+        (
+            r#"<div class=r style="width: 400px"><div><video style="max-width: 100%"></video></div><p id=t style="flex: none; width: 300px">Hi</p></div>"#,
+            100.0,
+        ),
+        (
+            r#"<div class=r style="width: 400px"><div><object data=a.svg style="max-width: 100%"></object></div><p id=t style="flex: none; width: 300px">Hi</p></div>"#,
+            100.0,
+        ),
+        (
+            r#"<div class=r style="width: 400px"><div style="width: 80%"><video style="max-width: 100%"></video></div><p id=t style="flex: none; width: 300px">Hi</p></div>"#,
+            100.0,
+        ),
+        // It starts from a basis narrower than itself.
+        (
+            r#"<div class=r style="width: 600px"><div><video style="flex: 0 0 200px; height: 200px; aspect-ratio: 2; max-width: 50%"></video></div><p id=t>Hi</p></div>"#,
+            400.0,
+        ),
+    ] {
+        for layout in both_ways(html, css) {
+            let t = rects(&layout, "t")[0].x;
+            assert!(close(t, x), "{html}: {t}");
+        }
+    }
+}
+
 /// In a grid it is as wide as its column.
 #[test]
 fn a_player_is_as_wide_as_its_column() {

@@ -347,6 +347,19 @@ pub(crate) fn width_by_its_ratio(node: &StyledNode, height: f32, base: f32) -> O
     Some(width.clamp(0.0, MAX_CSS_LENGTH))
 }
 
+/// The content width that the height limits of a box give it through its ratio
+/// where it would be `width` wide. `None` where they are no limit to that.
+pub(crate) fn width_by_height_limits(node: &StyledNode, width: f32) -> Option<f32> {
+    let ratio = aspect_ratio(node)?;
+    let height = if ratio_holds_for_border_box(node) {
+        ((width + horizontal_edges(node, 0.0)) / ratio - vertical_edges(node, 0.0)).max(0.0)
+    } else {
+        width / ratio
+    };
+    let limited = super::clamp_height(node, height);
+    ((limited - height).abs() > 0.01).then(|| width_by_its_ratio(node, limited, 0.0))?
+}
+
 /// The used content height of a box sized by its ratio (`ratio_height`)
 /// whose content laid out `content` tall: the automatic minimum
 /// (`min-height: auto`, a box that isn't a scroll container) lets content

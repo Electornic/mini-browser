@@ -59,12 +59,10 @@ pub(super) fn automatic_min_width_of(
     }
     let declared = content_width_value(node, "width", containing_width);
     let width = if is_player(node) {
-        // (Its height, or a limit of that, and its ratio say another one.)
-        let own = || {
-            super::ratio_content_width(node, 0.0)
-                .unwrap_or_else(|| super::transfer_height_limits(node, PLAYER_WIDTH))
-        };
-        declared.map_or_else(own, |width| width.min(PLAYER_WIDTH))
+        let own = width_of_a_player(node);
+        declared.map_or(own.unwrap_or(0.0), |width| {
+            width.min(own.unwrap_or(PLAYER_WIDTH))
+        })
     } else if is_replaced(node) && has_percent(node, "width") {
         // The percentage doesn't make it keep more than its own width.
         natural.unwrap_or(0.0).min(declared.unwrap_or(0.0))
@@ -231,6 +229,21 @@ pub(super) fn natural_width(node: &StyledNode) -> Option<f32> {
 
 /// How wide a `<video>` is that hasn't said.
 const PLAYER_WIDTH: f32 = 300.0;
+
+/// How wide the player `node` is by itself: its height, or a limit of that, and
+/// its ratio say another width. `None` where that is so much of a height that
+/// isn't known here.
+pub(super) fn width_of_a_player(node: &StyledNode) -> Option<f32> {
+    let has_share = ["height", "min-height", "max-height"]
+        .iter()
+        .any(|name| has_percent(node, name));
+    if has_share && super::aspect_ratio(node).is_some() {
+        return None;
+    }
+    super::ratio_content_width(node, 0.0)
+        .or_else(|| super::properties::width_by_height_limits(node, PLAYER_WIDTH))
+        .or(Some(PLAYER_WIDTH))
+}
 
 /// Whether `node` is replaced, but laid out as a box with nothing in it. (An
 /// `<object>` with no `data`, or an empty one, is a box of what is in it.)
@@ -483,11 +496,13 @@ fn wrapped_item_min(item: &StyledNode) -> f32 {
 /// as it is by itself there.
 fn outer_min_of_item(item: &StyledNode) -> f32 {
     let width = outer_min_of(item, content_min);
-    if !says_no_width(item) || gives_way(item) {
+    // (A percentage makes it as narrow as nothing here, as in [`gives_way`].)
+    if !says_no_width(item) || has_percent(item, "max-width") {
         return width;
     }
     let (left, right) = edges(item);
-    width.max(left + automatic_min_width(item, 0.0) + right)
+    let own = width_of_a_player(item).unwrap_or(0.0);
+    width.max(left + limited(item, own) + right)
 }
 
 /// Whether `node` is a [player](is_player) that says no width.
@@ -625,7 +640,7 @@ fn outer_min_of(node: &StyledNode, content_min: impl Fn(&StyledNode) -> f32) -> 
     if is_display_none(node) || is_out_of_flow(node) || is_layout_whitespace_text(node) {
         return 0.0;
     }
-    if gives_way(node) {
+    if gives_way(node) || is_player(node) && has_percent(node, "max-width") {
         // (Not below a px `min-width`, CSS Sizing 3 §5.2.2.)
         let least = limited(node, 0.0);
         let (left, right) = edges(node);
