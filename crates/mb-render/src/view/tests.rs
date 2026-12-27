@@ -1844,6 +1844,24 @@ fn a_width_that_gives_way_to_its_content_holds_no_boundary() {
         partial_view(&views("99"), &views("1,234,567,890"), &css);
         partial_view(&views("12,345,678,900"), &views("99"), &css);
     }
+    // A link that is a flex or grid box fills its line, a button doesn't.
+    let css =
+        ".c { overflow: hidden; white-space: nowrap } .c div { height: 20px } li { width: 300px }";
+    for display in ["flex", "grid", "flex; flex-direction: column"] {
+        for (tag, holds) in [("a", true), ("label", true), ("button", false)] {
+            let item = |text: &str| {
+                format!(
+                    r#"<html><body><ul><li><{tag} style="display: {display}"><i>1</i><div class="c"><div>{text}</div></div></{tag}></li></ul></body></html>"#
+                )
+            };
+            let outcome = partial_view(&item("Loading"), &item("Seoul to Busan by train"), css);
+            assert!(
+                holds || !outcome.is_partial(),
+                "{tag} {display}: {outcome:?}"
+            );
+            partial_view(&item("Seoul to Busan by train"), &item("Loading"), css);
+        }
+    }
     // A grid item with a px width makes its column that wide, whatever is in
     // it (in a cell the legacy layout places the grid).
     let css = "td { width: 200px } .g { display: grid; grid-template-columns: 1fr 1fr; width: 200px } \

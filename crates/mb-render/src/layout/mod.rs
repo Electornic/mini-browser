@@ -633,6 +633,9 @@ pub(super) fn intrinsic_height(node: &StyledNode) -> f32 {
         // Bare text in a flex or grid container: its glyph row, or its line
         // when that is lower. Not the whole line: what stands in the way is in
         // docs/gotchas/layout.md. (Several rows: `intrinsic_height_at`.)
+        NodeType::Text(_) if node.specified_values.contains_key(box_tree::OWN_LINE) => {
+            inline_line_height_px(node)
+        }
         NodeType::Text(_) => crate::render::raster::glyph_row(inline::inline_font_size(node))
             .min(inline_line_height_px(node)),
         // Images also get a default height so the renderer has an area to paint into.

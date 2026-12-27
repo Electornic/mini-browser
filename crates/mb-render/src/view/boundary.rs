@@ -238,7 +238,9 @@ fn width_from_outside(
     }
     match &parent.box_type {
         // A block in block flow fills its container's width.
-        layout::BoxType::BlockNode(_) => width_from_outside(parent, above, grids),
+        layout::BoxType::BlockNode(block) => {
+            !is_on_a_line(block) && width_from_outside(parent, above, grids)
+        }
         // A grid item stretches over its columns, whose sizes ignore content.
         layout::BoxType::GridNode(grid) => {
             *grids
@@ -387,6 +389,12 @@ fn is_as_wide_as_its_text(node: &style::StyledNode) -> bool {
     layout::is_splittable_inline(node) && !layout::is_out_of_flow(node)
 }
 
+/// Whether `block`, the node of a box that is laid out as a block, is a flex or
+/// grid box on a line, as wide as what is in it: a `<button>`.
+fn is_on_a_line(block: &style::StyledNode) -> bool {
+    layout::is_flex_or_grid_container(block)
+}
+
 /// Why what is in `layout_box` can change its width all the same, though
 /// `node` says how many px it is wide.
 fn px_width_miss(
@@ -473,6 +481,9 @@ fn width_miss(
         return Some("inline-level or table (shrink-to-fit width)");
     }
     match &parent.box_type {
+        layout::BoxType::BlockNode(block) if is_on_a_line(block) => {
+            Some("its parent is as wide as what is in it")
+        }
         layout::BoxType::BlockNode(_) => (!width_from_outside(parent, above, grids))
             .then_some("its parent's width is not from outside"),
         layout::BoxType::GridNode(grid) => {

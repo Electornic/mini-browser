@@ -597,6 +597,15 @@ pub(super) fn layout_inline_run(
 pub(super) fn is_inline_node(node: &StyledNode) -> bool {
     match node.value("display") {
         Some(Value::Keyword(keyword)) if keyword == "block" => return false,
+        Some(Value::Keyword(keyword)) if keyword == "flex" || keyword == "grid" => {
+            // An `<a>` that is one is a block-level box, as a `<div>` is (CSS
+            // Display 3 §2.1): it fills its container. But one with a `<br>`
+            // right in it stays on a line: a text with a `<br>` is one item, and
+            // here each would be an item of its own, beside the one before.
+            if !is_atomic_tag(node) && !node.children.iter().any(is_forced_break) {
+                return false;
+            }
+        }
         // inline-block participates in inline flow (sits on a line) but is sized
         // and laid out internally like a block — that dispatch happens later.
         Some(Value::Keyword(keyword))
@@ -606,7 +615,11 @@ pub(super) fn is_inline_node(node: &StyledNode) -> bool {
         }
         _ => {}
     }
+    is_inline_by_its_tag(node)
+}
 
+/// What [`is_inline_node`] says of a node without a `display`.
+fn is_inline_by_its_tag(node: &StyledNode) -> bool {
     match &node.node_type {
         // Comments never reach the styled tree (style_tree_inner skips them).
         NodeType::Comment(_) | NodeType::DocumentFragment => false,
@@ -664,6 +677,24 @@ pub(super) fn is_inline_node(node: &StyledNode) -> bool {
                 | "wbr"
         ),
     }
+}
+
+/// Whether `node` is an `<a>`, a `<span>` or another inline tag that is a flex or
+/// grid box, and not on a line.
+pub(super) fn is_link_like_flex_box(node: &StyledNode) -> bool {
+    super::is_flex_or_grid_container(node)
+        && !is_inline_node(node)
+        && is_inline_by_its_tag(node)
+        && !is_atomic_tag(node)
+}
+
+/// Whether the tag of `node` is a box on a line whatever is in it: a picture, a
+/// field, a `<button>`. (As a flex box it still is one here. Unlike an `<a>`, it
+/// is no wider than what is in it then.)
+fn is_atomic_tag(node: &StyledNode) -> bool {
+    matches!(&node.node_type, NodeType::Element(element)
+        if matches!(element.tag_name.as_str(),
+            "img" | "canvas" | "iframe" | "svg" | "input" | "select" | "textarea" | "button"))
 }
 
 /// The replaced elements the layout sizes on its own (`img`, `canvas`,
@@ -798,7 +829,7 @@ fn block_flow_outer_width(node: &StyledNode, parent_width: f32) -> f32 {
 }
 
 /// Whether an inline laid out as one box has `node` in it as a block. (An
-/// `<a>` with `display: flex` is laid out as an inline there.)
+/// `<a>` with `display: flex` and a `<br>` is laid out as an inline there.)
 fn is_block_in_line(node: &StyledNode) -> bool {
     is_plain_block(node) && !is_inline_node(node)
 }

@@ -45,9 +45,15 @@
 //    (React writes `3<!-- --> items`) stays, at the end of the first. A node
 //    of white space alone makes no box, so its space goes there too.
 //
-// 7. An inline that says a width in an `<a>` or `<label>` with `display:
-//    flex` or `grid` that is laid out as an inline (WPT `wpt-shrink`): it is an
-//    item, so a block.
+// 7. An inline that says a width in a `<button>` with `display: flex` or
+//    `grid`, or an `<a>` that has a `<br>` too (WPT `wpt-shrink`): those are laid
+//    out on a line, but it is an item, so a block.
+//
+// 8. The text right in an `<a>` or `<label>` with `display: flex` or `grid`
+//    that is not an item itself: it is as tall as its line (`OWN_LINE`). Bare
+//    text in another flex or grid container is only a glyph row tall so far
+//    (docs/gotchas/layout.md), but the links of a menu always were as tall as
+//    their `line-height`.
 //
 // The tree is fixed up in place when layout owns it (the per-frame view —
 // compat round 6 3a; before, any of them meant a deep copy of the whole
@@ -169,7 +175,7 @@ fn prepare_root(root: &mut StyledNode) {
             .insert("display".into(), Value::Keyword("block".into()));
     }
     blockify_if_holding_a_block(root);
-    blockify_items_with_a_width(root);
+    fix_items_of_inline_tags(root);
 }
 
 /// One walk, no recursion (page trees can be deep): a `contents` element,
@@ -186,6 +192,7 @@ fn needs_fixups(root: &StyledNode) -> bool {
             || (is_splittable_inline(node) && node.children.iter().any(is_block_level))
             || !trimmed_item_texts(node).is_empty()
             || !items_with_a_width(node).is_empty()
+            || holds_lines_of_its_own(node)
         {
             return true;
         }
@@ -309,9 +316,10 @@ fn prepare_box(node: &mut StyledNode) {
     blockify_if_holding_a_block(node);
 }
 
-/// 7, on the whole tree once the rest is done. A tag that is an item itself, a
-/// float or out of the flow is a flex or grid box, and its items are ones.
-fn blockify_items_with_a_width(root: &mut StyledNode) {
+/// 7 and 8, on the whole tree once the rest is done. A tag that is an item
+/// itself, a float or out of the flow is a flex or grid box, and its items are
+/// ones.
+fn fix_items_of_inline_tags(root: &mut StyledNode) {
     let mut stack = vec![(root, false)];
     while let Some((node, is_box)) = stack.pop() {
         let has_items = is_flex_container(node) || is_grid_container(node);
@@ -323,6 +331,13 @@ fn blockify_items_with_a_width(root: &mut StyledNode) {
                     .insert("display".into(), Value::Keyword("block".into()));
             }
         }
+        if has_items && !is_box && holds_lines_of_its_own(node) {
+            let texts = node.children.iter_mut();
+            for text in texts.filter(|child| matches!(child.node_type, NodeType::Text(_))) {
+                text.specified_values
+                    .insert(OWN_LINE.into(), Value::Number(1.0));
+            }
+        }
         let holds_boxes = has_items && !is_a_line;
         for child in &mut node.children {
             let is_box = holds_boxes || has_float(child) || is_out_of_flow(child);
@@ -331,9 +346,22 @@ fn blockify_items_with_a_width(root: &mut StyledNode) {
     }
 }
 
-/// The inline children that say a width of an `<a>` or `<label>` with `display:
-/// flex` or `grid`. On a line such a tag is laid out as an inline, but what is
-/// in it are items: a width applies to them (css-flexbox §4).
+/// On a text that is a flex or grid item: it is as tall as its line, not as a
+/// glyph row. (8 sets it; no page can.)
+pub(super) const OWN_LINE: &str = " own-line";
+
+/// Whether 8 applies to `node`, if it isn't an item itself.
+fn holds_lines_of_its_own(node: &StyledNode) -> bool {
+    let is_text = |child: &StyledNode| {
+        matches!(child.node_type, NodeType::Text(_)) && !is_layout_whitespace_text(child)
+    };
+    super::inline::is_link_like_flex_box(node) && node.children.iter().any(is_text)
+}
+
+/// The inline children that say a width of a `<button>` with `display: flex` or
+/// `grid`, or of an `<a>` that has a `<br>` too. Such a box is laid out on a line
+/// (`is_inline_node`), but what is in it are items: a width applies to them
+/// (css-flexbox §4).
 fn items_with_a_width(node: &StyledNode) -> Vec<usize> {
     let has_items = is_flex_container(node) || is_grid_container(node);
     if !has_items || !is_inline_node(node) || super::inline::is_inline_block(node) {
@@ -566,7 +594,7 @@ pub(super) mod reference {
         map_webkit_box(&mut copy, root);
         super::trim_item_texts(&mut copy);
         blockify_if_holding_a_block(&mut copy);
-        super::blockify_items_with_a_width(&mut copy);
+        super::fix_items_of_inline_tags(&mut copy);
         Cow::Owned(copy)
     }
 
@@ -584,6 +612,7 @@ pub(super) mod reference {
                 || (is_splittable_inline(node) && node.children.iter().any(is_block_level))
                 || !super::trimmed_item_texts(node).is_empty()
                 || !super::items_with_a_width(node).is_empty()
+                || super::holds_lines_of_its_own(node)
             {
                 return true;
             }

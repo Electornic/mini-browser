@@ -641,9 +641,10 @@ fn compute_content_min(node: &StyledNode) -> f32 {
         .fold(0.0, f32::max)
 }
 
-/// The min-content width of what is in an `<a>` or `<span>` with `display:
-/// flex` on a line. That is laid out as an inline: its children side by side
-/// whatever the direction, up to a `<br>`. `None` for anything else.
+/// The min-content width of what is in a `<button>` with `display: flex`, or an
+/// `<a>` that has a `<br>` too. Those are laid out on a line (`is_inline_node`),
+/// their children side by side whatever the direction, up to a `<br>`. `None` for
+/// anything else.
 pub(super) fn flex_on_a_line_min(node: &StyledNode) -> Option<f32> {
     if !super::flex::is_flex_container(node) || !is_inline_node(node) || is_inline_block(node) {
         return None;
@@ -824,7 +825,7 @@ pub(super) fn least_on_an_unwrapped_line(node: &StyledNode) -> Option<f32> {
     if let Some(content) = flex_on_a_line_min(node) {
         return Some(outer_min_of(node, |_| content));
     }
-    // (An `<a>` that is a grid is laid out as an inline too.)
+    // (A `<button>` that is a grid is laid out on a line too.)
     let is_a_line = is_inline_node(node) && !is_inline_block(node);
     if super::grid::is_grid_container(node) && is_a_line {
         return None;
