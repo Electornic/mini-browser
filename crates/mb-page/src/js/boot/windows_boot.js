@@ -25,6 +25,8 @@
         g.HTMLIFrameElement.prototype, 'contentWindow').get;
     var TypeErrorCtor = TypeError, URLCtor = g.URL, clone = g.structuredClone;
     var Channel = g.MessageChannel, PortCtor = g.MessagePort;
+    var tellPort = PortCtor.prototype.postMessage;
+    var setOnMessage = Object.getOwnPropertyDescriptor(PortCtor.prototype, 'onmessage').set;
     var messageEvent = g.MessageEvent.prototype;
     var isArray = Array.isArray, keysOf = Object.keys, quote = JSON.stringify, parse = JSON.parse;
     var protoOf = Object.getPrototypeOf, objectProto = Object.prototype;
@@ -139,7 +141,11 @@
                     target + "' in a call to 'postMessage'.");
             }
         }
-        return { data: clone(args[0]), target: target, moves: transfer && transfer.length ? transfer : null };
+        return {
+            data: clone(args[0], { transfer: transfer }),
+            target: target,
+            moves: transfer && transfer.length ? transfer : null,
+        };
     }
 
     var NOT_SENT = ['', 'it is over 1 MB', '100 others wait for that window'];
@@ -186,13 +192,13 @@
         }
         if (channel === null) {
             channel = new Channel();
-            channel.port2.onmessage = function () {
+            apply(setOnMessage, channel.port2, [function () {
                 var next = apply(shift, waiting, []);
                 hear(next.data, own, g, next.ports);
-            };
+            }]);
         }
         apply(push, waiting, [{ data: said.data, ports: ports }]);
-        channel.port1.postMessage(null);
+        apply(tellPort, channel.port1, [null]);
     }
 
     function method(target, name, value) {

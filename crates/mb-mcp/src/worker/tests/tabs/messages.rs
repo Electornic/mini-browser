@@ -337,3 +337,71 @@ fn a_page_that_came_after_the_popup_did_not_hear_what_it_said_as_it_loaded() {
         assert_eq!(window.replayed(), Ok(2), "{heard}");
     }
 }
+
+#[test]
+fn a_popups_next_page_that_was_on_its_way_is_heard_in_the_replay() {
+    let answers =
+        "<button onclick=\"window.open('/login')\">Log in</button><a href='/next'>Next</a>
+        <script>window.onmessage = e => e.source.postMessage('Order 7', '*')</script>";
+    let login = "<p>Login</p><form id=f action='/agree'></form><script>
+        setTimeout(() => document.getElementById('f').submit(), 900)</script>";
+    let agree = "<p id=c>Loading</p><script>
+        window.onmessage = e => document.getElementById('c').textContent = e.data;
+        opener.postMessage('ready', '*')</script>";
+    let pages = [
+        ("/", answers),
+        ("/next", answers),
+        ("/login", login),
+        ("/agree|1500", agree),
+        ("/agree?|1500", agree),
+    ];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let mut rx = window.click("Log in");
+    window.reply(&mut rx);
+    let mut rx = window.call(Request::Tabs(TabsAction::Select { tab: 1 }));
+    window.reply(&mut rx);
+    let mut rx = window.click("Next");
+    window.reply(&mut rx);
+    // (Its timer sends it on, behind.)
+    let end = Instant::now() + Duration::from_secs(20);
+    let popup = |window: &mut Window| window.worker.browser().start_tabs().open[1].url.clone();
+    while !popup(&mut window).is_some_and(|url| url.contains("/agree")) {
+        assert!(Instant::now() < end, "it stays");
+        window.frames(20);
+    }
+    window.record("popup-on-its-way");
+    let mut rx = window.call(Request::Tabs(TabsAction::Select { tab: 2 }));
+    let said = window.reply(&mut rx);
+    assert!(said.contains("Order 7"), "{said}");
+    assert_eq!(window.replayed(), Ok(1));
+}
+
+#[test]
+fn a_page_that_was_on_its_way_did_not_hear_what_the_popup_had_said() {
+    let home = "<p>Home</p><button onclick=\"window.open('/chat')\">Chat</button><form id=g action='/chatting'></form>
+        <script>window.onmessage = () => document.getElementById('g').submit()</script>";
+    let chatting = "<p id=p>Chatting</p><script>
+        window.onmessage = () => document.getElementById('p').textContent = 'Another one came'</script>";
+    let chat = "<p>Chat</p><script>opener.postMessage('ready', '*')</script>";
+    let pages = [
+        ("/", home),
+        ("/chat", chat),
+        ("/chatting|900", chatting),
+        ("/chatting?|900", chatting),
+    ];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    window.press("Chat", false);
+    let end = Instant::now() + Duration::from_secs(20);
+    let first = |window: &mut Window| window.worker.browser().start_tabs().open[0].url.clone();
+    while !first(&mut window).is_some_and(|url| url.contains("/chatting")) {
+        assert!(Instant::now() < end, "it stays");
+        window.frames(10);
+    }
+    window.record("opener-on-its-way");
+    let mut rx = window.call(Request::Tabs(TabsAction::Select { tab: 1 }));
+    let said = window.reply(&mut rx);
+    assert!(said.contains("\"Chatting\""), "{said}");
+    assert_eq!(window.replayed(), Ok(1));
+}

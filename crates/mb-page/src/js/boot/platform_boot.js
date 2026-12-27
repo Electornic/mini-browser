@@ -339,7 +339,13 @@
     }
     globalThis.structuredClone = function (value) {
         if (arguments.length < 1) throw new TypeErrorCtor('structuredClone: 1 argument required');
-        return cloneValue(value, new MapCtor());
+        var memory = new MapCtor(), moved = arguments[1] && arguments[1].transfer;
+        // (A port that goes along is the one it was: there is only this
+        // runtime.)
+        for (var i = 0; moved && i < moved.length; i++) {
+            if (moved[i] instanceof MessagePort) apply(mapSet, memory, [moved[i], moved[i]]);
+        }
+        return cloneValue(value, memory);
     };
 
     // ---- IntersectionObserver (minimal) -----------------------------------

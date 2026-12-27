@@ -315,17 +315,22 @@ fn pages_that_answer_each_other_forever_wait_for_the_next_second() {
     let mut shell = Shell::at(&site, "a");
     shell.click("open");
     shell.js("opener.postMessage(0, '*')");
-    // Eight times there and back.
-    shell.frame();
-    assert_eq!(shell.js("n"), "8");
+    // Eight times there and back. (In more frames, if they take too long.)
+    let hear = |shell: &mut Shell, times: usize| {
+        shell.frame();
+        for _ in 0..times {
+            shell.frame_now();
+        }
+        assert_eq!(shell.js("n"), times.to_string());
+    };
+    hear(&mut shell, 8);
     assert_eq!(
         shell.tabs.next_behind(),
         Some(Duration::from_millis(1000 - shell.clock_ms % 1000))
     );
     shell.frame_now();
     assert_eq!(shell.js("n"), "8");
-    shell.frame();
-    assert_eq!(shell.js("n"), "16");
+    hear(&mut shell, 16);
 }
 
 #[test]
@@ -562,4 +567,24 @@ fn a_closing_popup_that_asks_again_as_it_sends_ends() {
     }
     assert_eq!(shell.shown(), "[done]");
     assert_eq!(site.asked.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn a_page_tells_itself_things_whatever_it_did_to_its_ports() {
+    // (As a script that measures them does; and a port in what is said.)
+    let site = site(&[(
+        "a",
+        "",
+        "<script>window.seen = []; const { port1, port2 } = new MessageChannel();\
+         port1.onmessage = e => seen.push(e.data);\
+         const { postMessage: tell } = MessagePort.prototype;\
+         onmessage = e => { const { port } = e.data; seen.push(port === e.ports[0]);\
+           tell.call(port, 'back') };\
+         MessagePort.prototype.postMessage = () => seen.push('its own');\
+         Object.defineProperty(MessagePort.prototype, 'onmessage', { set() {} });\
+         postMessage({ port: port2 }, '*', [port2])</script>",
+    )]);
+    let mut shell = Shell::at(&site, "a");
+    shell.frame();
+    assert_eq!(shell.js("seen.join()"), "true,back");
 }

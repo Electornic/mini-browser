@@ -964,11 +964,18 @@ impl Tabs {
     }
 
     /// Whether what that said as it loaded was heard by a page before the one
-    /// that is in the other tab now.
+    /// in the other tab. (Of the pages at the addresses the two tabs have: one
+    /// may be on its way.)
     pub fn is_agent_unheard(&self, id: u32) -> bool {
+        let Some((window, opener)) = self.linked_windows(id) else {
+            return false;
+        };
+        let comes = |window| {
+            let index = self.with_window(window);
+            index.is_some_and(|index| self.tabs[index].page.has_pending_navigation())
+        };
         let windows = self.session.windows(TabOwner::Agent);
-        let linked = self.linked_windows(id);
-        linked.is_some_and(|(window, opener)| windows.landed_after(opener, window))
+        !comes(window) && (comes(opener) || windows.landed_after(opener, window))
     }
 
     // The windows of tab `id` and of its opener, if that is its.
