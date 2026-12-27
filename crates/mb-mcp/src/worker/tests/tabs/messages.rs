@@ -405,3 +405,37 @@ fn a_page_that_was_on_its_way_did_not_hear_what_the_popup_had_said() {
     assert!(said.contains("\"Chatting\""), "{said}");
     assert_eq!(window.replayed(), Ok(1));
 }
+
+#[test]
+fn a_window_has_its_name_in_the_replay() {
+    // (Read as its page loads, and the way back to it.)
+    let home = "<button onclick=\"window.open('/pop', 'lookup')\">Go</button>
+        <button onclick=\"window.name = 'shop'\">Name</button><p id=h>Home</p>
+        <script>document.getElementById('h').textContent = 'here ' + window.name;
+        window.onmessage = () => window.open('/other', 'lookup')</script>";
+    let pop = "<p id=p></p><button onclick=\"opener.postMessage(1, '*')\">On</button><script>
+        document.getElementById('p').textContent = 'I am ' + window.name</script>";
+    let pages = [("/", home), ("/pop", pop), ("/other", "<p>Other</p>")];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    // The first tab alone.
+    let mut rx = window.click("Name");
+    window.reply(&mut rx);
+    let mut rx = window.call(Request::Navigate { url: base.clone() });
+    assert!(window.reply(&mut rx).contains("here shop"));
+    window.record("name-alone");
+    let mut rx = window.call(observe());
+    window.reply(&mut rx);
+    assert_eq!(window.replayed(), Ok(1));
+    let mut window = Window::on(&base);
+    let mut rx = window.click("Go");
+    window.reply(&mut rx);
+    window.record("name");
+    let mut rx = window.call(observe());
+    assert!(window.reply(&mut rx).contains("I am lookup"));
+    let mut rx = window.click("On");
+    let said = window.reply(&mut rx);
+    assert!(said.contains("Other"), "{said}");
+    assert_eq!(window.tab_count(), 2);
+    assert_eq!(window.replayed(), Ok(3));
+}

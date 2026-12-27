@@ -1000,13 +1000,32 @@ impl Tabs {
         }
     }
 
-    /// Replay: the next tab of the agent's is linked so to `opener` as its page
-    /// loads, or to none. `unheard`: [`Self::is_agent_unheard`].
-    pub fn link_next_agent_tab(&mut self, opener: Option<u32>, unheard: bool) {
+    /// `window.name` there.
+    pub fn agent_window_name(&self, id: u32) -> String {
+        let page = self.agents_page(id);
+        page.map_or_else(String::new, |page| page.windows().name(page.window))
+    }
+
+    /// Replay: the agent's first tab has that name.
+    pub fn name_agent_window(&mut self, id: u32, name: &str) {
+        if let Some(page) = self.agents_page(id) {
+            page.windows().rename(page.window, name.to_string());
+        }
+    }
+
+    /// Replay: as its page loads, the next tab of the agent's has that name and
+    /// is linked so to `opener`, or to none. `unheard`:
+    /// [`Self::is_agent_unheard`].
+    pub fn set_next_agent_window(&mut self, opener: Option<u32>, name: &str, unheard: bool) {
         let opener = opener.and_then(|id| self.agents_page(id));
         let opener = opener.map(|page| page.window);
         let windows = self.session.windows(TabOwner::Agent);
-        windows.set_next_opener(opener, unheard);
+        windows.set_next(opener, name, unheard);
+    }
+
+    /// Replay: that one is there, or does not come.
+    pub fn end_next_agent_window(&mut self) {
+        self.session.windows(TabOwner::Agent).end_next();
     }
 
     /// The numbers of the tabs whose pages may still send the agent's empty tab

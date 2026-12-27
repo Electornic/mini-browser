@@ -325,6 +325,7 @@ fn start_browser(header: &Value, options: &ReplayOptions) -> Result<AgentBrowser
                 popup: tab["popup"] == true,
                 linked: tab["linked"] == true,
                 unheard: tab["unheard"] == true,
+                name: tab["name"].as_str().unwrap_or_default().into(),
             })
         });
         let order = header["tab_order"].as_array();

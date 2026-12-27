@@ -160,6 +160,10 @@ pub struct AgentBrowser {
     pub(crate) person_pointer: Option<(f32, f32)>,
 }
 
+/// The most bytes of a `window.name` that a recording has. Some pages keep all
+/// they know in it.
+const MAX_WINDOW_NAME: usize = 200;
+
 /// (`AgentBrowser::told`.)
 type Told = ([bool; 3], Option<u32>, Vec<u32>, Vec<u32>);
 
@@ -1917,6 +1921,9 @@ impl AgentBrowser {
             popup: self.state.0.is_agent_popup(tab.id),
             linked: self.state.0.is_agent_linked(tab.id),
             unheard: self.state.0.is_agent_unheard(tab.id),
+            name: Some(self.state.0.agent_window_name(tab.id))
+                .filter(|name| name.len() <= MAX_WINDOW_NAME)
+                .unwrap_or_default(),
         };
         StartTabs {
             open: tabs.map(one).collect(),
@@ -1974,6 +1981,9 @@ impl AgentBrowser {
         self.set_allow_origins(Vec::new());
         let first = tabs.open.iter().find(|tab| tab.number == 1);
         if let Some(first) = first {
+            if let Ok(id) = self.tab_with(1) {
+                self.state.0.name_agent_window(id, &first.name);
+            }
             match (&first.failure, &first.url) {
                 (Some(_), _) => self.show_failure(first),
                 (None, Some(url)) => drop(self.open_start_page(url)),
@@ -1992,7 +2002,9 @@ impl AgentBrowser {
             // (There as its page loads: that may ask for it, and tell it something.)
             let linked = tab.opener.filter(|_| tab.linked);
             let linked = linked.and_then(|number| self.tab_with(number).ok());
-            self.state.0.link_next_agent_tab(linked, tab.unheard);
+            self.state
+                .0
+                .set_next_agent_window(linked, &tab.name, tab.unheard);
             match tab.url.as_ref().filter(|_| tab.failure.is_none()) {
                 Some(url) => {
                     let asks = self.open_tab(url).is_err();
@@ -2012,7 +2024,7 @@ impl AgentBrowser {
                     self.show_failure(tab);
                 }
             }
-            self.state.0.link_next_agent_tab(None, false);
+            self.state.0.end_next_agent_window();
             self.tie(tab);
         }
         // (Also to one with a higher number, which opened it again or is to send

@@ -189,10 +189,12 @@ impl SessionLog {
         self
     }
 
-    /// The agent's tabs then, if it has had several or no page is in the one.
+    /// The agent's tabs then, if it has had several, or the one has a name or no
+    /// page.
     pub fn with_tabs(mut self, tabs: &StartTabs) -> Self {
-        let pageless = |tab: &StartTab| tab.failure.is_some() || tab.site.is_some();
-        if tabs.last > 1 || tabs.open.iter().any(pageless) {
+        let more =
+            |tab: &StartTab| tab.failure.is_some() || tab.site.is_some() || !tab.name.is_empty();
+        if tabs.last > 1 || tabs.open.iter().any(more) {
             let one = |tab: &StartTab| {
                 let mut one = json!({"tab": tab.number, "url": tab.url, "opener": tab.opener});
                 if let Some(failure) = &tab.failure {
@@ -213,6 +215,9 @@ impl SessionLog {
                 }
                 if tab.unheard {
                     one["unheard"] = json!(true);
+                }
+                if !tab.name.is_empty() {
+                    one["name"] = json!(tab.name);
                 }
                 one
             };

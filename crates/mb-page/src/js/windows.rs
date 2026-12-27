@@ -50,8 +50,8 @@ struct Table {
     reopened: Vec<(u32, u32)>,
     /// How many documents have loaded.
     landings: u64,
-    /// Replay: what the next one is opened from.
-    next_opener: Option<u32>,
+    /// Replay: what the next one is opened from, and its name.
+    next: Option<(Option<u32>, String)>,
     /// Replay: a window that is told nothing now.
     deaf: Option<u32>,
 }
@@ -205,7 +205,11 @@ impl Windows {
     pub(crate) fn add(&self, opener: Option<u32>, name: &str) -> u32 {
         let table = &mut *self.0.borrow_mut();
         table.last_id += 1;
-        let opener = opener.or(table.next_opener.take());
+        let next = table.next.take();
+        let (opener, name) = match &next {
+            Some((from, name)) => (*from, name.as_str()),
+            None => (opener, name),
+        };
         let from = opener.and_then(|id| table.open.get(&id));
         let (group, origin, policy) = match from {
             Some(from) => (from.group, from.origin.clone(), from.policy),
@@ -285,12 +289,19 @@ impl Windows {
         }
     }
 
-    /// Replay: the next one is opened from `opener`, and they reach each other.
-    /// `unheard`: until this is called again, nothing told to that one arrives.
-    pub(crate) fn set_next_opener(&self, opener: Option<u32>, unheard: bool) {
+    /// Replay: the next one has that name and is opened from `opener`, and they
+    /// reach each other. `unheard`: until [`Self::end_next`], nothing told to
+    /// that one arrives.
+    pub(crate) fn set_next(&self, opener: Option<u32>, name: &str, unheard: bool) {
         let table = &mut *self.0.borrow_mut();
-        table.next_opener = opener;
+        table.next = Some((opener, name.to_string()));
         table.deaf = opener.filter(|_| unheard);
+    }
+
+    /// Replay: it is there, or does not come.
+    pub(crate) fn end_next(&self) {
+        let table = &mut *self.0.borrow_mut();
+        (table.next, table.deaf) = (None, None);
     }
 
     /// Whether the document in window `id` loaded after the one in `other`.
@@ -364,7 +375,7 @@ impl Windows {
     }
 
     /// `window.name`.
-    fn name(&self, id: u32) -> String {
+    pub(crate) fn name(&self, id: u32) -> String {
         let table = self.0.borrow();
         table
             .open
@@ -372,7 +383,7 @@ impl Windows {
             .map_or_else(String::new, |w| w.name.clone())
     }
 
-    fn rename(&self, id: u32, name: String) {
+    pub(crate) fn rename(&self, id: u32, name: String) {
         if let Some(window) = self.0.borrow_mut().open.get_mut(&id) {
             window.name = name;
         }
@@ -1149,14 +1160,15 @@ mod tests {
         // (Not in a ring.)
         windows.link(third, inner);
         assert_eq!(windows.opener(third), None);
-        windows.set_next_opener(Some(second), true);
+        windows.set_next(Some(second), "pop", true);
         let next = windows.add(None, "");
         assert_eq!(windows.opener(next), Some(second));
+        assert_eq!(windows.find(second, "pop"), Some(next));
         assert_eq!(windows.opener(windows.add(None, "")), None);
         // (That one hears nothing until all is there.)
         windows.post(next, second, "*".into(), "1".into());
         assert!(!windows.has_messages());
-        windows.set_next_opener(None, false);
+        windows.end_next();
         windows.post(next, second, "*".into(), "1".into());
         assert!(windows.has_messages());
     }
