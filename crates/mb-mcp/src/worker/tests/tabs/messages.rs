@@ -538,3 +538,31 @@ fn a_popup_that_had_not_closed_as_it_loaded_does_not_in_the_replay() {
         assert_eq!(window.replayed(), Ok(4), "{closes}");
     }
 }
+
+#[test]
+fn a_popup_that_waited_for_an_answer_closes_itself_in_the_replay() {
+    let home = "<p id=p>Home</p><button onclick=\"window.open('/pop')\">Go</button>
+        <script>window.onmessage = e => document.getElementById('p').textContent = 'Got ' + e.data</script>";
+    let pop = "<p>Signing in</p><script>fetch('/verify').then(r => r.text()).then(() => {
+        opener.postMessage('token', '*'); window.close() })</script>";
+    let pages = [("/", home), ("/pop", pop), ("/verify|1500", "ok")];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    window.press("Go", false);
+    window.frames(100);
+    window.key(TabKey::Nth(1));
+    window.frames(100);
+    let mut rx = window.call(Request::Tabs(TabsAction::Select { tab: 1 }));
+    window.reply(&mut rx);
+    assert_eq!(window.tab_count(), 2);
+    window.record("popup-waits");
+    let mut rx = window.call(Request::WaitFor {
+        text: Some("Got token".into()),
+        id: None,
+        timeout_ms: 8_000,
+    });
+    window.frames(2_100);
+    assert!(window.reply(&mut rx).starts_with("ok"));
+    assert_eq!(window.tab_count(), 1);
+    assert_eq!(window.replayed(), Ok(1));
+}

@@ -212,8 +212,9 @@ pub struct StartTab {
     /// It is empty, and waits for a page in the tabs with these numbers to send
     /// it somewhere. True: it comes up then.
     pub awaits: Option<(Vec<u32>, bool)>,
-    /// A page opened it: it may close itself. `arriving`: also as its page loads,
-    /// as that was on its way then. (One that was there had not closed.)
+    /// A page opened it: it may close itself. `arriving`: its page was on its way
+    /// then. (That may as it loads. One that was there had not closed: only if it
+    /// finds its opener again.)
     pub popup: bool,
     pub arriving: bool,
     /// Its page reaches the one in `opener`, by `window.opener`.

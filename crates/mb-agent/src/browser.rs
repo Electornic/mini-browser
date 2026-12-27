@@ -2017,9 +2017,12 @@ impl AgentBrowser {
             // (There as its page loads: that may ask for it, and tell it something.)
             let linked = tab.opener.filter(|_| tab.linked);
             let linked = linked.and_then(|number| self.tab_with(number).ok());
+            // (Without the opener that it had, one that was there may close at once
+            // now.)
+            let closes = tab.arriving || tab.popup && linked.is_some();
             self.state
                 .0
-                .set_next_agent_window(linked, &tab.name, tab.arriving, tab.unheard);
+                .set_next_agent_window(linked, &tab.name, closes, tab.unheard);
             match tab.url.as_ref().filter(|_| tab.failure.is_none()) {
                 Some(url) => {
                     let asks = self.open_tab(url).is_err();
