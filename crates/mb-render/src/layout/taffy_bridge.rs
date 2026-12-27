@@ -3407,10 +3407,8 @@ fn build_taffy_node(
                     fit_item(tree, node, child, id, children_height)?;
                     // What a percentage makes narrower holds no column wide.
                     if super::grid::is_grid_container(node)
-                        && ((super::inline::is_replaced(child) || is_button_input(child))
-                            && super::min_content::gives_way(child)
-                            || super::min_content::is_player(child)
-                                && has_percent(child, "max-width"))
+                        && (super::inline::is_replaced(child) || is_button_input(child))
+                        && super::min_content::gives_way(child)
                         && let Ok(mut style) = tree.style(id).cloned()
                     {
                         style.item_is_replaced = true;

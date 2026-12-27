@@ -640,7 +640,7 @@ fn outer_min_of(node: &StyledNode, content_min: impl Fn(&StyledNode) -> f32) -> 
     if is_display_none(node) || is_out_of_flow(node) || is_layout_whitespace_text(node) {
         return 0.0;
     }
-    if gives_way(node) || is_player(node) && has_percent(node, "max-width") {
+    if gives_way(node) {
         // (Not below a px `min-width`, CSS Sizing 3 §5.2.2.)
         let least = limited(node, 0.0);
         let (left, right) = edges(node);

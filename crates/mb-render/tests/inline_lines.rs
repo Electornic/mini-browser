@@ -7533,31 +7533,21 @@ fn a_player_is_no_wider_than_it_says_in_a_row() {
     }
 }
 
-/// In a grid in one it is no wider than its column either.
-#[test]
-fn a_player_with_a_limit_holds_no_column_wide() {
-    let css = "* { margin: 0 }";
-    for tag in ["<object data=a.pdf", "<embed", "<video"] {
-        let html = format!(
-            r#"<div style="display: grid; grid-template-columns: 1fr 1fr; width: 800px"><div id=g style="display: grid">{tag} id=t width=640 height=360 style="max-width: 100%"></div><p id=p>The council approved a new budget</p></div>"#
-        );
-        for layout in both_ways(&html, css) {
-            let [card, player] = ["g", "t"].map(|id| rects(&layout, id)[0].width);
-            assert!(
-                close(card, 400.0) && close(player, 400.0),
-                "{html}: {card} {player}"
-            );
-        }
-    }
-}
-
 /// In a grid it is as wide as its column.
 #[test]
 fn a_player_is_as_wide_as_its_column() {
     let css = "* { margin: 0 } .g { display: grid; grid-template-columns: 1fr 1fr; width: 400px }";
-    let html = "<div class=g><video id=t></video><p>Beside it there is a text</p></div>";
-    for layout in both_ways(html, css) {
-        assert!(close(rects(&layout, "t")[0].width, 200.0));
+    for style in ["", "max-width: 100%", "width: 100%; max-width: 100%"] {
+        let html = format!(
+            "<div class=g><video id=t style=\"{style}\"></video><p style=\"height: 90px\">Hi</p></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t")[0];
+            assert!(
+                close(t.width, 200.0) && close(t.height, 90.0),
+                "{html}: {t:?}"
+            );
+        }
     }
 }
 
