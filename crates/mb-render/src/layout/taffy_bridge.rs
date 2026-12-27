@@ -374,6 +374,17 @@ fn automatic_border_min(item: &StyledNode) -> Option<f32> {
     super::min_content::automatic_border_min(item)
 }
 
+/// [`automatic_border_min`] of `item` of the row or the grid `node`: a
+/// `<video>` that says no width is as wide as its column in a grid.
+#[inline(never)]
+fn automatic_border_min_in(node: &StyledNode, item: &StyledNode) -> Option<f32> {
+    let width = automatic_border_min(item)?;
+    if is_row_flex(node) || !super::min_content::says_no_width(item) {
+        return Some(width);
+    }
+    Some(super::min_content::limited(item, 0.0) + edges_size(item).width)
+}
+
 /// How narrow a picture of a px `width` gets in a row by itself: that, or its
 /// natural width where that is less. In the same box as the width it gave
 /// taffy. `None`: something else says it.
@@ -3043,9 +3054,11 @@ fn size_cell(
     tree.set_style(id, style).ok()
 }
 
-/// Keeps a picture of so many percent, or a `<video>`, that wide in the row
-/// `node`, up to its natural width (css-flexbox §4.5): taffy sees a box with
-/// nothing in it, which shrinks to nothing where it knows no ratio either.
+/// Keeps a picture or a `<video>` that a percentage makes narrower that wide
+/// in the row `node`, up to its natural width (css-flexbox §4.5): taffy sees a
+/// box with nothing in it, which shrinks to nothing where it knows no ratio
+/// either. (Apart from [`build_taffy_node`], as [`fit_item`].)
+#[inline(never)]
 fn size_picture_of_a_share(
     tree: &mut TaffyTree<NodeBoundary>,
     node: &StyledNode,
@@ -3056,7 +3069,6 @@ fn size_picture_of_a_share(
     if !is_row_flex(node)
         || is_fitted
         || !(super::inline::is_replaced(child) || super::min_content::is_player(child))
-        || !has_percent(child, "width")
         || says_a_length(child, "min-width")
         || super::min_content::clips(child)
     {
@@ -3066,33 +3078,45 @@ fn size_picture_of_a_share(
     let share = |raw: taffy::CompactLength| {
         (raw.tag() == taffy::CompactLength::PERCENT_TAG).then(|| raw.value())
     };
-    let Some(mut part) = share(style.size.width.into_raw()) else {
-        return Some(());
-    };
-    if style.aspect_ratio.is_some() {
-        return Some(());
-    }
+    let is_native = is_native_block(child);
     let max = style.max_size.width.into_raw();
-    if let Some(max) = share(max) {
-        part = part.min(max);
+    let shares = [style.size.width.into_raw(), max].map(share);
+    // A `<video>` that says no width is one of its own width that grows.
+    let says_width = says_a_length(child, "width");
+    let is_player = super::min_content::says_no_width(child);
+    // (Another one that is measured is as narrow as that already.)
+    let is_measured = !is_native && !says_width;
+    if style.aspect_ratio.is_some() && !is_player
+        || !is_player && (shares == [None; 2] || shares[0].is_none() && is_measured)
+    {
+        return Some(());
     }
-    let mut width = super::min_content::own_width_of_a_picture(child);
+    let edges = edges_size(child).width;
+    // What taffy adds to its widths, and what a percentage is without.
+    let outside = edges_outside(child, &style);
+    let beside = match is_native {
+        true => outside,
+        false => content_box_extra(child),
+    };
+    let mut width = match shares[0] {
+        Some(_) => super::min_content::own_width_of_a_picture(child),
+        None => super::min_content::automatic_min_width(child, 0.0),
+    };
+    width += edges - outside;
     if max.tag() == taffy::CompactLength::LENGTH_TAG {
         width = width.min(max.value());
     }
-    // (`max-width` and the least width are of the same box.)
-    let edges = match style.box_sizing {
-        BoxSizing::BorderBox => 0.0,
-        BoxSizing::ContentBox => edges_size(child).width,
-    };
     style.min_size.width = LengthPercentageAuto::length(width);
     tree.set_style(id, style).ok()?;
+    let Some(part) = shares.into_iter().flatten().reduce(f32::min) else {
+        return Some(());
+    };
     let item = Held {
         id,
-        least: width + edges,
+        least: width + outside,
         limits: None,
         fits: false,
-        widest: Some((edges, part)),
+        widest: Some((beside, part)),
         share: None,
     };
     HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
@@ -3357,7 +3381,7 @@ fn build_taffy_node(
                         && !super::inline::is_frame(child)
                         && (is_row_flex(node)
                             || in_auto_columns.contains(&std::ptr::from_ref(child)))
-                        && let Some(width) = automatic_border_min(child)
+                        && let Some(width) = automatic_border_min_in(node, child)
                         && let Ok(mut style) = tree.style(id).cloned()
                     {
                         let mut width = width - edges_outside(child, &style);

@@ -327,3 +327,24 @@ fn a_data_url_picture_has_its_natural_size() {
     });
     assert_eq!(size(&layout, "i"), (50.0, 100.0));
 }
+
+/// Beside a title that doesn't wrap, a picture with a percentage keeps its own
+/// width, with its padding around it.
+#[test]
+fn a_picture_with_a_percentage_keeps_its_padding_in_a_full_row() {
+    for legacy in ["", LEGACY] {
+        for (css, width) in [
+            ("width: 33%; padding: 12px", 100.0),
+            ("width: 33%; padding: 12px; box-sizing: border-box", 100.0),
+            ("width: 200px; max-width: 40%", 100.0),
+            ("width: 200px; max-width: 20%", 80.0),
+        ] {
+            let html = format!(
+                r#"<div style="display: flex; width: 400px"><img class="i" src="a.png" style="{css}"><p style="flex: 1; white-space: nowrap">The council approved a new budget for the harbour works</p>{legacy}</div>"#
+            );
+            let layout = page_with_image(&html, "", 100, 50);
+            let got = size(&layout, "i").0;
+            assert!((got - width).abs() < 0.5, "{css} {legacy}: {got}");
+        }
+    }
+}

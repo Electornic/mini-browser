@@ -59,7 +59,8 @@ pub(super) fn automatic_min_width_of(
     }
     let declared = content_width_value(node, "width", containing_width);
     let width = if is_player(node) {
-        declared.unwrap_or(0.0).min(PLAYER_WIDTH)
+        let own = || super::ratio_content_width(node, 0.0).unwrap_or(PLAYER_WIDTH);
+        declared.unwrap_or_else(own).min(PLAYER_WIDTH)
     } else if is_replaced(node) && has_percent(node, "width") {
         // The percentage doesn't make it keep more than its own width.
         natural.unwrap_or(0.0).min(declared.unwrap_or(0.0))
@@ -205,6 +206,10 @@ pub(super) fn automatic_outer_min(node: &StyledNode, containing_width: f32) -> f
         return outer_min(node);
     }
     let (left, right) = edges(node);
+    // (A `<video>` that says no width is as wide as its column.)
+    if says_no_width(node) {
+        return (left + limited(node, 0.0) + right).max(0.0);
+    }
     // (Its own `min-width` is that least width.)
     let least = limited(node, automatic_min_width(node, containing_width));
     (left + least + right).max(0.0)
@@ -223,10 +228,13 @@ pub(super) fn natural_width(node: &StyledNode) -> Option<f32> {
 /// How wide a `<video>` is that hasn't said.
 const PLAYER_WIDTH: f32 = 300.0;
 
-/// Whether `node` is replaced, but laid out as a box with nothing in it.
+/// Whether `node` is replaced, but laid out as a box with nothing in it. (An
+/// `<object>` with no `data` is a box of what is in it.)
 pub(super) fn is_player(node: &StyledNode) -> bool {
-    matches!(&node.node_type, NodeType::Element(element)
-        if matches!(element.tag_name.as_str(), "video" | "object" | "embed"))
+    matches!(&node.node_type, NodeType::Element(element) if match element.tag_name.as_str() {
+        "object" => element.attributes.contains_key("data"),
+        tag => matches!(tag, "video" | "embed"),
+    })
 }
 
 /// Whether there is something in the player `node` for one that can't show it: a
@@ -445,7 +453,7 @@ fn field_width(element: &ElementData) -> f32 {
 /// min-content width here, §9.2 step 3C, even where it doesn't shrink: WPT
 /// `css-flexbox/intrinsic-size/row-001`).
 fn row_item_min(item: &StyledNode) -> f32 {
-    let mut width = outer_min_of(item, content_min);
+    let mut width = outer_min_of_item(item);
     if gives_way(item) {
         return width;
     }
@@ -464,7 +472,23 @@ fn row_item_min(item: &StyledNode) -> f32 {
 
 /// [`outer_min_of`] an item of a row that wraps: it can be alone on a line.
 fn wrapped_item_min(item: &StyledNode) -> f32 {
-    field_at_its_own(item, outer_min_of(item, content_min))
+    field_at_its_own(item, outer_min_of_item(item))
+}
+
+/// [`outer_min_of`] an item of a row: a `<video>` that says no width is as wide
+/// as it is by itself there.
+fn outer_min_of_item(item: &StyledNode) -> f32 {
+    let width = outer_min_of(item, content_min);
+    if !says_no_width(item) || gives_way(item) {
+        return width;
+    }
+    let (left, right) = edges(item);
+    width.max(left + automatic_min_width(item, 0.0) + right)
+}
+
+/// Whether `node` is a [player](is_player) that says no width.
+pub(super) fn says_no_width(node: &StyledNode) -> bool {
+    is_player(node) && matches!(node.value("width"), None | Some(Value::Keyword(_)))
 }
 
 /// `width` of an item of a row, less what a field is wider here by default

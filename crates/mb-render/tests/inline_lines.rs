@@ -5897,7 +5897,7 @@ fn a_cut_off_column_squeezes_only_what_scrolls() {
             80.0,
         ),
         (
-            "<object id=a style=\"display: block; width: 100%; height: 200px\"></object>",
+            "<object id=a data=a.svg style=\"display: block; width: 100%; height: 200px\"></object>",
             150.0,
         ),
     ] {
@@ -7378,6 +7378,39 @@ fn a_picture_of_a_share_keeps_it_in_a_row() {
         ("<video id=t style=\"width: 160px\"></video>", 160.0),
         ("<video id=t style=\"width: 40%\"></video>", 160.0),
         ("<video id=t style=\"width: 100%\"></video>", 300.0),
+        // One that says no width is 300px wide, or as its height makes it.
+        ("<video id=t></video>", 300.0),
+        (
+            "<video id=t style=\"flex: 1; height: 90px\"></video>",
+            300.0,
+        ),
+        (
+            "<video id=t style=\"flex: 1; aspect-ratio: 16/9\"></video>",
+            300.0,
+        ),
+        ("<video id=t style=\"flex: 0 1 40%\"></video>", 300.0),
+        ("<video id=t style=\"flex: 1; min-width: 0\"></video>", 0.0),
+        ("<video id=t style=\"max-width: 40%\"></video>", 160.0),
+        ("<video id=t><a href=x>Get it</a></video>", 300.0),
+        ("<object id=t data=a.svg style=\"flex: 1\"></object>", 300.0),
+        ("<object id=t style=\"flex: 1\"></object>", 0.0),
+        (
+            "<video id=t style=\"flex: 1; height: 90px; aspect-ratio: 16/9\"></video>",
+            160.0,
+        ),
+        // A percentage limits one of so many px.
+        (
+            "<img id=t width=300 height=90 style=\"max-width: 40%\">",
+            160.0,
+        ),
+        (
+            "<svg id=t viewBox=\"0 0 400 100\" width=400 height=100 style=\"max-width: 40%\"></svg>",
+            160.0,
+        ),
+        (
+            "<svg id=t viewBox=\"0 0 24 24\" width=24 height=24 style=\"max-width: 40%\"></svg>",
+            24.0,
+        ),
         (
             "<svg id=t viewBox=\"0 0 400 100\" width=400 height=100 style=\"width: 40%\"></svg>",
             160.0,
@@ -7398,6 +7431,30 @@ fn a_picture_of_a_share_keeps_it_in_a_row() {
             let t = rects(&layout, "t")[0].width;
             assert!(close(t, width), "{html}: {t}");
         }
+    }
+}
+
+/// In a grid it is as wide as its column.
+#[test]
+fn a_player_is_as_wide_as_its_column() {
+    let css = "* { margin: 0 } .g { display: grid; grid-template-columns: 1fr 1fr; width: 400px }";
+    let html = "<div class=g><video id=t></video><p>Beside it there is a text</p></div>";
+    for layout in both_ways(html, css) {
+        assert!(close(rects(&layout, "t")[0].width, 200.0));
+    }
+}
+
+/// A row in a row keeps room for a `<video>` that says no width.
+#[test]
+fn a_row_keeps_room_for_a_player_in_it() {
+    let css = "* { margin: 0 } .r { display: flex; width: 375px } .l { display: flex }";
+    let html = "<div class=r><div id=l class=l><b>Hi</b><video id=t></video></div><p>Beside it there is a text of some length</p></div>";
+    for layout in both_ways(html, css) {
+        let (l, t) = (rects(&layout, "l")[0], rects(&layout, "t")[0]);
+        assert!(
+            close(t.width, 300.0) && right(t) <= right(l) + 0.5,
+            "{l:?} {t:?}"
+        );
     }
 }
 
