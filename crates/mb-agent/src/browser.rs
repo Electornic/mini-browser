@@ -661,6 +661,7 @@ impl AgentBrowser {
         let came = came && !call.began.contains(&(tab, now.0));
         if call.starts.contains(&tab) && !came && !call.theirs.contains(&(tab, now.0)) {
             self.reported.insert(tab, now);
+            self.on_page(tab, |page| page.untold = false);
         }
     }
 
@@ -830,6 +831,7 @@ impl AgentBrowser {
         self.theirs.retain(|(tab, _)| *tab != self.tab);
         observation.changed_by_person = changed_by_person || theirs;
         let by_script = std::mem::take(&mut self.state.moved_by) == MovedBy::Script;
+        self.state.untold = false;
         let own = self.call.as_ref();
         let own = own.is_some_and(|call| call.starts.contains(&self.tab)) || self.brought(self.tab);
         if by_script && !own && self.left(self.reported.get(&self.tab)) {
@@ -837,9 +839,13 @@ impl AgentBrowser {
                 .state
                 .failure()
                 .is_some_and(|(what, _)| what == CRASHED);
+            let same = |known: &PageKey| known.0 == self.state.document_generation();
             let did = match self.state.is_empty_tab() {
                 _ if crashed => "the page of this tab crashed",
                 true => "a script emptied this tab",
+                false if self.reported.get(&self.tab).is_some_and(same) => {
+                    "a script changed the address of the page in this tab"
+                }
                 false => "a script loaded a new page in this tab",
             };
             let note = format!("{did} since your last result");

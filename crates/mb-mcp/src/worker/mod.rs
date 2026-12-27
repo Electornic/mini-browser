@@ -711,11 +711,7 @@ impl Worker {
         let reply = self.reply_to(request);
         let seen = Seen::of(request, &reply);
         let closed = self.closed_as_told(&reply);
-        self.told_closed.extend(closed);
-        if seen.is_some() {
-            self.shows_tabs(self.tab_numbers());
-        }
-        self.replied(seen, true);
+        self.replied(seen, closed, true);
         reply
     }
 
@@ -735,12 +731,17 @@ impl Worker {
         reply
     }
 
-    // The agent has got the last of these, or nobody has.
-    fn replied(&mut self, seen: Option<Seen>, got: bool) {
+    // The agent has got the last of these, or nobody has. `closed`: the tabs it
+    // tells were closed.
+    fn replied(&mut self, seen: Option<Seen>, closed: Vec<u32>, got: bool) {
         let refusals = self.browser.told_refusals(|_| true);
         if !got {
             self.browser.tell_again(refusals);
-        } else if seen.is_some() {
+            return;
+        }
+        self.told_closed.extend(closed);
+        if seen.is_some() {
+            self.shows_tabs(self.tab_numbers());
             self.seen = seen;
             self.shown.tab = Some(self.browser.tab());
         }
@@ -1589,14 +1590,14 @@ impl Worker {
             return self.crashed_here(false);
         }
         let number = self.browser.number(tab).unwrap_or_default();
-        self.known_tabs.insert(number);
+        self.shows_tabs(vec![number]);
         ToolError::TabCrashed(number)
     }
 
     // The same for the tab it is in, which it knows then.
     fn crashed_here(&mut self, reopened: bool) -> ToolError {
         self.shown.tab = Some(self.browser.tab());
-        self.known_tabs.insert(self.browser.tab_number());
+        self.shows_tabs(vec![self.browser.tab_number()]);
         let several = self.browser.tab_count() > 1;
         ToolError::Crashed {
             reopened,
@@ -2241,8 +2242,9 @@ pub fn run(options: Options, jobs: Receiver<Job>) {
         let reply = worker.reply_to(&job.request);
         // The server side may have given up (client cancelled): fine.
         let seen = Seen::of(&job.request, &reply);
+        let closed = worker.closed_as_told(&reply);
         let got = job.reply.send(reply).is_ok();
-        worker.replied(seen, got);
+        worker.replied(seen, closed, got);
     }
 }
 

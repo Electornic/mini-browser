@@ -1051,6 +1051,7 @@ impl Tabs {
         // (Nobody sent it there. In the tab in use that is an error of its own.)
         if !self.agent.as_ref().is_some_and(|agent| agent.used == id) {
             page.moved_by = MovedBy::Script;
+            page.untold = true;
         }
         page.show_error_page(
             CRASHED,

@@ -196,6 +196,7 @@ impl BrowserState {
     pub(super) fn go_blank(&mut self, by: MovedBy) {
         if !self.blank {
             self.moved_by = by;
+            self.untold = true;
             self.came_by_hand = false;
         }
         if self.pending_navigation.take().is_some() {
@@ -859,7 +860,7 @@ impl BrowserState {
             }
             let there = |url: &Url| url.to_string() == load.url.to_string();
             if !self.current_url.as_ref().is_some_and(there) {
-                self.moved_by = by;
+                self.note_address(by);
             }
             self.lay_out_to_go(size);
             self.navigate_to_fragment(load.url);

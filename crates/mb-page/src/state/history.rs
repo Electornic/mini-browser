@@ -94,6 +94,7 @@ impl BrowserState {
             return;
         }
         if let Some(previous) = self.back_stack.pop() {
+            self.came_by_hand = false;
             self.note_moved();
             self.forward_stack.push(self.snapshot());
             self.restore_entry(previous);
@@ -108,6 +109,7 @@ impl BrowserState {
             return;
         }
         if let Some(next) = self.forward_stack.pop() {
+            self.came_by_hand = false;
             self.note_moved();
             self.back_stack.push(self.snapshot());
             self.restore_entry(next);
@@ -118,10 +120,19 @@ impl BrowserState {
     // As `note_hand`, for one that is over at once.
     pub(super) fn note_moved(&mut self) {
         self.note_hand();
-        self.came_by_hand = self.is_by_hand();
-        if self.came_by_hand {
-            self.moved_by = MovedBy::Person;
+        if self.is_by_hand() {
+            self.came_by_hand = true;
+            self.note_address(MovedBy::Person);
         }
+    }
+
+    /// `by` moved this document on, to another address in it. A script's is
+    /// no news beside who brought the document, unless the agent was told.
+    pub(super) fn note_address(&mut self, by: MovedBy) {
+        if by == MovedBy::Person || !self.untold {
+            self.moved_by = by;
+        }
+        self.untold = true;
     }
 
     /// Same-document back/forward, after `popstate`: mirror the URL, and

@@ -1561,3 +1561,105 @@ fn a_step_whose_page_crashed_behind_is_not_called_submitted() {
     assert!(!said.contains("submitted the form"), "{said}");
     assert!(said.contains("the page they were on crashed"), "{said}");
 }
+
+#[test]
+fn a_page_of_theirs_that_moves_on_in_itself_stays_theirs() {
+    const REWRITES: &str = "setTimeout(() => history.replaceState(0, '', '/mine?a=1'), 700)";
+    const FRAGMENT: &str = "document.getElementById('a').click()";
+    for (js, under_card) in [(REWRITES, false), (FRAGMENT, false), (FRAGMENT, true)] {
+        let mine = format!("<p>Mine</p><a id=a href='#one'>One</a><script>{js}</script>");
+        let (base, _) = serve(Box::leak(Box::new([
+            (
+                "/",
+                "<p>One</p><a href='/mine'>Link</a><form method=post action='/paid' target=pay>
+                <button>Pay</button></form>",
+            ),
+            ("/mine|700", &*mine.leak()),
+            ("/two", "<p>Two</p>"),
+            ("/paid", "<p>Paid</p>"),
+        ])));
+        let mut window = Window::on(&base);
+        let mut rx = match under_card {
+            true => window.click("Pay"),
+            false => {
+                let url = format!("{base}/two");
+                window.call(Request::Tabs(TabsAction::Open { url }))
+            }
+        };
+        if under_card {
+            window.frames(1_200);
+        } else {
+            window.reply(&mut rx);
+            window.key(TabKey::Nth(1));
+        }
+        window.press("Link", false);
+        if under_card {
+            window.worker.answer(Answer::Approve);
+            window.reply(&mut rx);
+        } else {
+            window.key(TabKey::Nth(2));
+        }
+        window.frames(3_000);
+        let said = window.run(Request::Tabs(TabsAction::Select { tab: 1 }));
+        assert!(said.contains("Mine"), "{js} {under_card}: {said}");
+        assert!(said.contains(THEIRS), "{js} {under_card}: {said}");
+        assert!(!said.contains("a script"), "{js} {under_card}: {said}");
+    }
+}
+
+// (The server's own loop, not `Worker::process`.)
+#[test]
+fn without_a_window_too_a_tab_that_closes_itself_is_told_once() {
+    const HOME: &str = "<p>One</p><button onclick=\"window.w = window.open('/two')\">Go</button>
+        <button onclick=\"setTimeout(() => w.close(), 100)\">Close</button>";
+    let (base, _) = serve(&[("/", HOME), ("/two", "<p>Two</p>")]);
+    let page = crate::worker::tests::serve_page();
+    let (template, ..) = crate::worker::tests::worker_on(&page, ApproveMode::Deny);
+    let options = template.options().clone();
+    let (jobs, queue) = std::sync::mpsc::channel();
+    std::thread::spawn(move || crate::worker::run(options, queue));
+    let ask = |request| {
+        let (reply, answer) = oneshot::channel();
+        jobs.send(Job { request, reply }).ok().unwrap();
+        text(answer.blocking_recv().unwrap())
+    };
+    let home = ask(Request::Navigate {
+        url: format!("{base}/"),
+    });
+    let click = |name: &str| {
+        let line = home.lines().find(|line| line.contains(name)).unwrap();
+        let (from, to) = (line.find('[').unwrap() + 1, line.find(']').unwrap());
+        Request::Click {
+            id: line[from..to].into(),
+        }
+    };
+    ask(click("\"Go\""));
+    ask(Request::Tabs(TabsAction::Select { tab: 1 }));
+    ask(click("\"Close\""));
+    let said = ask(Request::Tabs(TabsAction::Select { tab: 2 }));
+    let note = "your tab t2 closed itself; you have only t1 now";
+    assert!(said.contains(note), "{said}");
+    let said = ask(observe());
+    assert!(!said.contains("closed itself"), "{said}");
+}
+
+#[test]
+fn a_tab_known_by_its_crash_alone_is_told_when_it_closes() {
+    let bad: &'static str = format!("<p>{}</p>", crashing_text()).leak();
+    let (base, _) = serve(Box::leak(Box::new([
+        (
+            "/",
+            "<p>One</p><button onclick=\"window.w = window.open('/two');
+                setTimeout(() => w.close(), 1500)\">Go</button>",
+        ),
+        ("/two", bad),
+    ])));
+    let mut window = Window::with_fonts(&base, true);
+    let mut rx = window.click("Go");
+    let said = window.reply(&mut rx);
+    assert!(said.starts_with("engine_crashed"), "{said}");
+    window.frames(2_200);
+    let said = window.run(observe());
+    // (After the crash there was no page in it.)
+    assert!(said.contains("your tab t2 is closed"), "{said}");
+}

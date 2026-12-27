@@ -112,7 +112,7 @@ impl BrowserState {
         self.drain_activation_queue();
         self.run_frame_navigations();
         if self.current_url != address {
-            self.moved_by = MovedBy::Script;
+            self.note_address(MovedBy::Script);
         }
     }
 

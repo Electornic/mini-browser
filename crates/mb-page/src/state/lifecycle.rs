@@ -645,6 +645,7 @@ impl BrowserState {
         };
         let failed = result.is_err();
         self.moved_by = self.sent_by;
+        self.untold = true;
         self.came_by_hand = by_hand;
         self.touched = false;
         match kind {

@@ -1992,3 +1992,30 @@ fn an_address_the_agent_changed_before_a_card_is_its_own_doing() {
         assert!(!back.changed_by_person, "{name}: {}", back.to_text());
     }
 }
+
+#[test]
+fn a_page_that_rewrites_its_address_behind_was_still_brought_by_the_call() {
+    const HOME: &str = "<button onclick=\"window.w = window.open('/two')\">Go</button>
+        <button onclick=\"w.location = '/x'\">Send</button>";
+    const X: &str = "<p>X</p><script>
+        setTimeout(() => history.replaceState(0, '', '/x?a=1'), 1500);
+        setTimeout(() => history.replaceState(0, '', '/x?a=2'), 9000)</script>";
+    let pages = serve(&[("/", HOME), ("/two", "<p>Two</p>"), ("/x", X)]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    b.click(button(&seen)).unwrap();
+    let home = b.select_tab(1).unwrap();
+    b.click(find(&home, Role::Button, "Send")).unwrap();
+    let wait = |b: &mut AgentBrowser, ms| {
+        let never = WaitCondition::Text("never".into());
+        b.wait_for(never, Duration::from_millis(ms)).unwrap_err();
+    };
+    wait(&mut b, 4_000);
+    let there = b.select_tab(2).unwrap();
+    assert!(!notes(&there).contains("a script"), "{}", notes(&there));
+    // Once the agent knows it, that is news, though no new page.
+    b.select_tab(1).unwrap();
+    wait(&mut b, 8_000);
+    let there = b.select_tab(2).unwrap();
+    let changed = "a script changed the address of the page in this tab";
+    assert!(notes(&there).contains(changed), "{}", notes(&there));
+}

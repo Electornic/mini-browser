@@ -365,6 +365,8 @@ pub struct BrowserState {
     /// is. (Whoever drives it clears the second.)
     sent_by: MovedBy,
     pub moved_by: MovedBy,
+    /// The agent was not told of that yet.
+    pub untold: bool,
     /// In an agent's page: the person's own hand sent it here.
     pub came_by_hand: bool,
     // Dropped because no question could be put, since the agent layer last
@@ -764,6 +766,7 @@ impl BrowserState {
             asks_only: None,
             sent_by: MovedBy::default(),
             moved_by: MovedBy::default(),
+            untold: false,
             came_by_hand: false,
             unasked: Vec::new(),
             frames,
