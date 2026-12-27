@@ -540,12 +540,21 @@ fn outer_min_of_item(item: &StyledNode) -> f32 {
     width.max(left + limited(item, own) + right)
 }
 
-/// Whether `node` is a [player](is_player) that says no width. (One that fills
-/// its room does: that may be narrower than it is by itself.)
+/// Whether `node` is a [player](is_player) that says no width. (One [of its
+/// room](is_player_of_its_room) does.)
 pub(super) fn says_no_width(node: &StyledNode) -> bool {
-    is_player(node)
-        && matches!(node.value("width"), None | Some(Value::Keyword(_)))
-        && !super::fills_its_room(node)
+    is_player_of_no_length(node) && !is_player_of_its_room(node)
+}
+
+/// Whether `node` is a [player](is_player) that says no length, but is as wide
+/// as its room or no wider: that may be narrower than it is by itself.
+pub(super) fn is_player_of_its_room(node: &StyledNode) -> bool {
+    is_player_of_no_length(node)
+        && (super::fills_its_room(node) || super::is_stretch(node, "max-width"))
+}
+
+fn is_player_of_no_length(node: &StyledNode) -> bool {
+    is_player(node) && matches!(node.value("width"), None | Some(Value::Keyword(_)))
 }
 
 /// `width` of an item of a row, less what a field is wider here by default

@@ -486,16 +486,19 @@ pub(super) fn has_content_keyword_width(node: &StyledNode) -> bool {
         && !is_table_container(node)
 }
 
+/// Whether the property `name` of `node` is all of the room there is.
+fn is_stretch(node: &StyledNode, name: &str) -> bool {
+    matches!(node.value(name), Some(Value::Keyword(k)) if matches!(
+        k.as_str(),
+        "stretch" | "-webkit-fill-available" | "-moz-available" | "fill-available"
+    ))
+}
+
 /// `width: stretch`: as wide as the room there is, wherever that aligns it.
 /// (In a block `auto` is that already. The last two are what a page writes for
 /// other browsers, after the one it means.)
 pub(super) fn fills_its_room(node: &StyledNode) -> bool {
-    let fills = |name| {
-        matches!(node.value(name), Some(Value::Keyword(k)) if matches!(
-            k.as_str(),
-            "stretch" | "-webkit-fill-available" | "-moz-available" | "fill-available"
-        ))
-    };
+    let fills = |name| is_stretch(node, name);
     fills("width")
         || fills("min-width")
             && matches!(node.value("width"), None | Some(Value::Keyword(_)))

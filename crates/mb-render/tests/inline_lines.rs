@@ -7602,6 +7602,10 @@ fn a_player_is_no_wider_than_it_says_in_a_row() {
             r#"<div class=r style="width: 800px"><div style="width: 180px"><video style="width: -webkit-fill-available; height: 90px"></video></div><p id=t>Hi</p></div>"#,
             180.0,
         ),
+        (
+            r#"<div class=r style="width: 800px"><div style="width: 180px"><video style="max-width: stretch; height: 90px"></video></div><p id=t>Hi</p></div>"#,
+            180.0,
+        ),
         // It starts from a basis narrower than itself.
         (
             r#"<div class=r style="width: 600px"><div><video style="flex: 0 0 200px; height: 200px; aspect-ratio: 2; max-width: 50%"></video></div><p id=t>Hi</p></div>"#,
