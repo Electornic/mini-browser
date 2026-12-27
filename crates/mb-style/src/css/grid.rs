@@ -177,6 +177,35 @@ fn parse_track_list_or_none<'i>(input: &mut CssParser<'i>) -> Result<Value, Pars
     Ok(Value::TrackList(std::sync::Arc::new(tracks)))
 }
 
+/// `[ row | column ] || dense`, as `row`, `column dense`, …
+pub(super) fn parse_grid_auto_flow<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseError> {
+    let (mut along, mut dense) = (None, false);
+    while !input.is_exhausted() {
+        let at = input.position().byte_index();
+        let word = input
+            .expect_ident()
+            .map_err(|err| convert_basic_error_at(at, err))?
+            .to_ascii_lowercase();
+        match word.as_str() {
+            "dense" if !dense => dense = true,
+            "row" | "column" if along.is_none() => along = Some(word),
+            _ if along.is_none() && !dense => return Ok(Value::Keyword(word)),
+            _ => {
+                return Err(ParseError::new(
+                    at,
+                    "grid-auto-flow takes one way and dense",
+                ));
+            }
+        }
+    }
+    let along = along.unwrap_or_else(|| "row".into());
+    Ok(Value::Keyword(if dense {
+        format!("{along} dense")
+    } else {
+        along
+    }))
+}
+
 pub(super) fn parse_grid_placement<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseError> {
     let mut lines = parse_grid_lines(input, 2)?.into_iter();
     let start = lines.next().unwrap_or(GridLine::Auto);

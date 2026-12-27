@@ -72,7 +72,8 @@
   (`<div>` 아이템은 이미 그렇다).
 - 격자 아이템의 `align-self`·`justify-self`(없으면 `place-self`, 상자의 `*-items`, `place-items` 차례)는 옛 경로가 읽는다
   (`place_in_its_area`), 열 전체는 `justify-content` 가 놓는다(`place_of_the_columns`, `space-*` 는 아직): 안 읽으면 그림 위에 겹친 배지와 캡션이 칸 전체로 늘어나 그림을 덮는다. 새 경로(자식에 `<div>` 같은
-  블록이 있는 격자)는 아직 `align-*` 만 읽고, 두 낱말로 쓴 `place-items: center start` 는 버려진다. 높이를 적은 격자의
+  블록이 있는 격자)는 taffy 에 넘긴다. 다만 글만 든 아이템은 거기서 칸만큼 넓은 채로 남는다. 두 낱말로 쓴 `place-items: center start` 는 버려진다. `auto` 옆 여백은
+  맞춤보다 먼저다. 아이템을 옮길 때는 지금 자리가 아니라 놓은 자리에서 잰다: `position: relative` 가 이미 옮겨 놓았다. 높이를 적은 격자의
   `auto` 행은 늘어나지 않아, 한 줄짜리는 위에 놓인다.
 - 이렇게 줄 위에 놓는 flex·grid 상자 안의 인라인은 항목이라 쓴 폭을 지킨다(`box_tree.rs` 7. 그 태그가 항목·float 이면 이미 flex 상자라 뺀다. 자라거나 `flex-basis` 가 있는 항목의 `width: 0`·`1%`·`60px` 는 시작 크기일 뿐이라 인라인으로 두고, `33%` 같은 행의 몫과 `flex-basis` 와 같은 폭은 블록으로 한다). 흐름 밖 상자와 float 의 폭도 그대로다:
   화면 낭독기용 이름이 든 아이콘 버튼이 이름만큼 넓어졌었다(`outer_min_on_line`).
@@ -132,4 +133,7 @@
   `inline-flex`·`inline-grid` 로 바꿔 놓는다(`box_tree` 7단계): 줄로 놓으면 안의 `width: 100%` 가 버튼이 아니라 버튼을 담은 상자의
   폭이 되어, 가운데 맞춘 아이콘이 버튼 밖으로 나간다.
 - 높이를 다른 데서 받은 격자의 `auto` 행은 남은 높이를 나눠 갖는다. 행이 "내용 + 몫" 이라, 그 안의 아이템은 행보다 낮아도 내용
-  높이가 바뀌면 행이 움직인다(`partial::rows_share_what_is_left`).
+  높이가 바뀌면 행이 움직인다(`partial::row_takes_a_share`). 남는 높이가 없으면(행이 하나, 옆 아이템이 행만큼 큼, 묶지 않는
+  `min-height`) 부분 배치를 지킨다: 껍데기 격자 안의 카드 격자가 늘 여기 걸리면 갱신이 서너 배 느리다.
+- 격자의 암시적 열은 `grid-auto-flow: column` 인 한 줄 격자와, 격자 링크의 아이템이 적은 열(`grid-column: 2`)까지만 옛 경로가 만든다
+  (`columns_of_its_items`, 폭은 `grid-auto-columns`). `grid` 줄임 속성은 아직 읽지 않는다.

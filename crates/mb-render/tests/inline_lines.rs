@@ -3737,19 +3737,25 @@ fn a_grid_column_has_room_for_what_its_items_say() {
             "{style}: {all:?}"
         );
     }
-    // (The legacy layout stacks these: as wide as the widest.)
+    // (The legacy layout stacks the ones in two rows: as wide as the widest.)
     let links = "<a>Products</a><a>Documentation</a><a>Pricing</a>";
-    for style in [
-        "grid-template-rows: auto auto",
-        "grid-auto-columns: max-content",
+    for (style, is_a_row) in [
+        ("grid-template-rows: auto auto", false),
+        ("grid-auto-columns: max-content", true),
     ] {
         let html = format!(
             "<div style=\"display: flex\"><p style=\"flex: 1\">Text</p><div id=g style=\"display: grid; grid-auto-flow: column; {style}\">{links}</div></div>"
         );
         for layout in both_ways(&html, "") {
-            let widest = texts(&layout)[2].1.width;
+            let links = texts(&layout).split_off(1);
+            let widths = links.iter().map(|(_, r)| r.width);
+            let width = if is_a_row {
+                widths.sum::<f32>()
+            } else {
+                widths.fold(0.0, f32::max)
+            };
             let g = rects(&layout, "g")[0];
-            assert!((g.width - widest).abs() < 0.3, "{style}: {g:?} {widest}");
+            assert!((g.width - width).abs() < 0.3, "{style}: {g:?} {width}");
         }
     }
     // One over some of the `fr` columns fits them, whatever the others hold.
@@ -8768,6 +8774,32 @@ fn what_is_in_a_flex_link_or_button_is_where_it_is_in_its_box() {
         (
             format!("<a style=\"display: grid; grid-template-columns: 20px auto; gap: 5px; justify-content: center\">{icon}<span>Name</span></a>"),
             [(275.0 - name) / 2.0, 0.0, 20.0, 20.0],
+        ),
+        // Items that flow by column, or say theirs, are beside each other.
+        (
+            format!("<a style=\"display: grid; grid-auto-flow: column; grid-auto-columns: max-content; gap: 4px\"><i>Name</i>{icon}</a>"),
+            [name + 4.0, 0.0, 20.0, 20.0],
+        ),
+        (
+            format!("<a style=\"display: grid; grid-auto-flow: column dense; grid-auto-columns: 1fr; grid-template-rows: auto\"><i>Name</i>{icon}</a>"),
+            [150.0, 0.0, 20.0, 20.0],
+        ),
+        (
+            "<a style=\"display: grid\"><i style=\"grid-row: 1\">Name</i><img id=t width=20 height=20 style=\"grid-row: 1; grid-column: 2\"></a>".into(),
+            [name, 0.0, 20.0, 20.0],
+        ),
+        // `auto` margins take the room, `position: relative` moves from there.
+        (
+            "<a style=\"display: grid\"><img id=t width=20 height=20 style=\"margin: 0 auto\"></a>".into(),
+            [140.0, 0.0, 20.0, 20.0],
+        ),
+        (
+            "<a style=\"display: grid; justify-items: end\"><img id=t width=20 height=20 style=\"position: relative; left: 4px; top: -4px\"></a>".into(),
+            [284.0, -4.0, 20.0, 20.0],
+        ),
+        (
+            format!("<div style=\"display: grid; place-items: center\">{icon}<div>Name</div></div>"),
+            [140.0, 0.0, 20.0, 20.0],
         ),
         // A link that `max-width` makes narrower than its line.
         (

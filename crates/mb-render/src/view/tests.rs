@@ -1897,6 +1897,29 @@ fn a_width_that_gives_way_to_its_content_holds_no_boundary() {
         partial_view(&item(long), &item("Hi"), css);
         assert!(partial_view(&item("Hi"), &item("Ho"), css).is_partial());
     }
+    // Where nothing is left to share what is in a card changes only the card.
+    let css = "* { margin: 0 } .g { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) } \
+               .t { overflow: hidden }";
+    for (around, grid) in [
+        ("", ""),
+        ("display: grid; grid-template-columns: minmax(0, 1fr)", ""),
+        ("", "min-height: 0"),
+        ("", "min-height: 50px"),
+        ("", "grid-template-rows: 90px 200px"),
+        ("height: 400px", "height: 100%; grid-template-rows: 100%"),
+        ("", "height: 300px; align-content: start"),
+    ] {
+        let item = |text: &str| {
+            format!(
+                r#"<html><body><div style="{around}"><div class="g" style="{grid}"><div class="t"><p>{text}</p></div><div class="t"><p>A</p><p>B</p><p>C</p><p>D</p></div></div></div></body></html>"#
+            )
+        };
+        let two = "Seoul to Busan by the express train of this morning, and back again, and once more \
+                   to Seoul before the evening comes";
+        let outcome = partial_view(&item("One"), &item(two), css);
+        assert!(outcome.is_partial(), "{around} | {grid}: {outcome:?}");
+        partial_view(&item(two), &item("One"), css);
+    }
     // One that says how many px it is wide holds it.
     let css = ".w { width: 160px } .t { overflow: hidden; white-space: nowrap }";
     for display in ["inline-block", "inline-flex", "inline-grid"] {

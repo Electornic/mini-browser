@@ -771,29 +771,66 @@ fn stretched_in_its_row(
                 })
 }
 
-/// Whether the `auto` rows of the grid `layout_box`, in `around`, may be taller
-/// than what is in them: they share what is left of a height that the grid has
-/// from elsewhere (css-grid §12.8), so each is as tall as its content and that
-/// share. (`fr` rows leave nothing.)
-fn rows_share_what_is_left(layout_box: &LayoutBox, around: Option<&LayoutBox>) -> bool {
+/// Whether the row of `item`, a box in the grid `layout_box` that is in `around`,
+/// may be taller than what is in it: `auto` rows share what is left of a height
+/// that the grid has from elsewhere (css-grid §12.8), so each is as tall as its
+/// content and that share. `is_full` tells of a box beside `item` whether its
+/// content is as tall as it: then nothing is left.
+fn row_takes_a_share(
+    layout_box: &LayoutBox,
+    around: Option<&LayoutBox>,
+    item: &LayoutBox,
+    is_full: impl FnMut(&LayoutBox) -> bool,
+) -> bool {
     let layout::BoxType::GridNode(grid) = &layout_box.box_type else {
         return false;
     };
     let is_item = around.is_some_and(|around| {
         (around.styled_node()).is_some_and(layout::is_flex_or_grid_container)
     });
-    let has_a_height = is_item
-        || !height_is_auto(grid)
-        || !matches!(
-            grid.value("min-height"),
-            None | Some(css::Value::Keyword(_))
-        );
-    let has_a_flexible_row = matches!(grid.value("grid-template-rows"),
-    Some(css::Value::TrackList(rows)) if rows.tracks.iter().any(|row| matches!(
-        row,
-        css::TrackSize::Fraction(_) | css::TrackSize::MinMax(_, css::TrackBreadth::Fraction(_))
-    )));
-    has_a_height && !has_a_flexible_row
+    let least = match grid.value("min-height") {
+        None | Some(css::Value::Keyword(_)) => 0.0,
+        Some(css::Value::Length(px, css::Unit::Px)) => *px,
+        Some(_) => f32::INFINITY,
+    };
+    let content = layout_box.dimensions.content;
+    // (`min-height` may be of the border box, which is taller.)
+    if !is_item && height_is_auto(grid) && content.height > least + 0.01 {
+        return false;
+    }
+    let row = border_box(item);
+    let is_the_only_row =
+        same(row.y, content.y) && same(row.y + row.height, content.y + content.height);
+    // (An `fr` row leaves nothing to the others.)
+    let is_flexible = |track: &css::TrackSize| {
+        matches!(
+            track,
+            css::TrackSize::Fraction(_) | css::TrackSize::MinMax(_, css::TrackBreadth::Fraction(_))
+        )
+    };
+    let is_said = matches!(grid.value("grid-template-rows"), Some(css::Value::TrackList(rows))
+    if rows.tracks.iter().any(is_flexible)
+        || rows.tracks.iter().all(|row| matches!(row, css::TrackSize::Length(..)))
+            && !rows.tracks.is_empty()
+            && {
+                let tops = layout_box.children.iter().map(|b| border_box(b).y.to_bits());
+                tops.collect::<std::collections::HashSet<_>>().len() <= rows.tracks.len()
+            });
+    let keeps_rows = matches!(grid.value("align-content"), Some(css::Value::Keyword(k))
+        if !matches!(k.as_str(), "normal" | "stretch"));
+    if is_the_only_row || is_said || keeps_rows {
+        return false;
+    }
+    let mut beside = layout_box.children.iter().filter(|other| {
+        let other_box = border_box(other);
+        !std::ptr::eq(*other, item)
+            && same(other_box.y, row.y)
+            && same(other_box.height, row.height)
+            && other
+                .styled_node()
+                .is_some_and(|node| !layout::is_out_of_flow(node))
+    });
+    !beside.any(is_full)
 }
 
 /// Lays `node` out alone with its border box `width` wide — and `height`
@@ -901,13 +938,30 @@ fn relay_out(
                 if old_content >= old_border.height - 0.01 {
                     return Err("a stretched boundary was its row's tallest");
                 }
-                let around = path.len().checked_sub(2).map(|above| &path[..above]);
-                let around = around.and_then(|above| box_at(old_root, above));
-                if !boundary.legacy
-                    && !same(content_height, old_content)
-                    && parent.is_some_and(|grid| rows_share_what_is_left(grid, around))
-                {
-                    return Err("a stretched boundary's row takes a share of its grid's height");
+                if !boundary.legacy && !same(content_height, old_content) {
+                    let around = path.len().checked_sub(2).map(|above| &path[..above]);
+                    let around = around.and_then(|above| box_at(old_root, above));
+                    let is_full = |other: &LayoutBox| {
+                        let Some(node) = other.styled_node() else {
+                            return false;
+                        };
+                        let other = border_box(other);
+                        if !height_is_auto(node) {
+                            return matches!(
+                                node.value("height"),
+                                Some(css::Value::Length(_, css::Unit::Px))
+                            );
+                        }
+                        let (alone, read) = lay_out_alone(inputs, node, other.width, None, false);
+                        read_viewport_height |= read;
+                        same(border_box(&alone).height, other.height)
+                    };
+                    if parent.is_some_and(|grid| row_takes_a_share(grid, around, old_box, is_full))
+                    {
+                        return Err(
+                            "a stretched boundary's row takes a share of its grid's height",
+                        );
+                    }
                 }
                 if boundary.legacy {
                     // The legacy grid grows the item's content box after

@@ -293,7 +293,8 @@ pub(super) fn layout_grid_children<'a>(
                     None => super::flex::layout_flex_item(child, content_x, content_y, span_width),
                 };
                 let free = (span_width - outer_rect(&item).width).max(0.0);
-                let dx = target_outer_x + place.unwrap_or(0.0) * free - outer_rect(&item).x;
+                // (Not from where it is: `position: relative` may have moved it.)
+                let dx = target_outer_x + place.unwrap_or(0.0) * free - content_x;
                 if dx != 0.0 {
                     shift_layout_subtree(&mut item, dx, 0.0);
                 }
@@ -590,10 +591,21 @@ enum Across {
 /// before it (css-grid §10.3, §10.4). `None`: it is stretched over them.
 /// (`place-self` and `place-items` count where the longhand isn't said.)
 fn place_in_its_area(item: &StyledNode, grid: &StyledNode, axis: Across) -> Option<f32> {
-    let (own, all) = match axis {
-        Across::Columns => ("justify-self", "justify-items"),
-        Across::Rows => ("align-self", "align-items"),
+    let (own, all, sides) = match axis {
+        Across::Columns => (
+            "justify-self",
+            "justify-items",
+            ["margin-left", "margin-right"],
+        ),
+        Across::Rows => ("align-self", "align-items", ["margin-top", "margin-bottom"]),
     };
+    // `auto` margins take the room first (§10.2).
+    match sides.map(|side| matches!(item.value(side), Some(Value::Keyword(k)) if k == "auto")) {
+        [true, true] => return Some(0.5),
+        [true, false] => return Some(1.0),
+        [false, true] => return Some(0.0),
+        [false, false] => {}
+    }
     let says = |node: &StyledNode, name: &str| match node.value(name) {
         Some(Value::Keyword(keyword)) if keyword != "auto" => Some(keyword.clone()),
         _ => None,
@@ -1014,25 +1026,11 @@ pub(super) fn items_in_taffy_columns(
     if columns.tracks.len() > 1 {
         return None;
     }
-    let last = |item: &StyledNode| match item.value("grid-column") {
-        Some(Value::GridPlacement(placement)) => {
-            let start = match placement.start {
-                GridLine::Index(line) => line.max(1) as usize,
-                _ => 1,
-            };
-            let span = |line: &GridLine| match line {
-                GridLine::Span(count) => *count as usize,
-                _ => 1,
-            };
-            match placement.end {
-                GridLine::Index(line) => (line.max(2) - 1) as usize,
-                ref end => start - 1 + span(end).max(span(&placement.start)),
-            }
-            .max(start)
-        }
-        _ => 1,
-    };
-    let count = items().map(last).max().unwrap_or(1).min(MAX_GRID_LINES);
+    let count = items()
+        .map(last_column)
+        .max()
+        .unwrap_or(1)
+        .min(MAX_GRID_LINES);
     if count < 2 {
         return None;
     }
@@ -1354,11 +1352,57 @@ impl Columns {
 /// `grid-auto-flow: column` of a grid with one row: nothing says of more, and
 /// no item says where it goes.
 fn flows_by_column(container: &StyledNode) -> bool {
+    let rows = expand_axis(container.value("grid-template-rows"), None, 0.0);
     says_column_flow(container)
-        && is_auto(container, "grid-template-rows")
-        // (Not supported: columns of another width would be squeezed.)
-        && is_auto(container, "grid-auto-columns")
+        && rows.tracks.len() < 2
         && container.children.iter().all(is_placed_by_flow)
+}
+
+/// The columns that the in-flow items of `container` need: one for each where
+/// they flow by column, else up to the last line that one says.
+fn columns_of_its_items(container: &StyledNode) -> usize {
+    let items = || {
+        container.children.iter().filter(|child| {
+            !is_display_none(child) && !is_out_of_flow(child) && !is_layout_whitespace_text(child)
+        })
+    };
+    let count = if flows_by_column(container) {
+        items().count()
+    } else {
+        items().map(last_column).max().unwrap_or(0)
+    };
+    count.min(MAX_GRID_LINES)
+}
+
+/// The last column that `item` says it is in, 1 where it says none.
+fn last_column(item: &StyledNode) -> usize {
+    let Some(Value::GridPlacement(placement)) = item.value("grid-column") else {
+        return 1;
+    };
+    let start = match placement.start {
+        GridLine::Index(line) => line.max(1) as usize,
+        _ => 1,
+    };
+    let span = |line: &GridLine| match line {
+        GridLine::Span(count) => *count as usize,
+        _ => 1,
+    };
+    match placement.end {
+        GridLine::Index(line) => (line.max(2) - 1) as usize,
+        ref end => start - 1 + span(end).max(span(&placement.start)),
+    }
+    .max(start)
+}
+
+/// The columns that `grid-auto-columns` says of, over and over.
+fn implicit_columns(container: &StyledNode) -> impl Iterator<Item = TrackSize> {
+    let own = match container.value("grid-auto-columns") {
+        Some(Value::TrackList(list)) if list.calcs.is_empty() && !list.tracks.is_empty() => {
+            list.tracks.clone()
+        }
+        _ => vec![TrackSize::Auto],
+    };
+    own.into_iter().cycle()
 }
 
 fn says_column_flow(container: &StyledNode) -> bool {
@@ -1398,13 +1442,19 @@ fn effective_column_tracks(container: &StyledNode, available: f32, gap: f32) -> 
         Some(Value::TemplateAreas(rows)) => rows.iter().map(Vec::len).max().unwrap_or(0),
         _ => 0,
     };
-    if tracks.is_empty() && area_columns == 0 && flows_by_column(container) {
-        // Each item in the one row has a column of its own.
-        let items = container.children.iter().filter(|child| {
-            !is_display_none(child) && !is_out_of_flow(child) && !is_layout_whitespace_text(child)
-        });
-        let count = items.count().min(MAX_GRID_LINES);
-        tracks.resize(count, TrackSize::Auto);
+    // (Which columns the items of others make is only known to taffy so far. The
+    // ones of an `<a>` were beside each other on a line.)
+    let makes_columns = area_columns == 0
+        && (tracks.is_empty() && flows_by_column(container)
+            || super::inline::is_link_like_flex_box(container));
+    let count = if makes_columns {
+        columns_of_its_items(container)
+    } else {
+        0
+    };
+    if count > tracks.len().max(1) {
+        let more = implicit_columns(container).take(count - tracks.len());
+        tracks.extend(more);
         axis.collapsible.resize(count, false);
         return axis;
     }

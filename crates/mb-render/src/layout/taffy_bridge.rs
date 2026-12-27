@@ -121,6 +121,14 @@ pub fn to_taffy_style(node: &StyledNode) -> Style {
     style.grid_auto_flow = grid_auto_flow_value(node);
     style.grid_template_columns = grid_template(node.value("grid-template-columns"));
     style.grid_template_rows = grid_template(node.value("grid-template-rows"));
+    // (Only what is in a grid or is one reads these.)
+    style.justify_items = along(node, "justify-items", "place-items").unwrap_or(AlignItems::NORMAL);
+    style.justify_self = along(node, "justify-self", "place-self");
+    if let Some(Value::TrackList(list)) = node.value("grid-auto-columns")
+        && list.calcs.is_empty()
+    {
+        style.grid_auto_columns = list.tracks.iter().map(track_to_taffy).collect();
+    }
     style.grid_column = grid_line_pair(node.value("grid-column"));
     style.grid_row = grid_line_pair(node.value("grid-row"));
 
@@ -186,6 +194,12 @@ fn flex_wrap_value(node: &StyledNode) -> FlexWrap {
         Some("wrap-reverse") => FlexWrap::WrapReverse,
         _ => FlexWrap::NoWrap,
     }
+}
+
+/// What `own`, or the shorthand `both`, says of where items go.
+fn along(node: &StyledNode, own: &str, both: &str) -> Option<AlignItems> {
+    let value = node.value(own).or_else(|| node.value(both));
+    keyword(value).and_then(parse_align_items)
 }
 
 fn align_items_value(node: &StyledNode) -> Option<AlignItems> {
