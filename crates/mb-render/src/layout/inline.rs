@@ -1705,35 +1705,62 @@ pub(super) fn width_at_its_height(
     height: f32,
     is_tall: bool,
 ) -> Option<f32> {
-    if is_replaced(node) || super::definite_height(node).is_some() {
+    if is_replaced(node) {
         return None;
     }
-    let grows = super::flex::flex_grow(node) > 0.0;
-    let is_tall = is_tall
-        || matches!(node.value("flex-basis"), Some(Value::Length(_, unit)) if *unit != Unit::Percent);
-    if let Some(width) = super::properties::width_by_its_ratio(node, height, available_width) {
-        // (Where its column has none, one that grows is no wider than that: it
-        // may be all that is in it.)
-        let fits = || {
-            let edges = ["margin", "border", "padding"];
-            let edges = edges.map(|name| edge_sizes(node, name, available_width));
-            let edges = edges.iter().map(|it| it.left + it.right).sum::<f32>();
-            width + edges <= available_width + 0.01
+    let by_shares = || {
+        // (With a height of its own, that is still a share of its column's.)
+        let natural = |height| {
+            with_containing_block_height(height, || {
+                inline_block_shrink_to_fit_width(node, super::MAX_CONTENT_WIDTH)
+            })
         };
-        let counts = is_tall || grows && fits();
+        let natural = match super::definite_height(node) {
+            Some(_) => natural(super::containing_block_height()),
+            None => natural(Some(height)),
+        };
+        with_containing_block_height(Some(height), || {
+            width_by_shares(node, available_width, natural)
+        })
+    };
+    if super::definite_height(node).is_some() {
+        return by_shares().filter(|_| super::aspect_ratio(node).is_none());
+    }
+    let grows = super::flex::flex_grow(node) > 0.0;
+    let starts_px =
+        matches!(node.value("flex-basis"), Some(Value::Length(_, unit)) if *unit != Unit::Percent);
+    // (Where its column has none, one that grows is no wider than that: it may be
+    // all that is in it.)
+    let fits = |width: f32| {
+        let edges = ["margin", "border", "padding"];
+        let edges = edges.map(|name| edge_sizes(node, name, available_width));
+        let edges = edges.iter().map(|it| it.left + it.right).sum::<f32>();
+        width + edges <= available_width + 0.01
+    };
+    if let Some(width) = super::properties::width_by_its_ratio(node, height, available_width) {
+        let counts = is_tall || starts_px || grows && fits(width);
         return counts.then(|| super::clamp_width(node, width, available_width));
     }
     // (One that is as tall as what is in it has no share for that.)
     let starts_low = !matches!(node.value("flex-basis"), None | Some(Value::Keyword(_)));
-    if !is_tall || !grows && !starts_low {
-        return None;
+    match grows || starts_low {
+        true => by_shares().filter(|width| is_tall || starts_px || grows && fits(*width)),
+        false => None,
     }
-    with_containing_block_height(Some(height), || width_by_shares(node, available_width))
+}
+
+/// Whether [`width_at_its_height`] may be up to what has a percentage of it.
+pub(super) fn is_wide_by_shares(node: &StyledNode) -> bool {
+    let says_height = length_like(node, "height").is_some();
+    let starts_low = !matches!(node.value("flex-basis"), None | Some(Value::Keyword(_)));
+    (says_height || starts_low || super::flex::flex_grow(node) > 0.0)
+        && node.children.iter().any(is_wide_by_a_share)
 }
 
 /// [`width_at_its_height`] of a `node` that is no picture and has no ratio, with
-/// its height as the one that its children go by.
-fn width_by_shares(node: &StyledNode, available_width: f32) -> Option<f32> {
+/// its height as the one that its children go by. (`natural`: how wide it is
+/// without them.)
+fn width_by_shares(node: &StyledNode, available_width: f32, natural: f32) -> Option<f32> {
     // (All that is in it leaves out what is beside its content.)
     let edges_of = |node: &StyledNode, base: f32| -> f32 {
         let edges = ["margin", "border", "padding"].map(|name| edge_sizes(node, name, base));
@@ -1756,7 +1783,6 @@ fn width_by_shares(node: &StyledNode, available_width: f32) -> Option<f32> {
     let widest = shares.iter().map(|(width, _)| *width).reduce(f32::max)?;
     let is_line =
         uses_inline_flow(node) || is_flex_container(node) && !super::flex::is_column_flex(node);
-    let natural = inline_block_shrink_to_fit_width(node, super::MAX_CONTENT_WIDTH);
     let width = match is_line {
         true => natural + shares.iter().map(|(_, more)| more).sum::<f32>(),
         false => natural,
@@ -1767,7 +1793,7 @@ fn width_by_shares(node: &StyledNode, available_width: f32) -> Option<f32> {
 }
 
 /// Whether a percentage of its container's height makes `node` as wide as it is.
-pub(super) fn is_wide_by_a_share(node: &StyledNode) -> bool {
+fn is_wide_by_a_share(node: &StyledNode) -> bool {
     super::has_percent(node, "height")
         && super::aspect_ratio(node).is_some()
         && length_like(node, "width").is_none()

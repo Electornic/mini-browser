@@ -255,6 +255,22 @@ pub(super) fn layout_flex_children(
             }
         }
     }
+    // One is no lower than what is in it where that has no height to be a share of.
+    if direction == FlexDirection::Column && !in_intrinsic_probe() {
+        for &(i, child) in &in_flow {
+            if least_heights[i] > 0.0
+                && super::definite_height(child).is_none()
+                && super::inline::is_wide_by_shares(child)
+            {
+                let natural = super::with_containing_block_height(None, || {
+                    super::inline::inline_block_shrink_to_fit_width(child, content_width)
+                });
+                let width = natural.min(boxes[i].dimensions.content.width);
+                let needs = super::inline::height_of_its_content(child, content_width, width);
+                least_heights[i] = own_heights[i].min(needs);
+            }
+        }
+    }
     // The size of an item before it is flexed, within its limits.
     let outer_heights = |line: &[(usize, &StyledNode)]| -> f32 {
         line.iter()
@@ -274,12 +290,10 @@ pub(super) fn layout_flex_children(
         // is this container's own definite height (step 1p).
         // (One with a ratio grows with its content, css-sizing-4 §5.1.)
         FlexDirection::Column => match containing_block_height() {
-            Some(height)
-                if length_like(container, "height").is_none()
-                    && matches!(container.value("aspect-ratio"), Some(Value::Number(_))) =>
-            {
-                super::ratio_used_height(container, height, outer_heights(&in_flow))
-            }
+            Some(height) if grows_past_its_ratio(container) => match column_wrap_size {
+                Some(_) => height,
+                None => super::ratio_used_height(container, height, outer_heights(&in_flow)),
+            },
             Some(height) => height,
             None => clamp_height(container, outer_heights(&in_flow)),
         },
@@ -343,10 +357,16 @@ pub(super) fn layout_flex_children(
     // line, within its limits (it broke at the `max-height`).
     if matches!(direction, FlexDirection::Column)
         && wrap != FlexWrap::NoWrap
-        && containing_block_height().is_none()
+        && let longest = lines.iter().map(|line| outer_heights(line))
     {
-        let longest = lines.iter().map(|line| outer_heights(line));
-        container_main_size = clamp_height(container, longest.fold(0.0, f32::max));
+        let longest = longest.fold(0.0, f32::max);
+        container_main_size = match containing_block_height() {
+            Some(height) if grows_past_its_ratio(container) => {
+                super::ratio_used_height(container, height, longest)
+            }
+            Some(height) => height,
+            None => clamp_height(container, longest),
+        };
     }
 
     // Distribute free space along the main axis, line by line.
@@ -583,6 +603,12 @@ fn has_no_automatic_min_height(node: &StyledNode) -> bool {
     scrolls
         || !matches!(node.value("min-height"), None | Some(Value::Keyword(_)))
         || super::min_content::clips(node)
+}
+
+/// Whether `node` is as tall as its ratio makes it, or as what is in it.
+fn grows_past_its_ratio(node: &StyledNode) -> bool {
+    length_like(node, "height").is_none()
+        && matches!(node.value("aspect-ratio"), Some(Value::Number(_)))
 }
 
 /// Whether where things are in `node` is up to how tall it says it is.

@@ -5923,6 +5923,61 @@ fn a_cut_off_column_squeezes_only_what_scrolls() {
             assert!(close(a.y, 0.0) && close(b.y, 110.0), "{align}: {a:?} {b:?}");
         }
     }
+    // (One that wraps, up to its longest line.)
+    let html = "<div style=\"display: flex; flex-flow: column wrap; width: 200px; aspect-ratio: 1\"><p style=\"width: 60px; height: 90px\"></p><p style=\"width: 60px; height: 90px\"></p><p style=\"width: 60px; height: 90px\"></p></div><div id=b></div>";
+    for layout in both_ways(html, "* { margin: 0 }") {
+        assert!(close(rects(&layout, "b")[0].y, 200.0));
+    }
+    // A share of an item's height makes the item as wide, whatever says that
+    // height, and what follows is under it.
+    let square = "<i id=a style=\"display: block; height: 100%; aspect-ratio: 1\"></i>";
+    let two = "<i id=a style=\"display: block; height: 100%; aspect-ratio: 1\"></i><i style=\"height: 100%; aspect-ratio: 1\"></i>";
+    for (item, width, height) in [
+        ("height: 50%", 100.0, 100.0),
+        ("height: 80px", 80.0, 80.0),
+        ("flex: 1; min-height: 0", 180.0, 180.0),
+        ("flex: 1", 180.0, 180.0),
+        ("display: flex; height: 50%", 200.0, 100.0),
+        ("display: flex; flex: 0 0 60px", 120.0, 60.0),
+    ] {
+        let inside = if item.starts_with("display") {
+            two
+        } else {
+            square
+        };
+        let html = format!(
+            "<div style=\"display: flex; flex-direction: column; align-items: center; width: 300px; height: 200px\"><div id=t style=\"{item}\">{inside}</div><p id=b style=\"height: 20px; width: 10px\"></p></div>"
+        );
+        for layout in both_ways(&html, "* { margin: 0 }") {
+            let [t, a, b] = ["t", "a", "b"].map(|id| rects(&layout, id)[0]);
+            let x = (300.0 - width) / 2.0;
+            assert!(close(t.width, width) && close(t.x, x), "{item}: {t:?}");
+            assert!(close(a.width, height) && close(a.x, x), "{item}: {a:?}");
+            assert!(close(b.y, height), "{item}: {b:?}");
+        }
+    }
+    // The column may have its height from its own, or from a row.
+    for (row, column) in [
+        (
+            "display: flex; flex-direction: column; height: 200px",
+            "flex: 1; min-height: 0",
+        ),
+        ("display: flex; height: 200px", "flex: 1"),
+        ("display: flex; min-height: 200px", "flex: 1"),
+    ] {
+        let html = format!(
+            "<div style=\"{row}; width: 300px\"><div style=\"{column}; display: flex; flex-direction: column; align-items: center\"><div id=t style=\"height: 80%; aspect-ratio: 1\"></div><p id=b style=\"height: 20px; width: 10px\"></p></div></div>"
+        );
+        let layout = lay_out(&html, "* { margin: 0 }");
+        let (t, b) = (rects(&layout, "t")[0], rects(&layout, "b")[0]);
+        assert!(close(t.width, 160.0) && close(t.x, 70.0), "{row}: {t:?}");
+        assert!(close(b.y, 160.0), "{row}: {b:?}");
+    }
+    // A square that is a share of a height that nothing says makes no card fill
+    // the column, whose button has a width of it.
+    let html = "<div style=\"display: flex; flex-direction: column; align-items: center; width: 300px; height: 200px\"><div id=t><i style=\"display: block; height: 100%; aspect-ratio: 1\"></i><p style=\"width: 90px\"></p><button style=\"width: 100%; box-sizing: border-box\">a</button></div></div>";
+    let t = rects(&lay_out(html, "* { margin: 0 }"), "t")[0];
+    assert!(close(t.width, 90.0), "{t:?}");
     // One laid out again at the width that its height makes shrinks what is in
     // it as before.
     let html = "<div style=\"display: flex; flex-direction: column; align-items: center; width: 300px; height: 200px\"><div style=\"flex: 1; min-height: 0; aspect-ratio: 1/2; display: flex; flex-direction: column\"><div style=\"height: 100%\"></div><p id=a style=\"height: 20px; flex: none\"></p></div></div>";

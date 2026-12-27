@@ -969,6 +969,14 @@ impl NodeBoundary {
         let edges = ["padding", "border"].map(|name| edge_sizes(node, name, base));
         let vertical = edges.iter().map(|e| e.top + e.bottom).sum::<f32>();
         let edges = edges.iter().map(|e| e.left + e.right).sum::<f32>();
+        if self.fits_in_column.get()
+            && has_percent(node, "height")
+            && let Some(width) = with_containing_block_height(containing.height, || {
+                super::ratio_content_width(node, base)
+            })
+        {
+            return Some(super::clamp_width(node, width, base).max(0.0) + edges);
+        }
         // (A percentage of its height is nothing to the leaf's own layout.)
         if let Some(height) = height
             && self.fits_in_column.get()
@@ -1820,8 +1828,9 @@ enum Wants {
     Column(Option<f32>, f32),
     /// All the room there is, once the others have theirs ([`fill_the_room`]).
     Room,
-    /// What something in it with a ratio and a percentage of its height needs.
-    Height,
+    /// What something in it with a ratio and a percentage of its height needs,
+    /// and no less than this. And whether it [`IS_TALL`].
+    Height(f32, bool),
 }
 
 /// The styled nodes of a tree by what they are in it, each parent's children
@@ -2029,7 +2038,7 @@ fn widen_to_content(
         let wants = match *wants {
             Wants::Px(wants) => wants,
             Wants::Room => container - beside,
-            Wants::Height => {
+            Wants::Height(least, is_tall) => {
                 let Some(node) = nodes.get(tree, id) else {
                     continue;
                 };
@@ -2037,9 +2046,14 @@ fn widen_to_content(
                 let vertical = padding.top + padding.bottom + border.top + border.bottom;
                 let height = own.size.height - vertical;
                 let width = with_containing_block_height(Some(height), || {
-                    super::inline::width_at_its_height(node, container, height, true)
+                    super::inline::width_at_its_height(node, container, height, is_tall)
                 });
-                width.unwrap_or_default() + side_edges(own) - edges
+                let width = width.map_or(0.0, |width| width + side_edges(own) - edges);
+                // (That has its limits in it.)
+                if max.tag() == taffy::CompactLength::LENGTH_TAG && width > max.value() {
+                    style.max_size.width = LengthPercentageAuto::length(width);
+                }
+                width.max(least)
             }
             Wants::Column(height, room) => {
                 let limit = match max.tag() {
@@ -2691,12 +2705,6 @@ fn fit_item(
     } else if super::flex::is_column_flex(child) && says_a_percent_width_in(child) {
         let wants = Wants::Column(children_height, room_for_lines(child));
         FITTED.with_borrow_mut(|fitted| fitted.wanted.push((id, wants)));
-    } else if IS_TALL.get()
-        && !matches!(display_value(child), Display::Flex | Display::Grid)
-        && !has_percent(child, "max-width")
-        && child.children.iter().any(super::inline::is_wide_by_a_share)
-    {
-        FITTED.with_borrow_mut(|fitted| fitted.wanted.push((id, Wants::Height)));
     } else if !matches!(display_value(child), Display::Flex | Display::Grid)
         && holds_a_percent_width(child)
     {
@@ -2722,6 +2730,24 @@ fn fit_item(
             let wants = Wants::Px(widest);
             FITTED.with_borrow_mut(|fitted| fitted.wanted.push((id, wants)));
         }
+    }
+    if is_native_block(child)
+        && display_value(child) != Display::Grid
+        && !has_percent(child, "max-width")
+        && super::inline::is_wide_by_shares(child)
+    {
+        let is_tall = IS_TALL.get() || says_a_length(child, "height");
+        FITTED.with_borrow_mut(|fitted| {
+            let known = fitted.wanted.last_mut().filter(|(it, _)| *it == id);
+            match known {
+                Some((_, wants)) => {
+                    if let Wants::Px(least) = *wants {
+                        *wants = Wants::Height(least, is_tall);
+                    }
+                }
+                None => fitted.wanted.push((id, Wants::Height(0.0, is_tall))),
+            }
+        });
     }
     // (How wide its room is isn't known here.)
     let share = match child.value("max-width") {
@@ -3059,6 +3085,22 @@ fn build_taffy_node(
                         });
                         boundary.fits_in_column.set(fits && fills);
                         boundary.in_tall_column.set(is_tall);
+                        // (Else it starts as tall as what is in it, and the next
+                        // one with it.)
+                        if is_column
+                            && fits
+                            && aspect_ratio(child).is_some()
+                            && matches!(child.value("flex-basis"), None | Some(Value::Keyword(_)))
+                            && let Some(Value::Length(share, Unit::Percent)) = child.value("height")
+                            && let Ok(mut style) = tree.style(id).cloned()
+                        {
+                            style.flex_basis = Dimension::percent(share / 100.0);
+                            if matches!(child.value("min-height"), None | Some(Value::Keyword(_))) {
+                                style.min_size.height =
+                                    LengthPercentageAuto::percent(share / 100.0);
+                            }
+                            tree.set_style(id, style).ok()?;
+                        }
                         if is_column && (fills || fits && super::has_content_keyword_width(child)) {
                             leave_limits_to_the_leaf(tree, child, id, fits);
                         }
