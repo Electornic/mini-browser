@@ -11,6 +11,9 @@ use mb_page::state::Shown;
 
 use super::*;
 
+mod alone;
+mod handed;
+mod none;
 mod recorded;
 mod told;
 
@@ -101,10 +104,7 @@ impl Window {
 
     fn input(&mut self, mut input: WindowInput) {
         let clock = self.opened.elapsed().as_millis() as u64;
-        let handed = matches!(
-            self.worker.waiting(),
-            Some(Waiting::Handoff { .. } | Waiting::TakenOver { .. })
-        );
+        let handed = self.worker.person_has_step();
         self.worker.browser().set_person_has_step(handed);
         self.worker.browser().route(&mut input);
         self.worker.follow_tabs();
@@ -922,12 +922,9 @@ fn cookies_are_not_shared_with_the_agent() {
 }
 
 #[test]
-fn the_agents_tab_stays() {
+fn the_last_tab_in_the_window_stays() {
     let (base, _) = serve(&[("/", "<p>Work</p>")]);
     let mut window = Window::on(&base);
-    window.key(TabKey::Close);
-    window.key(TabKey::New);
-    window.key(TabKey::Nth(1));
     window.key(TabKey::Close);
     window.frame();
     assert!(window.worker.browser().has_front());

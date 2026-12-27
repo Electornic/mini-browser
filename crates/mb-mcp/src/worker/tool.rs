@@ -34,6 +34,11 @@ pub(crate) enum ToolError {
     /// Another page came in before the call could run: while the person was
     /// away, or it was still loading. It was not run. The page now.
     PageMoved((String, String)),
+    /// An approval card of a page's own is up: no call runs under it.
+    PageAsks(String),
+    /// The person answered it while this call waited, which was not run. The
+    /// page now.
+    Asked((String, String)),
 }
 
 impl ToolError {
@@ -46,14 +51,16 @@ impl ToolError {
             ToolError::NotDone(_) => "approval_denied",
             ToolError::HandoffDeclined => "handoff_declined",
             ToolError::Crashed { .. } | ToolError::TabCrashed(_) => "engine_crashed",
-            ToolError::Busy(Waiting::Approval { .. }) => "approval_pending",
+            ToolError::Busy(Waiting::Approval { .. }) | ToolError::PageAsks(_) => {
+                "approval_pending"
+            }
             ToolError::Busy(Waiting::Handoff { .. } | Waiting::TakenOver { .. }) => {
                 "handoff_pending"
             }
             ToolError::StillWaiting(_) => "still_waiting",
             ToolError::Paused => "paused",
             ToolError::PersonAway => "person_away",
-            ToolError::PageMoved(_) => "page_changed",
+            ToolError::PageMoved(_) | ToolError::Asked(_) => "page_changed",
         }
     }
 
@@ -66,7 +73,7 @@ impl ToolError {
                 "The person watching did this step themselves in the browser window and handed control back. The observation below is the page now; `changed:` says what changed while they had it.".into()
             }
             ToolError::NotDone(_) => {
-                "The person watching took this step over, then decided not to do it; it was not done and is refused for the rest of this session.".into()
+                "The person watching took this step over, then decided not to do it; it is refused for the rest of this session.".into()
             }
             ToolError::HandoffDeclined => {
                 "The person watching declined to fill in that field.".into()
@@ -96,6 +103,12 @@ impl ToolError {
             ToolError::PageMoved(_) => {
                 "Nothing was done: your tab is not on the page you last saw, or is on its way to another. The observation below is the page now.".into()
             }
+            ToolError::Asked(_) => {
+                "Nothing was done: while your call waited, the person was asked about something the page tried by itself. The observation below is the page now.".into()
+            }
+            ToolError::PageAsks(action) => format!(
+                "Nothing was done: the page tried \"{action}\" by itself, and the person is asked about that in the browser window. No call runs until they answer."
+            ),
             ToolError::Busy(waiting) | ToolError::StillWaiting(waiting) => {
                 let prefix = if matches!(self, ToolError::Busy(_)) {
                     "Another call is waiting for the person: "
@@ -173,7 +186,10 @@ impl ToolError {
             ToolError::PersonAway => {
                 "Call the same tool with the same arguments again to wait until they come back, or tell the user you need the browser window's agent tab and stop."
             }
-            ToolError::PageMoved(_) => {
+            ToolError::PageAsks(_) => {
+                "Call the same tool with the same arguments again to wait for their answer (you get the page as it is then), or tell the user that the browser window asks them something."
+            }
+            ToolError::PageMoved(_) | ToolError::Asked(_) => {
                 "Read the observation (earlier ids are invalid), then decide what to do."
             }
         };
@@ -185,7 +201,8 @@ impl ToolError {
             ToolError::Agent(e) => e.observation().map(Observation::to_blocks),
             ToolError::TakenOver(blocks)
             | ToolError::NotDone(blocks)
-            | ToolError::PageMoved(blocks) => Some(blocks.clone()),
+            | ToolError::PageMoved(blocks)
+            | ToolError::Asked(blocks) => Some(blocks.clone()),
             _ => None,
         }
     }

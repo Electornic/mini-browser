@@ -144,6 +144,8 @@ pub struct PanelInfo<'a> {
     pub timeline: &'a [TimelineEntry],
     /// A request waiting for the person (approval / password handoff).
     pub waiting: Option<&'a Waiting>,
+    /// `waiting` is what a page tried by itself, of no call: yes or no.
+    pub alone: bool,
     /// Its card's buttons take presses (a follow-up card's rest at first).
     pub card_ready: bool,
     /// How long that request has waited (the card's "Waiting m:ss").
@@ -158,6 +160,11 @@ pub struct PanelInfo<'a> {
     pub recording: Option<RecordingCard>,
     /// The receipt of the person's last refusal (board 9).
     pub refusal: Option<&'a Refusal>,
+    /// What the page in front says in its status text, which the narrow
+    /// window's strip has no room for.
+    pub status: &'a str,
+    /// The person closed all the agent's tabs.
+    pub no_tab: bool,
 }
 
 /// What the recording card says.
@@ -265,6 +272,8 @@ pub enum Control {
     StopRecording,
     /// "Forget this refusal" on the receipt a refusal card left.
     ForgetRefusal,
+    /// "Open this address in an agent tab", from a tab of the person's.
+    HandOver,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

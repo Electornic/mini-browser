@@ -252,6 +252,8 @@ impl BrowserState {
                 error_title,
                 form: opening.form,
                 from_agent: None,
+                approved: false,
+                handed: false,
             };
             self.opening = opening;
             self.send_to_tab(name, load);

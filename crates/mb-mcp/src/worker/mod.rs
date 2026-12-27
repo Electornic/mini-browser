@@ -9,8 +9,8 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use mb_agent::{
-    AgentBrowser, AgentError, ApproveMode, Observation, ObserveOptions, PendingWait, Scope,
-    Screenshot, TabPage, WaitCondition,
+    AgentBrowser, AgentError, ApproveMode, CallWas, Observation, ObserveOptions, PendingWait,
+    QuestionGone, Scope, Screenshot, TabCrash, TabPage, WaitCondition, without_query,
 };
 use mb_page::dom::NodeId;
 use mb_page::net::Url;
@@ -185,6 +185,14 @@ impl Reply {
     fn is_crash(&self) -> bool {
         matches!(self, Reply::Error(report) if report.code == "engine_crashed")
     }
+
+    fn has_observation(&self) -> bool {
+        match self {
+            Reply::Observation { .. } => true,
+            Reply::Error(report) => report.observation.is_some(),
+            Reply::Screenshot { .. } => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -269,6 +277,23 @@ pub struct Worker {
     repeats: RepeatTracker,
     timeline: Vec<TimelineEntry>,
     parked: Option<Parked>,
+    // A question of a page's with no call of the agent's running (window
+    // mode), and what the agent has not heard of those: a note each.
+    alone: Option<Alone>,
+    alone_notes: Vec<String>,
+    // Those of a result that the agent may not have got yet.
+    alone_told: Vec<String>,
+    alone_answered: bool,
+    // The page (document) under whose card a call waited and did not run, once
+    // the agent has got it, and whether something went out at a card since the
+    // agent saw a page.
+    alone_kept: Option<u64>,
+    alone_sent: bool,
+    // Those that waited under it and were told to come again, until the agent
+    // has seen a page after it.
+    alone_missed: Vec<Request>,
+    // The call that runs now has waited under one.
+    after_card: bool,
     // Window mode: a `wait_for` the frames are checking (it must not block
     // the window), and jobs that arrived meanwhile, in order.
     page_wait: Option<PageWait>,
@@ -380,6 +405,28 @@ struct Held {
     shown: Shown,
     // The person was in another tab for some of the time.
     away: bool,
+    // They were asked something of the page's meanwhile.
+    asked: bool,
+}
+
+/// An approval card that is no call's: what a page tried by itself while none
+/// ran. The answer is for the page, and the agent hears of it with its next
+/// result.
+struct Alone {
+    waiting: Waiting,
+    // The number of the tab.
+    tab: Option<u32>,
+    asked: std::time::Instant,
+    painted: Option<std::time::Instant>,
+}
+
+impl Alone {
+    fn action(&self) -> &str {
+        match &self.waiting {
+            Waiting::Approval { action, .. } => action,
+            Waiting::Handoff { .. } | Waiting::TakenOver { .. } => "",
+        }
+    }
 }
 
 /// The outcome of an approval card answered by an allowed-sites edit.
@@ -388,6 +435,9 @@ pub const SITE_REMOVED: &str = "outside the allowed sites now";
 /// The person approved, but it could not go out any more.
 pub const NOT_SENT: &str = "approved, not sent";
 pub const NOT_DONE: &str = "taken over, not done";
+
+/// The page that asked is another one now, and the question gone with it.
+pub const PAGE_LEFT: &str = "the page changed";
 
 /// The tab the card was about is gone, and the question with it.
 pub const TAB_CLOSED: &str = "its tab was closed";
@@ -489,6 +539,14 @@ impl Worker {
             repeats: RepeatTracker::default(),
             timeline: Vec::new(),
             parked: None,
+            alone: None,
+            alone_notes: Vec::new(),
+            alone_told: Vec::new(),
+            alone_answered: false,
+            alone_kept: None,
+            alone_sent: false,
+            alone_missed: Vec::new(),
+            after_card: false,
             page_wait: None,
             deferred: VecDeque::new(),
             unclaimed: None,
@@ -519,6 +577,7 @@ impl Worker {
     pub fn in_window(options: Options) -> Self {
         let mut worker = Self::new(options);
         worker.browser.open_window();
+        worker.browser.set_between_calls(true);
         worker.windowed = true;
         worker
     }
@@ -528,11 +587,12 @@ impl Worker {
         self.seen.as_ref()
     }
 
-    // Send a final reply, remembering its observation if it got there.
-    fn deliver(&mut self, request: &Request, sender: oneshot::Sender<Reply>, reply: Reply) {
+    // Send a final reply, remembering its observation if it got there: whether
+    // the agent has seen a page with it.
+    fn deliver(&mut self, request: &Request, sender: oneshot::Sender<Reply>, reply: Reply) -> bool {
         let of = (self.document(), self.browser.tab());
         let tabs = self.tab_numbers();
-        self.deliver_of(of, tabs, request, sender, reply);
+        self.deliver_of(of, tabs, request, sender, reply)
     }
 
     // The tabs after `last` came of a call of the agent's: it is to hear if the
@@ -567,18 +627,24 @@ impl Worker {
         request: &Request,
         sender: oneshot::Sender<Reply>,
         reply: Reply,
-    ) {
+    ) -> bool {
         let seen = Seen::of(request, &reply);
         let shows = seen.is_some() || matches!(reply, Reply::Screenshot { .. });
         let closed = self.closed_as_told(&reply);
         let refusals = self.browser.told_refusals(|note| tells(&reply, note));
+        let alone = self.told_alone(&reply);
         if sender.send(reply).is_err() {
             self.browser.tell_again(refusals);
-            return;
+            self.tell_alone_again(alone);
+            return false;
         }
         self.told_closed.extend(closed);
         if shows {
             self.shown.page = Some(document);
+            if self.alone.is_none() {
+                self.alone_missed.clear();
+                self.alone_sent = false;
+            }
         }
         // (A picture does not say which tab it is of.)
         if seen.is_some() {
@@ -587,6 +653,18 @@ impl Worker {
             self.seen = seen;
             self.shows_tabs(tabs);
         }
+        shows
+    }
+
+    // As `AgentBrowser::told_refusals`, for what became of the pages' own cards.
+    fn told_alone(&mut self, reply: &Reply) -> Vec<String> {
+        let told = self.alone_told.extract_if(.., |note| tells(reply, note));
+        told.collect()
+    }
+
+    fn tell_alone_again(&mut self, notes: Vec<String>) {
+        self.alone_notes.retain(|note| !notes.contains(note));
+        self.alone_notes.splice(..0, notes);
     }
 
     fn document(&self) -> u64 {
@@ -630,13 +708,21 @@ impl Worker {
         let url = page.current_url.as_ref().map(|url| url.to_string());
         // (Or the one it failed to open. An empty page has none.)
         let url = url.or_else(|| page.address());
+        // (Then it is the person coming there that lets the call go on: a replay
+        // begins with no tab, as before that call.)
+        let (waits, start) = (self.browser.waits_in_new_tab(), self.browser.start_tabs());
+        let url = url.filter(|_| self.browser.has_tab() && !waits);
         let log = SessionLog::create(&dir, &self.options)
             .map_err(|error| format!("{}: {error}", dir.display()))?
             .starting_at(url)
-            .with_tabs(&self.browser.start_tabs());
+            .with_tabs(&start);
         self.log = Some(log);
-        self.tabs_left = Some(self.tabs_now());
+        self.tabs_left = Some(match waits {
+            true => (Vec::new(), start.last),
+            false => self.tabs_now(),
+        });
         self.browser.forget_by_person();
+        self.alone_answered = false;
         self.log_generation += 1;
         self.recording_since = Some(std::time::Instant::now());
         self.record_baseline = Some(self.page_key());
@@ -691,6 +777,10 @@ impl Worker {
             state.document_generation(),
             state.current_url.as_ref().map(|u| u.to_string()),
         )
+    }
+
+    pub fn has_tab(&self) -> bool {
+        self.browser.has_tab()
     }
 
     pub fn browser(&mut self) -> &mut AgentBrowser {
@@ -758,6 +848,13 @@ impl Worker {
             self.push_timeline(label, None);
             return;
         }
+        // (Its last tab may have been closed since the last frame: a page that
+        // crashed is gone with that, and what was asked there has ended.)
+        if !self.paused && !self.browser.has_tab() {
+            self.notice_crash();
+            self.crashed = None;
+            self.notice_closed_question();
+        }
         // The person answered while the agent was away: this call gets it
         // if it repeats the request; any other call means it moved on.
         if let Some(kept) = self.unclaimed.take() {
@@ -770,25 +867,115 @@ impl Worker {
             let told = |note: &str| tells(&kept.reply, note);
             let refusals = self.browser.told_refusals(told);
             self.browser.tell_again(refusals);
+            let alone = self.told_alone(&kept.reply);
+            self.tell_alone_again(alone);
         }
         let job = match self.reattach(job) {
             Some(job) => job,
             None => return,
         };
+        // (Before it: what a page tried since the last frame has its card.)
+        self.ask_alone();
+        let Some(job) = self.if_it_has_a_tab(job) else {
+            return;
+        };
+        let missed = self.alone_missed.contains(&job.request);
         if self.stopped().is_some() {
-            self.hold(job);
+            self.hold(job, missed);
+            return;
+        }
+        // (It gets the page as it is now, as it was told.)
+        if missed && self.not_under_its_card(&job.request) {
+            self.show_after_card(job);
             return;
         }
         self.run_now(job, None);
     }
 
+    // `request` waited under a page's own card, which is gone: whether it is not
+    // to run before the agent has seen what became of that page. (Once for one
+    // that goes on trying while the person refuses: the agent has looked since.)
+    fn not_under_its_card(&self, request: &Request) -> bool {
+        let again = self.alone_kept == Some(self.document()) && !self.alone_sent;
+        let free = self.crashed.is_none() && self.parked.is_none();
+        !MeantFor::of(request).looks() && free && !again
+    }
+
+    fn show_after_card(&mut self, job: Job) {
+        let request = job.request.clone();
+        if self.answer_unrun(job, ToolError::Asked) {
+            self.alone_kept = Some(self.document());
+        } else {
+            self.miss(request);
+        }
+    }
+
+    // The person closed all the agent's tabs: there is nothing to wait for,
+    // and `job` is told so. Handed back if there is a tab, or once there is one
+    // for it to wait in.
+    fn if_it_has_a_tab(&mut self, job: Job) -> Option<Job> {
+        if self.paused || self.browser.has_tab() {
+            return Some(job);
+        }
+        if matches!(job.request, Request::Tabs(TabsAction::Open { .. })) {
+            self.browser.wait_in_new_tab();
+            return Some(job);
+        }
+        self.answer_without_tab(job);
+        None
+    }
+
+    fn answer_without_tab(&mut self, job: Job) {
+        // (A replay can't do this: as when the person moved.)
+        let context = StepContext {
+            person_moved: true,
+            ..self.begin_step(&job.request)
+        };
+        let result = match &job.request {
+            Request::Tabs(TabsAction::List) => {
+                self.execute_guarded(&job.request, |b| Ok(observation_reply(b.list_tabs())))
+            }
+            _ => Err(ToolError::from(AgentError::NoTab {
+                call: CallWas::NotRun,
+            })),
+        };
+        let reply = self.conclude(&job.request, result, None);
+        self.log_step(&job.request, &context, None, &reply);
+        self.deliver(&job.request, job.reply, reply);
+    }
+
+    // The same for the call that waits for the person, `open` too: they closed
+    // the tab it waited in.
+    fn notice_no_tab(&mut self) {
+        if self.paused || self.browser.has_tab() {
+            return;
+        }
+        let Some(held) = self.held.take() else {
+            return;
+        };
+        match held.reply.filter(|reply| !reply.is_closed()) {
+            Some(reply) => self.answer_without_tab(Job {
+                request: held.request,
+                reply,
+            }),
+            None => {
+                let label = format!("{} (not run: tab_closed)", held.request.label());
+                self.push_timeline(label, Some("tab_closed".into()));
+            }
+        }
+    }
+
     // Why no call may run now.
     fn stopped(&self) -> Option<ToolError> {
         if self.paused {
-            Some(ToolError::Paused)
-        } else {
-            self.away.then_some(ToolError::PersonAway)
+            return Some(ToolError::Paused);
         }
+        if self.away {
+            return Some(ToolError::PersonAway);
+        }
+        // (Under a step of the person's it is told of that at once.)
+        let asked = self.alone.as_ref().filter(|_| self.parked.is_none());
+        asked.map(|alone| ToolError::PageAsks(without_query(alone.action()).into()))
     }
 
     /// Whether the person is in the agent's tab or in one of their own, as the
@@ -796,11 +983,13 @@ impl Worker {
     /// they leave no call runs, no page is read, and nothing of the agent's
     /// page is waited for until they are back; then what waited runs.
     pub fn follow_tabs(&mut self) {
-        if !self.browser.shows_question()
-            && let Some(parked) = &mut self.parked
-        {
+        if !self.browser.shows_question() {
             // (Its card comes up anew.)
-            parked.painted = None;
+            if let Some(alone) = &mut self.alone {
+                alone.painted = None;
+            } else if let Some(parked) = &mut self.parked {
+                parked.painted = None;
+            }
         }
         // (From one tab of the agent's to another is not away, though that
         // one's page is not shown before the next frame.)
@@ -816,12 +1005,18 @@ impl Worker {
             if let Some(held) = &mut self.held {
                 held.away = true;
             }
-            self.end_page_wait(ToolError::PersonAway);
+            self.end_page_wait(match self.browser.has_tab() {
+                true => ToolError::PersonAway,
+                false => ToolError::from(AgentError::NoTab {
+                    call: CallWas::Waiting,
+                }),
+            });
             return;
         }
         // (The call that waited is the one to hear of it.)
         self.notice_crash();
         self.notice_closed_question();
+        self.notice_left_question();
         // The allowed sites may have changed meanwhile.
         if self.browser.asks_outside_sites() {
             self.block_parked();
@@ -854,7 +1049,13 @@ impl Worker {
     /// The person is asked something in another tab of the agent's than the one
     /// they are in.
     pub fn asks_elsewhere(&self) -> bool {
-        self.parked.is_some() && !self.away_now() && !self.browser.shows_question()
+        self.waiting().is_some() && !self.away_now() && !self.browser.shows_question()
+    }
+
+    /// The person is to come to a tab of the agent's: it has something to ask
+    /// there, or got the tab to go on in.
+    pub fn wants_person(&self) -> bool {
+        self.waiting().is_some() || (self.held.is_some() && self.browser.waits_in_new_tab())
     }
 
     /// The person is in a tab of their own in this very frame.
@@ -895,7 +1096,8 @@ impl Worker {
     // at a time — the same call again re-attaches, a different one replaces
     // a call nobody waits on any more (the agent moved on), and a second
     // call while one is still attached is told why right away.
-    fn hold(&mut self, job: Job) {
+    // `missed`: it waited under a page's own card before.
+    fn hold(&mut self, job: Job, missed: bool) {
         let now = std::time::Instant::now();
         // (Of the tab it is meant for, wherever the person was on their way.)
         let meant = self.meant_for_other_tab(&job.request);
@@ -905,8 +1107,12 @@ impl Worker {
         let shown = self.knows();
         let why = self.stopped().unwrap_or(ToolError::Paused);
         let attached = |held: &Held| held.reply.as_ref().is_some_and(|r| !r.is_closed());
+        let asked = self.alone.is_some() || missed;
         match &mut self.held {
             Some(held) if attached(held) => {
+                if asked {
+                    self.miss(job.request.clone());
+                }
                 let reply = self.conclude(&job.request, Err(why), None);
                 let _ = job.reply.send(reply);
             }
@@ -915,8 +1121,12 @@ impl Worker {
                 held.since = now;
                 // (It knows more by now, perhaps.)
                 (held.document, held.shown, held.away) = (document, shown, away);
+                held.asked |= asked;
             }
             _ => {
+                if let Some(before) = self.held.take().filter(|held| held.asked) {
+                    self.miss(before.request);
+                }
                 self.held = Some(Held {
                     request: job.request,
                     reply: Some(job.reply),
@@ -924,8 +1134,16 @@ impl Worker {
                     document,
                     shown,
                     away,
+                    asked,
                 });
             }
+        }
+    }
+
+    // `request` did not run under a page's own card.
+    fn miss(&mut self, request: Request) {
+        if !self.alone_missed.contains(&request) {
+            self.alone_missed.push(request);
         }
     }
 
@@ -1011,6 +1229,15 @@ impl Worker {
         } else {
             job
         };
+        // (Or that tried to send something by itself. But a page that does so
+        // again and again keeps no call waiting for more than one card.)
+        if !self.after_card {
+            self.ask_alone();
+        }
+        if self.alone.is_some() {
+            self.hold(job, false);
+            return;
+        }
         let context = self.begin_step(&job.request);
         let result = self.execute_guarded(&job.request, |browser| execute(browser, &job.request));
         let waiting = match &result {
@@ -1071,8 +1298,26 @@ impl Worker {
             return;
         }
         self.paused = false;
+        self.open_waits_in_new_tab();
         self.release_held();
         self.run_deferred();
+    }
+
+    // The call that waited for the person to resume wants a tab, and they closed
+    // the last: it waits on, in the new one.
+    fn open_waits_in_new_tab(&mut self) {
+        let opens = |held: &mut Held| {
+            let open = matches!(held.request, Request::Tabs(TabsAction::Open { .. }));
+            open && held.reply.as_ref().is_some_and(|reply| !reply.is_closed())
+        };
+        if self.browser.has_tab() || !self.held.as_mut().is_some_and(opens) {
+            return;
+        }
+        self.browser.wait_in_new_tab();
+        let document = self.document();
+        if let Some(held) = &mut self.held {
+            held.document = document;
+        }
     }
 
     // Nothing holds the agent any more: the call that waited runs, if it is
@@ -1086,12 +1331,16 @@ impl Worker {
             return;
         };
         let (code, note) = match held.away {
-            true => ("person_away", BACK_NOTE),
-            false => ("paused", RESUMED_NOTE),
+            true => ("person_away", Some(BACK_NOTE)),
+            false if held.asked => ("approval_pending", None),
+            false => ("paused", Some(RESUMED_NOTE)),
         };
         let Some(reply) = held.reply.filter(|reply| !reply.is_closed()) else {
             let label = format!("{} (not run: {code})", held.request.label());
             self.push_timeline(label, Some(code.into()));
+            if held.asked {
+                self.miss(held.request);
+            }
             return;
         };
         let job = Job {
@@ -1104,6 +1353,10 @@ impl Worker {
                 return;
             };
             let free = worker.crashed.is_none() && worker.parked.is_none();
+            if held.asked && worker.not_under_its_card(&job.request) {
+                worker.show_after_card(job);
+                return;
+            }
             if held.away && !looks && free {
                 let same = |now: &Self| now.document() == held.document;
                 match worker.if_still_on(job, true, same) {
@@ -1111,7 +1364,9 @@ impl Worker {
                     None => return,
                 }
             }
-            worker.run_now(job, Some(note));
+            worker.after_card = held.asked;
+            worker.run_now(job, note);
+            worker.after_card = false;
         });
     }
 
@@ -1179,6 +1434,27 @@ impl Worker {
         if came.is_ok() && same(self) {
             return Some(job);
         }
+        self.show_unrun(job, came, away, ToolError::PageMoved);
+        None
+    }
+
+    // `job` is answered with the page as it is once what is on its way has come
+    // in, and not run. `why`: with that page. Whether the agent got it.
+    fn answer_unrun(&mut self, job: Job, why: fn((String, String)) -> ToolError) -> bool {
+        let came = self.execute_guarded(&job.request, |browser| {
+            browser.catch_up_first();
+            Ok(())
+        });
+        self.show_unrun(job, came, true, why)
+    }
+
+    fn show_unrun(
+        &mut self,
+        job: Job,
+        came: Result<(), ToolError>,
+        away: bool,
+        why: fn((String, String)) -> ToolError,
+    ) -> bool {
         let step = self.begin_step(&job.request);
         let context = StepContext {
             person_moved: step.person_moved || away,
@@ -1189,13 +1465,12 @@ impl Worker {
         let result = came.and_then(|()| {
             self.execute_guarded(&job.request, |browser| {
                 let now = browser.observe(&ObserveOptions::default());
-                Err(ToolError::PageMoved(now.to_blocks()))
+                Err(why(now.to_blocks()))
             })
         });
         let reply = self.conclude(&job.request, result, None);
         self.log_step(&job.request, &context, None, &reply);
-        self.deliver(&job.request, job.reply, reply);
-        None
+        self.deliver(&job.request, job.reply, reply)
     }
 
     pub fn paused(&self) -> bool {
@@ -1246,10 +1521,15 @@ impl Worker {
 
     // The question on screen is about a site that isn't allowed any more.
     fn block_parked(&mut self) {
-        if !matches!(self.waiting(), Some(Waiting::Approval { .. })) {
+        if self.alone.is_some() {
+            self.end_alone(match self.browser.question_was_sent() {
+                true => "the person sent it themselves, on the page",
+                false => "it is outside the allowed sites now, and was not sent",
+            });
             return;
         }
-        let Some(mut parked) = self.parked.take() else {
+        let asks = |parked: &mut Parked| matches!(parked.waiting, Waiting::Approval { .. });
+        let Some(mut parked) = self.parked.take_if(asks) else {
             return;
         };
         parked.context.went_on |= self.went_on(&parked.tabs);
@@ -1263,21 +1543,40 @@ impl Worker {
 
     /// What the person is being asked, if anything.
     pub fn waiting(&self) -> Option<&Waiting> {
-        self.parked.as_ref().map(|p| &p.waiting)
+        let alone = self.alone.as_ref().map(|alone| &alone.waiting);
+        alone.or(self.parked.as_ref().map(|p| &p.waiting))
+    }
+
+    /// The question is a page's own, of no call: only yes or no.
+    pub fn asks_alone(&self) -> bool {
+        self.alone.is_some()
+    }
+
+    /// The person does a step for the agent, whatever a page asks meanwhile.
+    pub fn person_has_step(&self) -> bool {
+        self.parked.as_ref().is_some_and(|parked| {
+            let step = &parked.waiting;
+            matches!(step, Waiting::Handoff { .. } | Waiting::TakenOver { .. })
+        })
     }
 
     /// Whether the question is about what the agent's action did, not what
     /// the page did by itself: while the agent waited, or after an approval.
     pub fn asked_by_press(&self) -> bool {
-        self.parked.as_ref().is_some_and(|parked| {
-            !matches!(parked.request, Request::WaitFor { .. }) && parked.approved == 0
-        })
+        self.alone.is_none()
+            && self.parked.as_ref().is_some_and(|parked| {
+                !matches!(parked.request, Request::WaitFor { .. }) && parked.approved == 0
+            })
     }
 
     /// The window paints the question card now. Whether its buttons take
     /// presses yet: not for its first second.
     pub fn paint_card(&mut self) -> bool {
         let windowed = self.windowed;
+        if let Some(alone) = &mut self.alone {
+            let now = std::time::Instant::now();
+            return *alone.painted.get_or_insert(now) + CARD_REST <= now;
+        }
         self.parked.as_mut().is_none_or(|parked| {
             parked.painted.get_or_insert_with(std::time::Instant::now);
             parked.takes_presses(windowed, std::time::Instant::now())
@@ -1299,6 +1598,13 @@ impl Worker {
             self.notice_closed_question();
         }
         let windowed = self.windowed;
+        if let Some(alone) = &self.alone {
+            let ready = alone.painted.is_some_and(|at| at + CARD_REST <= came);
+            if ready && matches!(answer, Answer::Approve | Answer::Deny) {
+                self.answer_alone(answer == Answer::Approve);
+            }
+            return;
+        }
         let parked = self
             .parked
             .take_if(|parked| parked.takes_presses(windowed, came));
@@ -1387,12 +1693,6 @@ impl Worker {
                 let result = self.execute_guarded(&parked.request, |b| {
                     Err(ToolError::TakenOver(b.finish_take_over(true).to_blocks()))
                 });
-                // Done by the person, not refused: the agent asking for it
-                // again (a second item through the same form) is a new
-                // question, not a remembered `approval_denied`.
-                if let Some(gated) = &parked.taken {
-                    self.browser.forget_refusal(gated);
-                }
                 (result, "handed back by the person")
             }
             (Waiting::TakenOver { action, .. }, Answer::WontDo) => {
@@ -1419,6 +1719,7 @@ impl Worker {
                 "filled in by the person",
             ),
             (Waiting::Handoff { .. }, Answer::HandoffCancel) => {
+                self.browser.cancel_handoff();
                 (Err(ToolError::HandoffDeclined), "declined")
             }
             // A button from another card (a stale frame): not this
@@ -1429,6 +1730,132 @@ impl Worker {
             }
         };
         self.finish_parked(parked, result, outcome);
+    }
+
+    // The person answered a page's own question. Its page goes on in the next
+    // frames; a call that came meanwhile gets that page.
+    fn answer_alone(&mut self, approve: bool) {
+        let sent = self.browser.question_was_sent();
+        let gated = self.browser.held_action().cloned();
+        // (Kept from a crash: what waits under the card goes on after that too.)
+        let alone = self.alone.take();
+        let went = self.execute_guarded(
+            &Request::Observe {
+                full: false,
+                cursor: 0,
+            },
+            |b| Ok(b.answer_alone(approve)),
+        );
+        self.alone = alone;
+        self.alone_sent |= sent || approve;
+        if !approve && let (Some(gated), Some(alone)) = (gated, &self.alone) {
+            self.refusal = Some(Refusal {
+                action: alone.action().to_string(),
+                taken_over: false,
+                gated,
+            });
+        }
+        self.end_alone(match (approve, went) {
+            (_, Err(_)) => "the browser engine crashed over it",
+            (false, _) if sent => {
+                "the person sent it themselves, on the page, and refused it after that: do not try it yourself"
+            }
+            (false, _) => "the person refused it: do not try it yourself",
+            (true, Ok(true)) => "the person approved it, and it was sent",
+            (true, Ok(false)) => "the person approved it, but it could not be sent any more",
+        });
+    }
+
+    // It is over, with `how` for the agent's next result.
+    fn end_alone(&mut self, how: &str) {
+        let tab = self
+            .browser
+            .alone_tab()
+            .or(self.alone.as_ref().and_then(|alone| alone.tab));
+        self.browser.drop_alone();
+        let Some(_) = self.alone.take() else {
+            return;
+        };
+        let several = self.browser.tab_count() > 1;
+        let tab = tab.filter(|_| several);
+        let place = tab.map_or_else(String::new, |tab| format!(" (tab t{tab})"));
+        let note = format!(
+            "while no call of yours ran, the page{place} tried to send something by itself: {how}"
+        );
+        // (Once, however often it tries.)
+        if !self.alone_notes.contains(&note) {
+            self.alone_notes.push(note);
+        }
+        self.alone_answered = true;
+        // (Another card is where they just pressed.)
+        if let Some(parked) = &mut self.parked {
+            parked.painted = None;
+        }
+        self.release_held();
+        self.run_deferred();
+    }
+
+    // What the pages tried by themselves since the last frame is asked, and a
+    // card nobody has to answer any more goes.
+    fn ask_alone(&mut self) {
+        if self.alone.is_some() {
+            match self.browser.question_gone() {
+                Some(QuestionGone::PageLeft) => {
+                    self.end_alone("that page is gone now, and nothing was sent");
+                }
+                Some(QuestionGone::Sent) => {
+                    self.alone_sent = true;
+                    self.end_alone("the person sent it themselves, on the page");
+                }
+                Some(QuestionGone::TabClosed) => {
+                    self.end_alone("that tab is closed now, and nothing was sent");
+                }
+                None if self.browser.held_action().is_none() => {
+                    self.end_alone("nothing was sent");
+                }
+                None => {}
+            }
+        }
+        if !self.windowed || self.alone.is_some() || self.page_wait.is_some() {
+            return;
+        }
+        if let Some(action) = self.browser.ask_alone() {
+            self.alone = Some(Alone {
+                waiting: Waiting::Approval {
+                    action,
+                    follow_up: false,
+                },
+                tab: self.browser.alone_tab(),
+                asked: std::time::Instant::now(),
+                painted: None,
+            });
+            if let Some(held) = &mut self.held {
+                held.asked = true;
+            }
+        }
+    }
+
+    // The page of the question on a call's card is another one now.
+    fn notice_left_question(&mut self) {
+        let asks = |parked: &Parked| matches!(parked.waiting, Waiting::Approval { .. });
+        if self.away || self.alone.is_some() || !self.parked.as_ref().is_some_and(asks) {
+            return;
+        }
+        let gone = self.browser.question_gone();
+        if matches!(gone, Some(QuestionGone::PageLeft | QuestionGone::Sent))
+            && let Some(mut parked) = self.parked.take()
+        {
+            let result = self.execute_guarded(&parked.request, |browser| {
+                let ended = browser.end_left_question();
+                ended.map(observation_reply).map_err(ToolError::from)
+            });
+            parked.they_sent = gone == Some(QuestionGone::Sent)
+                && matches!(
+                    result,
+                    Err(ToolError::Crashed { .. } | ToolError::TabCrashed(_))
+                );
+            self.finish_parked(parked, result, PAGE_LEFT);
+        }
     }
 
     // A parked call got its final result: log it, send it (or keep it for
@@ -1442,6 +1869,11 @@ impl Worker {
         let mut reply = self.conclude(&parked.request, result, Some(outcome));
         if parked.sent || matches!(outcome, "approved" | NOT_SENT) {
             tell_approval(&mut reply, parked.sent, outcome);
+        }
+        if parked.they_sent
+            && let Reply::Error(report) = &mut reply
+        {
+            report.message.push_str(" The person had just sent what they were asked about themselves, on the page: do not send it again.");
         }
         self.log_step(
             &parked.request,
@@ -1469,10 +1901,15 @@ impl Worker {
     // The tab with the question was closed. A step the person has goes on in the
     // one that came up, unless they closed it themselves.
     fn notice_closed_question(&mut self) {
-        let Some(by_person) = self.browser.question_closed().filter(|_| !self.away) else {
+        // (With no tab left nobody comes back to one.)
+        let away = self.away && self.browser.has_tab();
+        let Some(by_person) = self.browser.question_closed().filter(|_| !away) else {
             return;
         };
-        if !by_person && !matches!(self.waiting(), Some(Waiting::Approval { .. })) {
+        // (A step they have goes on in the tab that came up, if one did.)
+        let asked = self.parked.as_ref().map(|parked| &parked.waiting);
+        let goes_on = !matches!(asked, Some(Waiting::Approval { .. })) && self.browser.has_tab();
+        if !by_person && goes_on {
             return;
         }
         let Some(parked) = self.parked.take() else {
@@ -1482,10 +1919,6 @@ impl Worker {
             let ended = browser.end_closed_question();
             ended.map(observation_reply).map_err(ToolError::from)
         });
-        // (Taken over is not refused: it may be asked again.)
-        if let Some(gated) = &parked.taken {
-            self.browser.forget_refusal(gated);
-        }
         self.finish_parked(parked, result, TAB_CLOSED);
     }
 
@@ -1508,7 +1941,14 @@ impl Worker {
     /// or park it when the page did something that needs their answer.
     pub fn tick(&mut self) {
         self.notice_crash();
+        if !self.browser.has_tab() {
+            // (That page is gone with its tab, which says it all.)
+            self.crashed = None;
+        }
         self.notice_closed_question();
+        self.notice_no_tab();
+        self.notice_left_question();
+        self.ask_alone();
         self.release_long_parks();
         let Some(mut page_wait) = self.page_wait.take() else {
             return;
@@ -1554,21 +1994,23 @@ impl Worker {
     // The agent's page panicked the engine with no call running: whatever
     // waited on it is over, and if nothing did the next call hears of it.
     fn notice_crash(&mut self) {
-        let Some((tab, ends_question)) = self.browser.take_crash() else {
+        let Some(TabCrash {
+            tab,
+            ends_question,
+            was_sent,
+        }) = self.browser.take_crash()
+        else {
             return;
         };
         if !ends_question {
             self.crashed = Some(tab);
             return;
         }
-        if let Some(parked) = self.parked.take() {
+        if let Some(mut parked) = self.parked.take() {
+            parked.they_sent = was_sent;
             // (With its call gone, whatever the agent calls next hears of it.)
             let gone = parked.reply.as_ref().is_none_or(|reply| reply.is_closed());
             self.crashed = gone.then_some(tab);
-            // (Taken over is not refused: it may be asked again.)
-            if let Some(gated) = &parked.taken {
-                self.browser.forget_refusal(gated);
-            }
             let crashed = self.crash_in(tab);
             self.finish_parked(parked, Err(crashed), "the page crashed");
         } else if let Some(PageWait { job, context, .. }) = self.page_wait.take() {
@@ -1625,11 +2067,18 @@ impl Worker {
             .as_ref()
             .filter(|h| h.reply.is_some())
             .map(|h| h.since);
-        let ready = self
-            .parked
-            .as_ref()
-            .filter(|p| !p.takes_presses(self.windowed, std::time::Instant::now()))
-            .and_then(Parked::ready_at);
+        let now = std::time::Instant::now();
+        let ready = match &self.alone {
+            Some(alone) => alone
+                .painted
+                .map(|at| at + CARD_REST)
+                .filter(|at| *at > now),
+            None => self
+                .parked
+                .as_ref()
+                .filter(|p| !p.takes_presses(self.windowed, now))
+                .and_then(Parked::ready_at),
+        };
         parked
             .into_iter()
             .chain(held)
@@ -1652,7 +2101,8 @@ impl Worker {
 
     /// When the question card went up (the card's "Waiting m:ss").
     pub fn waiting_since(&self) -> Option<std::time::Instant> {
-        self.parked.as_ref().map(|p| p.since.max(p.asked))
+        let alone = self.alone.as_ref().map(|alone| alone.asked);
+        alone.or(self.parked.as_ref().map(|p| p.since.max(p.asked)))
     }
 
     // Before an action: what the session log needs to know about it.
@@ -1717,7 +2167,8 @@ impl Worker {
             && now.len() == left.len()
             && ((now.len() == 1 && self.browser.state().moved_by != MovedBy::Script)
                 || now.iter().zip(left).all(|(now, left)| now.is_as(left)));
-        !same || now[0].number != left[0].number
+        let first = |tabs: &[TabPage]| tabs.first().map(|tab| tab.number);
+        !same || first(&now) != first(left)
     }
 
     // Whether tabs came or went since `then`, or a page did in one.
@@ -1769,6 +2220,7 @@ impl Worker {
         if self.log.is_none() || context.log != Some(self.log_generation) {
             return;
         }
+        let answered = std::mem::take(&mut self.alone_answered);
         self.tabs_left = Some(self.tabs_now());
         // (The end of a question's tab says that by itself.)
         // (So does that of a step of theirs, whatever pages it went through. And
@@ -1784,7 +2236,7 @@ impl Worker {
             ..by
         };
         let person_moved =
-            context.person_moved || (!closed && self.person_had_a_hand(&by, context));
+            context.person_moved || answered || (!closed && self.person_had_a_hand(&by, context));
         let result = result_record(&mut self.browser, reply);
         // (The id was one of another page: what has it here may be no password
         // field. Without a target what was to be typed is not written.)
@@ -1894,7 +2346,10 @@ impl Worker {
     ) -> Result<T, ToolError> {
         let before = self.picture();
         let last_tab = self.browser.last_tab_number();
-        match catch_unwind(AssertUnwindSafe(|| op(&mut self.browser))) {
+        self.browser.set_between_calls(false);
+        let done = catch_unwind(AssertUnwindSafe(|| op(&mut self.browser)));
+        self.browser.set_between_calls(true);
+        match done {
             Ok(result) => {
                 self.know_tabs(last_tab);
                 let after = self.picture();
@@ -1921,6 +2376,8 @@ impl Worker {
                 self.know_tabs(last_tab);
                 self.acts += 1;
                 self.parked = None;
+                self.alone = None;
+                self.browser.drop_alone();
                 Err(reopened)
             }
         }
@@ -1963,6 +2420,12 @@ impl Worker {
                 error_reply(&error, repeat_count)
             }
         };
+        if reply.has_observation() {
+            for note in std::mem::take(&mut self.alone_notes) {
+                add_note(&mut reply, &note);
+                self.alone_told.push(note);
+            }
+        }
         for gone in self.browser.gone_tabs() {
             let number = gone.number;
             // (One they opened and closed in a step of theirs is no news, nor is
@@ -2110,6 +2573,8 @@ struct Parked {
     approved: u32,
     // Something they approved in this call was sent.
     sent: bool,
+    // They sent what the card is about on the page, which crashed over it.
+    they_sent: bool,
     // When the window first painted this card (`card_ready`).
     painted: Option<std::time::Instant>,
     // `Worker::tabs_now` as this card came up.
@@ -2128,6 +2593,7 @@ impl Parked {
             taken: None,
             approved: 0,
             sent: false,
+            they_sent: false,
             painted: None,
             tabs,
         }

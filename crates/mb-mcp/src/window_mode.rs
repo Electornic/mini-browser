@@ -33,7 +33,7 @@ use mb_page::input::{ImeEvent, WindowInput};
 use mb_page::layout::Rect;
 use mb_page::palette;
 use mb_page::render::{DisplayCommand, rasterize, scale_display_list};
-use mb_page::state::{Routed, Shown, discard};
+use mb_page::state::{HandOver, Routed, Shown, discard};
 use mb_shell::window::NextFrame;
 
 use crate::cli::Options;
@@ -168,10 +168,17 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
                 route_menu_input(menu_open, menu.as_ref(), page_width as f32, input)
             };
             let consumed = modal || routed.click != MenuClick::None;
+            let mut handed = false;
             match routed.click {
                 MenuClick::None | MenuClick::Swallow => {}
                 MenuClick::Toggle => menu_open = !menu_open,
                 MenuClick::Close | MenuClick::Escape => menu_open = false,
+                MenuClick::Pick(overlay::PanelAction::Control(overlay::Control::HandOver)) => {
+                    menu_open = false;
+                    // (Not under a card: `may_hand_over`.)
+                    handed =
+                        worker.waiting().is_none() && worker.browser().hand_over(&mut page_input);
+                }
                 MenuClick::Pick(overlay::PanelAction::Control(control)) => {
                     let ok = apply(&mut worker, control);
                     record_failed = matches!(control, overlay::Control::StartRecording) && !ok;
@@ -222,7 +229,7 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             }
             // Where a question just was, a press meant for it (a second click on
             // a button) must not go to what shows there now, page or panel.
-            let mut shown_tab = false;
+            let mut shown_tab = handed;
             let mut folded = false;
             let meant_for_card = meant_for_card(gone_card, input);
             let meant = |action: &overlay::PanelAction| {
@@ -396,10 +403,10 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             // frames coming until it ends (the window never blocks on it) —
             // and one more, for the card it may have ended in.
             let was_waiting = worker.page_wait().is_some();
-            let asked = worker.waiting().is_some();
+            let asked = worker.waiting().cloned();
             worker.tick();
             // (A question gone with its page is still on screen.)
-            let settled = asked != worker.waiting().is_some();
+            let settled = asked.as_ref() != worker.waiting();
             // Nobody may touch the window while a call is parked: make sure
             // a frame runs when it is due its `still_waiting` reply.
             if let Some(deadline) = worker.park_deadline()
@@ -438,10 +445,16 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             let (closed, retired) = worker.browser().take_closed();
             let retired = (retired, shown.retired);
             let behind = shared.clone();
+            let wake_for_card = wake.as_arc();
             frame.after_present(move || {
                 drop(retired);
                 closed.into_iter().for_each(discard);
-                behind.borrow_mut().browser().run_behind();
+                let mut worker = behind.borrow_mut();
+                worker.browser().run_behind();
+                // (What they try is asked in a frame.)
+                if worker.browser().wants_to_ask() {
+                    wake_for_card();
+                }
             });
             next.min(
                 (back || first || settled || was_waiting || worker.page_wait().is_some()).into(),
@@ -558,6 +571,20 @@ fn contains(rect: &Rect, (x, y): (f32, f32)) -> bool {
     x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
 }
 
+// Whether the ⋮ menu gives the agent the address in front, or why not.
+fn may_hand_over(worker: &mut Worker) -> Option<Result<(), &'static str>> {
+    let can = worker.browser().may_hand_over()?;
+    // (Nothing comes up in front of what they are asked.)
+    if worker.waiting().is_some() {
+        return Some(Err("answer the card first"));
+    }
+    Some(can.map_err(|why| match why {
+        HandOver::Nothing => "nothing is open here",
+        HandOver::Outside => "not an allowed site",
+        HandOver::Full => "the agent's tabs are full",
+    }))
+}
+
 // The person's controls (⋮ menu, panel). Logged so a session's stderr
 // shows when the person took the wheel. False if it couldn't be done
 // (recording: the directory couldn't be created).
@@ -594,6 +621,8 @@ fn apply(worker: &mut Worker, control: overlay::Control) -> bool {
                 return false;
             }
         },
+        // (It takes the input with it.)
+        overlay::Control::HandOver => {}
         overlay::Control::ForgetRefusal => {
             // The action itself stays out of stderr (URLs may carry queries).
             eprintln!("[mb-mcp] the person forgot a refusal");
@@ -1083,11 +1112,8 @@ fn compose(
     if narrow {
         pills.clear();
     }
-    let asks = worker.waiting().is_some();
-    let has_step = matches!(
-        worker.waiting(),
-        Some(worker::Waiting::Handoff { .. } | worker::Waiting::TakenOver { .. })
-    );
+    let asks = worker.wants_person();
+    let has_step = worker.person_has_step();
     worker.browser().set_asks_person(asks);
     worker.browser().set_person_has_step(has_step);
     worker.browser().set_extras(ChromeExtras {
@@ -1149,6 +1175,7 @@ fn compose(
     let mut owned = Vec::new();
     {
         let card_ready = here && !elsewhere && worker.paint_card();
+        let status = worker.browser().front_status().to_string();
         let agent = &worker.options().agent;
         let info = overlay::PanelInfo {
             approve: agent.approve,
@@ -1158,6 +1185,7 @@ fn compose(
             allow_origins: &agent.allow_origins,
             timeline: worker.timeline(),
             waiting: worker.waiting(),
+            alone: worker.asks_alone(),
             card_ready,
             waited: worker
                 .waiting_since()
@@ -1177,6 +1205,8 @@ fn compose(
                 steps: r.steps,
             }),
             refusal: worker.refusal(),
+            status: &status,
+            no_tab: !worker.has_tab(),
         };
         if narrow {
             // A question (or the pause) opens the sheet by itself, once;
@@ -1231,6 +1261,7 @@ fn compose(
     }
     let mut menu = None;
     if view.menu_open {
+        let hand_over = may_hand_over(worker);
         let painted = overlay::menu(
             &overlay::MenuInfo {
                 paused: worker.paused(),
@@ -1239,6 +1270,7 @@ fn compose(
                 recording: recording.as_ref().map(|r| r.since.elapsed()),
                 record_failed: view.record_failed,
                 theme: view.theme,
+                hand_over,
                 hover: view.hover,
             },
             page_width as f32,
@@ -1513,6 +1545,7 @@ mod tests {
                 recording: None,
                 record_failed: false,
                 theme: overlay::ThemeChoice::System,
+                hand_over: None,
                 hover: None,
             },
             page_width,

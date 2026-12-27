@@ -526,6 +526,41 @@ fn a_redirect_refused_in_the_tab_the_agent_is_in_is_told() {
 }
 
 #[test]
+fn what_is_approved_goes_on_within_its_site() {
+    // In the page itself, a new tab and a frame.
+    for link in [
+        "<a href='$other/hop'>Go</a>",
+        "<a href='$other/hop' target=_blank>Go</a>",
+        "<iframe name=f></iframe><a href='$other/hop' target=f>Go</a>",
+    ] {
+        let pages = serve(&[
+            ("/", link),
+            ("/hop|>", "/there"),
+            ("/there", "<p>There</p>"),
+        ]);
+        let (mut b, seen) = pages.open(ApproveMode::Ask);
+        let asked = b.click(find(&seen, Role::Link, "Go")).unwrap_err();
+        assert_eq!(asked.code(), "approval_pending", "{link}");
+        let there = b.resolve_approval(true);
+        assert!(there.is_ok(), "{link}: {there:?}");
+        assert_eq!(pages.asked("GET /there"), 1, "{link}");
+    }
+}
+
+#[test]
+fn a_redirect_nobody_was_asked_about_is_not_remembered() {
+    let third = "http://127.0.0.2:9/third";
+    let pages = serve(&[("/", "<a href='$other/hop'>Go</a>"), ("/hop|>", third)]);
+    let (mut b, seen) = pages.open(ApproveMode::Ask);
+    b.click(find(&seen, Role::Link, "Go")).unwrap_err();
+    let refused = b.resolve_approval(true).unwrap_err();
+    assert_eq!(refused.code(), "approval_denied");
+    // They can say yes to it by itself.
+    let asked = b.navigate(third).unwrap_err();
+    assert_eq!(asked.code(), "approval_pending");
+}
+
+#[test]
 fn what_the_gate_refuses_keeps_nothing_else_back() {
     // A form for the page itself: the link goes.
     let pages = serve(&[
