@@ -60,7 +60,8 @@ pub(super) fn automatic_min_width_of(
     let declared = content_width_value(node, "width", containing_width);
     let width = if is_player(node) {
         let own = width_of_a_player(node);
-        declared.map_or(own.unwrap_or(0.0), |width| {
+        let by_itself = own.filter(|_| says_no_width(node)).unwrap_or(0.0);
+        declared.map_or(by_itself, |width| {
             // (That share of a height is `auto` in most rows.)
             width.min(own.unwrap_or(PLAYER_WIDTH))
         })
@@ -539,9 +540,12 @@ fn outer_min_of_item(item: &StyledNode) -> f32 {
     width.max(left + limited(item, own) + right)
 }
 
-/// Whether `node` is a [player](is_player) that says no width.
+/// Whether `node` is a [player](is_player) that says no width. (One that fills
+/// its room does: that may be narrower than it is by itself.)
 pub(super) fn says_no_width(node: &StyledNode) -> bool {
-    is_player(node) && matches!(node.value("width"), None | Some(Value::Keyword(_)))
+    is_player(node)
+        && matches!(node.value("width"), None | Some(Value::Keyword(_)))
+        && !super::fills_its_room(node)
 }
 
 /// `width` of an item of a row, less what a field is wider here by default
