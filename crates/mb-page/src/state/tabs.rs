@@ -198,8 +198,8 @@ struct Tab {
     /// use.
     number: u32,
     turn: u64,
-    /// Opened empty by a page of the agent's, with this document in `opener`:
-    /// for an address the page sends later. True: it is shown then.
+    /// Opened empty by a page of the agent's, or emptied, with this document in
+    /// `opener`: for an address the page sends later. True: it is shown then.
     awaits: Option<(u64, bool)>,
 }
 
@@ -1574,7 +1574,8 @@ impl Tabs {
                 let to = self.with_window(window)?;
                 self.tabs[to].behind.left = true;
                 let blank = self.tabs[to].page.blank;
-                let awaited = self.tabs[to].awaits.take_if(|_| load.is_some());
+                let empties = load.is_none();
+                let awaited = self.tabs[to].awaits.take_if(|_| !empties);
                 // (It has got a page in another way.)
                 let awaited = awaited.filter(|_| blank);
                 let front = front || awaited.is_some_and(|(_, front)| front);
@@ -1585,6 +1586,9 @@ impl Tabs {
                 });
                 if went.is_none() {
                     self.crash(to, true);
+                } else if empties && self.is_agents(to) && self.tabs[to].id != id {
+                    self.await_address(to, id, front);
+                    return None;
                 }
                 front.then_some(to)
             }
@@ -1599,6 +1603,22 @@ impl Tabs {
                 Some(to)
             }
         }
+    }
+
+    /// The agent's tab `to` was emptied by its tab `by`: like one opened empty
+    /// it comes up with the page it gets, and stays as long as its opener does.
+    fn await_address(&mut self, to: usize, by: u32, front: bool) {
+        let opener = self.tabs[to].opener;
+        let opener = opener.filter(|id| self.agents_place(*id).is_some());
+        let opener = opener.unwrap_or(by);
+        let Some(page) = self.agents_page(opener) else {
+            return;
+        };
+        let document = page.document_generation();
+        let tab = &mut self.tabs[to];
+        let front = front || tab.awaits.is_some_and(|(_, front)| front);
+        tab.opener = Some(opener);
+        tab.awaits = Some((document, front));
     }
 
     fn note_sent(&mut self, index: usize) {

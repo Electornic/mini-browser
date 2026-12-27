@@ -213,15 +213,17 @@ fn an_empty_tab_waits_in_a_replay_only_if_it_did() {
         <button onclick=\"window.w = window.open('/two')\">Go</button>
         <button onclick=\"window.w.location = 'about:blank'\">Clear</button>
         <a href='/three'>Three</a>";
+    const TWO: &str = "<button onclick=\"window.open('about:blank', '_self')\">Clear</button>";
     // Whether it is still there once its opener has gone.
     for (name, buttons, stays) in [
-        ("cleared", &["Go", "Clear"][..], true),
-        ("awaits", &["Empty"], false),
+        ("by itself", &[(1, "Go"), (2, "Clear")][..], true),
+        ("cleared", &[(1, "Go"), (1, "Clear")], false),
+        ("awaits", &[(1, "Empty")], false),
     ] {
-        let (base, _) = serve(&[("/", HOME), ("/two", "<p>Two</p>"), ("/three", "<p>3</p>")]);
+        let (base, _) = serve(&[("/", HOME), ("/two", TWO), ("/three", "<p>3</p>")]);
         let mut window = Window::on(&base);
-        for button in buttons {
-            window.select(1);
+        for (tab, button) in buttons {
+            window.select(*tab);
             let mut rx = window.click(button);
             assert!(window.reply(&mut rx).starts_with("ok"));
         }

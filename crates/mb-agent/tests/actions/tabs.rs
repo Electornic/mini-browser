@@ -1555,3 +1555,30 @@ fn a_replays_first_tab_sends_nothing_and_comes_from_nowhere() {
     let terms = pages.base.replace("127.0.0.1", "localhost") + "/terms";
     b.navigate(&terms).unwrap();
 }
+
+#[test]
+fn a_tab_emptied_for_an_address_to_come_comes_up_with_it() {
+    let home = "<p id=s>order</p><button onclick=\"window.w = window.open('about:blank', 'pay');
+        const s = document.getElementById('s'); s.textContent = 'asking';
+        setTimeout(() => { s.textContent = 'sent'; w.location.href = '/card' }, 600)\">Pay</button>
+        <button onclick=\"w.location = 'about:blank'\">Empty</button><a href='/x'>Leave</a>";
+    let pages = serve(&[("/", home), ("/card", "<p>Card</p>"), ("/x", "<p>X</p>")]);
+    let (mut b, seen) = pages.open(ApproveMode::Auto);
+    let mut home = seen;
+    for time in 1..3 {
+        let asked = b.click(find(&home, Role::Button, "Pay")).unwrap();
+        assert_eq!(tabs(&asked), "tabs: t1 (this one) · t2 (empty)", "{time}");
+        assert!(asked.text.contains(&"asking".into()), "{time} {asked:?}");
+        let card = WaitCondition::Text("Card".into());
+        let went = b.wait_for(card, Duration::from_secs(3)).unwrap_err();
+        let card = went.observation().unwrap();
+        assert_eq!(tabs(card), "tabs: t1 / · t2 (this one)", "{time}");
+        assert_eq!(card.text, ["Card"], "{time}");
+        home = b.select_tab(1).unwrap();
+    }
+    // Nothing comes: it goes with the page that emptied it.
+    let emptied = b.click(find(&home, Role::Button, "Empty")).unwrap();
+    assert_eq!(tabs(&emptied), "tabs: t1 (this one) · t2 (empty)");
+    let left = b.click(find(&emptied, Role::Link, "Leave")).unwrap();
+    assert_eq!(tabs(&left), "one tab");
+}
