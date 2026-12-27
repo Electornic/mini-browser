@@ -476,13 +476,14 @@ const GRID_STEP: f32 = 1.0 / 64.0;
 /// `width` is `max-content` or `fit-content` on a box the legacy path
 /// sizes by them (`block::content_keyword_width`): not a replaced element,
 /// a grid or a table, whose intrinsic widths the generic measure doesn't
-/// give. `min-content` isn't modelled.
+/// always give (an `<a>` that is a grid is as wide as on a line).
+/// `min-content` isn't modelled.
 pub(super) fn has_content_keyword_width(node: &StyledNode) -> bool {
     matches!(
         node.value("width"),
         Some(Value::Keyword(k)) if matches!(k.as_str(), "max-content" | "fit-content" | "-moz-fit-content")
     ) && !inline::is_replaced(node)
-        && !is_grid_container(node)
+        && (!is_grid_container(node) || inline::is_link_like_flex_box(node))
         && !is_table_container(node)
 }
 

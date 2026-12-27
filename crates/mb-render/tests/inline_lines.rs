@@ -8666,3 +8666,58 @@ fn an_item_of_a_grid_link_is_where_it_says() {
         assert!(close(rects(&layout, "t")[0].x, 130.0));
     }
 }
+
+#[test]
+fn a_flex_link_that_says_so_is_as_wide_as_its_content_and_where_align_puts_it() {
+    let css = "* { margin: 0 } body { line-height: 20px } .b { width: 400px }";
+    let (one, more) = (width_of("One"), width_of("One more"));
+    for (style, content, width) in [
+        ("grid; width: fit-content", "One", one),
+        ("grid; width: max-content", "<span>One</span>", one),
+        (
+            "grid; width: fit-content; grid-auto-flow: column; gap: 4px",
+            "<span>One</span><span>One more</span>",
+            one + more + 4.0,
+        ),
+        (
+            "grid; width: fit-content; grid-template-columns: 1fr 1fr; gap: 10px",
+            "<span>One</span><span>One more</span>",
+            2.0 * more + 10.0,
+        ),
+        ("flex; width: min-content", "One", one),
+        ("flex; width: -webkit-fit-content", "One", one),
+        ("flex; max-width: max-content", "One", one),
+        ("flex; width: 100px", "One", 100.0),
+    ] {
+        let link = format!("<a id=t style=\"display: {style}\">{content}</a>");
+        let table = format!(
+            "<table width=400 cellpadding=0 cellspacing=0><tr><td align=center>{link}</td></tr></table>"
+        );
+        for (html, share) in [
+            (link.clone(), 0.0),
+            (format!("<div align=center>{link}</div>"), 0.5),
+            (format!("<div align=center><p>{link}</p></div>"), 0.5),
+            (format!("<div align=RIGHT>{link}</div>"), 1.0),
+            (format!("<center><p>{link}</p></center>"), 0.5),
+            (table, 0.5),
+            (
+                format!("<div align=center><div style=\"text-align: left\">{link}</div></div>"),
+                0.0,
+            ),
+            (
+                format!("<div style=\"text-align: center\">{link}</div>"),
+                0.0,
+            ),
+        ] {
+            let html = format!("<div class=b>{html}</div>");
+            for layout in both_ways(&html, css) {
+                let t = rects(&layout, "t")[0];
+                let x = share * (400.0 - width);
+                assert!(
+                    (t.x - x).abs() < 0.5 && (t.width - width).abs() < 0.5,
+                    "{html}: {t:?}, not {x} {width}"
+                );
+            }
+        }
+    }
+}

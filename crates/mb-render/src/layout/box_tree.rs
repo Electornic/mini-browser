@@ -58,6 +58,11 @@
 //    on a line, and the links of a menu were as tall as one.) The block has the
 //    `NodeId` of the first node in it, and `Pseudo::Text`.
 //
+// 9. Such a link that is a block was on a line before it was one: there it was
+//    as wide as its content, and `align="center"` moved it. A width that isn't
+//    read (`min-content`, `max-width: max-content`) is `fit-content` for it,
+//    and what `align` says (HTML §15.3.3, "align descendants") is in its margins.
+//
 // The tree is fixed up in place when layout owns it (the per-frame view —
 // compat round 6 3a; before, any of them meant a deep copy of the whole
 // tree, most of round 5's enwiki regression), and copied only when a caller
@@ -323,12 +328,12 @@ fn prepare_box(node: &mut StyledNode) {
     blockify_if_holding_a_block(node);
 }
 
-/// 7 and 8, on the whole tree once the rest is done. A tag that is an item
+/// 7, 8 and 9, on the whole tree once the rest is done. A tag that is an item
 /// itself, a float or out of the flow is a flex or grid box, and its items are
 /// ones.
 fn fix_items_of_inline_tags(root: &mut StyledNode) {
-    let mut stack = vec![(root, false, false)];
-    while let Some((node, is_box, in_a_link)) = stack.pop() {
+    let mut stack = vec![(root, false, false, None)];
+    while let Some((node, is_box, in_a_link, align)) = stack.pop() {
         let has_items = is_flex_container(node) || is_grid_container(node);
         let is_a_line = !is_box && is_inline_node(node) && !super::inline::is_inline_block(node);
         let in_a_link = in_a_link || !is_box && super::inline::is_link_like_flex_box(node);
@@ -354,9 +359,85 @@ fn fix_items_of_inline_tags(root: &mut StyledNode) {
             wrap_texts(node);
         }
         let holds_boxes = has_items && !is_a_line;
+        let align = align_of_blocks_in(node, align);
         for child in &mut node.children {
             let is_box = holds_boxes || has_float(child) || is_out_of_flow(child);
-            stack.push((child, is_box, in_a_link));
+            if !is_box && super::inline::is_link_like_flex_box(child) {
+                fit_and_align(child, align);
+            }
+            stack.push((child, is_box, in_a_link, align));
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum BlockAlign {
+    Center,
+    Right,
+}
+
+/// Where the blocks in `node` go that are narrower than it: what `align` or
+/// `<center>` says there, or what they say around it (`outer`), as long as the
+/// `text-align` that comes from the same place holds.
+fn align_of_blocks_in(node: &StyledNode, outer: Option<BlockAlign>) -> Option<BlockAlign> {
+    let NodeType::Element(element) = &node.node_type else {
+        return outer;
+    };
+    let said = match element.tag_name.as_str() {
+        "center" => Some("center"),
+        "div" | "p" | "td" | "th" | "tr" | "tbody" | "thead" | "tfoot" | "caption" => {
+            element.attributes.get("align").map(|align| align.trim())
+        }
+        _ => None,
+    };
+    let own = match said {
+        Some(said) if said.eq_ignore_ascii_case("center") => Some(BlockAlign::Center),
+        Some(said) if said.eq_ignore_ascii_case("right") => Some(BlockAlign::Right),
+        Some(_) => None,
+        None => outer,
+    };
+    let holds = match own? {
+        BlockAlign::Center => "center",
+        BlockAlign::Right => "right",
+    };
+    own.filter(|_| keyword(node, "text-align") == Some(holds))
+}
+
+/// 9 on the link `node`.
+fn fit_and_align(node: &mut StyledNode, align: Option<BlockAlign>) {
+    let set = |node: &mut StyledNode, name: &str, value: &str| {
+        node.specified_values
+            .insert(name.into(), Value::Keyword(value.into()));
+    };
+    let is_content = |k: &str| k.ends_with("-content");
+    let fits = match keyword(node, "width") {
+        Some("max-content" | "fit-content" | "-moz-fit-content") => false,
+        Some(width) if is_content(width) => true,
+        Some("auto") => keyword(node, "max-width").is_some_and(is_content),
+        Some(_) => false,
+        None => node.value("width").is_none() && keyword(node, "max-width").is_some_and(is_content),
+    };
+    if fits {
+        set(node, "width", "fit-content");
+    }
+    let Some(align) = align else { return };
+    let has_width =
+        !matches!(keyword(node, "width"), Some("auto")) && node.value("width").is_some();
+    let sides: &[&str] = match align {
+        BlockAlign::Center => &["margin-left", "margin-right"],
+        BlockAlign::Right => &["margin-left"],
+    };
+    // (A link as wide as its line keeps its margins.)
+    let moves = has_width
+        || sides.iter().all(|side| match node.value(side) {
+            None => true,
+            Some(Value::Length(margin, _)) => *margin == 0.0,
+            Some(_) => false,
+        });
+    let is_auto = |side: &&str| keyword(node, side) == Some("auto");
+    if moves && !["margin-left", "margin-right"].iter().any(is_auto) {
+        for side in sides {
+            set(node, side, "auto");
         }
     }
 }
