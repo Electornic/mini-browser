@@ -363,7 +363,7 @@ fn a_key_does_not_go_to_a_page_the_agent_has_not_seen() {
 #[test]
 fn a_key_does_not_go_to_a_page_that_came_before_the_call_did() {
     const HOME: &str = "<a href='/next'>Next</a><script>
-        setTimeout(function () { document.querySelector('a').click(); }, 100);</script>";
+        setTimeout(function () { document.querySelector('a').click(); }, 900);</script>";
     let (base, seen) = serve(&[("/", HOME), ("/next", FORM)]);
     let mut window = Window::on(&base);
     window.key(TabKey::New);
