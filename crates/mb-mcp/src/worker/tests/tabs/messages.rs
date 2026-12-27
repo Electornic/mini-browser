@@ -370,6 +370,8 @@ fn a_popups_next_page_that_was_on_its_way_is_heard_in_the_replay() {
         assert!(Instant::now() < end, "it stays");
         window.frames(20);
     }
+    let was = window.worker.browser().start_tabs();
+    assert!(was.open[1].arriving && !was.open[0].arriving);
     window.record("popup-on-its-way");
     let mut rx = window.call(Request::Tabs(TabsAction::Select { tab: 2 }));
     let said = window.reply(&mut rx);
@@ -507,4 +509,32 @@ fn a_page_that_renames_itself_back_has_that_name_in_the_replay() {
     assert!(said.contains("Done"), "{said}");
     assert_eq!(window.tab_count(), 2);
     assert_eq!(window.replayed(), Ok(3));
+}
+
+#[test]
+fn a_popup_that_had_not_closed_as_it_loaded_does_not_in_the_replay() {
+    // (Its opener is gone then, or let go of.)
+    let home = "<button onclick=\"window.open('/pop')\">Pop</button>";
+    let pop = "<p id=p>Lookup</p>
+        <button onclick=\"document.getElementById('p').textContent = 'Found'\">Find</button>
+        <button onclick='window.close()'>Close</button>
+        <script>if (!window.opener) { window.close() } window.opener = null</script>";
+    for closes in [false, true] {
+        let (base, _) = serve(Box::leak(Box::new([("/", home), ("/pop", pop)])));
+        let mut window = Window::on(&base);
+        let mut rx = window.click("Pop");
+        window.reply(&mut rx);
+        if closes {
+            let mut rx = window.call(Request::Tabs(TabsAction::Close { tab: 1 }));
+            window.reply(&mut rx);
+        }
+        window.record(&format!("popup-stays-{closes}"));
+        let mut rx = window.click("Find");
+        let said = window.reply(&mut rx);
+        assert!(said.contains("Found"), "{said}");
+        // (And may close still.)
+        let mut rx = window.click("Close");
+        window.reply(&mut rx);
+        assert_eq!(window.replayed(), Ok(4), "{closes}");
+    }
 }

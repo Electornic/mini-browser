@@ -1019,20 +1019,20 @@ impl Tabs {
         }
     }
 
-    /// Replay: as its page loads, the next tab of the agent's has that name, is
-    /// one a page opened if `popup`, and is linked so to `opener`, or to none.
+    /// Replay: as its page loads, the next tab of the agent's has that name, may
+    /// close itself if `closes`, and is linked so to `opener`, or to none.
     /// `unheard`: [`Self::is_agent_unheard`].
     pub fn set_next_agent_window(
         &mut self,
         opener: Option<u32>,
         name: &str,
-        popup: bool,
+        closes: bool,
         unheard: bool,
     ) {
         let opener = opener.and_then(|id| self.agents_page(id));
         let opener = opener.map(|page| page.window);
         let windows = self.session.windows(TabOwner::Agent);
-        windows.set_next(opener, name, popup, unheard);
+        windows.set_next(opener, name, closes, unheard);
     }
 
     /// Replay: that one is there, or does not come.

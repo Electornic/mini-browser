@@ -306,8 +306,8 @@ impl Windows {
     }
 
     /// Replay: the next one has that name and is opened from `opener`, and they
-    /// reach each other. `by_page`: a page opened it. `unheard`: until [`Self::end_next`], nothing told to
-    /// that one arrives.
+    /// reach each other. `by_page`: it may close itself as it loads. `unheard`:
+    /// until [`Self::end_next`], nothing told to that one arrives.
     pub(crate) fn set_next(&self, opener: Option<u32>, name: &str, by_page: bool, unheard: bool) {
         let table = &mut *self.0.borrow_mut();
         table.next = Some((opener, name.to_string(), by_page));

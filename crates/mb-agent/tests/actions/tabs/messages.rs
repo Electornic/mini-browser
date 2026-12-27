@@ -440,6 +440,7 @@ fn a_popup_that_a_replay_opens_can_close_itself_as_it_loads() {
         opener: (number > 1).then_some(1),
         awaits: None,
         popup: number > 1,
+        arriving: number > 1,
         linked: number > 1,
         unheard: false,
         name: String::new(),

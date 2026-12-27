@@ -212,6 +212,9 @@ impl SessionLog {
                 if tab.popup {
                     one["popup"] = json!(true);
                 }
+                if tab.arriving {
+                    one["arriving"] = json!(true);
+                }
                 if tab.linked {
                     one["linked"] = json!(true);
                 }

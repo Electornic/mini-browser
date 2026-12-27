@@ -1914,6 +1914,8 @@ impl AgentBrowser {
         let one = |tab: AgentTabInfo| {
             let (name, now) = self.state.0.agent_window_names(tab.id);
             let fits = |name: &String| name.len() <= MAX_WINDOW_NAME;
+            let popup = self.state.0.is_agent_popup(tab.id);
+            let comes = page(tab.id).is_some_and(BrowserState::has_pending_navigation);
             StartTab {
                 number: tab.number,
                 url: page(tab.id).and_then(BrowserState::address),
@@ -1921,7 +1923,8 @@ impl AgentBrowser {
                 site: page(tab.id).and_then(BrowserState::unseen_site),
                 opener: self.state.0.agent_opener(tab.id),
                 awaits: self.state.0.agent_awaits(tab.id),
-                popup: self.state.0.is_agent_popup(tab.id),
+                popup,
+                arriving: popup && comes,
                 linked: self.state.0.is_agent_linked(tab.id),
                 unheard: self.state.0.is_agent_unheard(tab.id),
                 renamed: now.filter(fits),
@@ -2016,7 +2019,7 @@ impl AgentBrowser {
             let linked = linked.and_then(|number| self.tab_with(number).ok());
             self.state
                 .0
-                .set_next_agent_window(linked, &tab.name, tab.popup, tab.unheard);
+                .set_next_agent_window(linked, &tab.name, tab.arriving, tab.unheard);
             match tab.url.as_ref().filter(|_| tab.failure.is_none()) {
                 Some(url) => {
                     let asks = self.open_tab(url).is_err();
