@@ -7420,6 +7420,10 @@ fn a_picture_of_a_share_keeps_it_in_a_row() {
             136.0,
         ),
         (
+            "<video id=t style=\"max-height: 200px; aspect-ratio: 16/9; padding: 20px 0; box-sizing: border-box\"></video>",
+            300.0,
+        ),
+        (
             "<video id=t style=\"width: fit-content; max-width: 100%\"></video>",
             300.0,
         ),
