@@ -87,6 +87,16 @@ pub enum StepOutcome {
     Stopped(Stop),
 }
 
+/// What came of a page that was still on its way behind in the recording, and is
+/// here already: a later step there tells of it. (Numbers of tabs.)
+#[derive(Default)]
+struct Early {
+    /// It was refused, or outside the allowed sites.
+    refused: Vec<u32>,
+    /// It asked for something, and nobody could be asked.
+    dropped: Vec<u32>,
+}
+
 /// A replay in progress, one step at a time: the headless `replay` and
 /// the replay window both drive it.
 pub struct Replayer {
@@ -95,9 +105,7 @@ pub struct Replayer {
     steps: Vec<Value>,
     browser: AgentBrowser,
     done: Vec<StepOutcome>,
-    /// The tabs (numbers) that were refused something here while it was still
-    /// on its way in the recording: a later step there tells of it.
-    refused: Vec<u32>,
+    early: Early,
 }
 
 impl Replayer {
@@ -138,7 +146,7 @@ impl Replayer {
             steps,
             browser,
             done: Vec::new(),
-            refused: Vec::new(),
+            early: Early::default(),
         })
     }
 
@@ -218,7 +226,7 @@ impl Replayer {
                 step,
                 &self.options.secrets,
                 self.options.ignore_text,
-                &mut self.refused,
+                &mut self.early,
             )
         }) {
             Ok(line) => StepOutcome::Matched(line),
@@ -388,7 +396,7 @@ fn replay_step(
     step: &Value,
     secrets: &[(String, String)],
     ignore_text: bool,
-    refused: &mut Vec<u32>,
+    early: &mut Early,
 ) -> Result<String, Stop> {
     let n = step["n"].as_u64().unwrap_or(0);
     let tool = step["tool"].as_str().unwrap_or("");
@@ -501,7 +509,7 @@ fn replay_step(
             &reply,
             &format!("{label} (not re-run)"),
             ignore_text,
-            refused,
+            early,
         );
     }
 
@@ -530,6 +538,11 @@ fn replay_step(
             .map(worker::observation_reply)
             .map_err(ToolError::from);
     }
+    let asked = step["approved_before"].as_u64().unwrap_or(0) > 0
+        || matches!(
+            executed,
+            Err(ToolError::Agent(AgentError::ApprovalPending { .. }))
+        );
     // (The person answers a card in its tab.)
     if resolved_by.is_some_and(is_answer) {
         browser.show_agent_tab(&mut WindowInput::default());
@@ -597,11 +610,19 @@ fn replay_step(
         Err(error) => worker::error_reply(&error, 1),
     };
 
-    let compared = compare(browser, step, &reply, &label, ignore_text, refused);
+    // Nor is it one if the page that asked had asked before it could, here.
+    let asked_early = !asked
+        && resolved_by.is_some_and(is_answer)
+        && early
+            .dropped
+            .iter()
+            .any(|number| has_tab(step, *number, "in use"));
+    let compared = compare(browser, step, &reply, &label, ignore_text, early);
     // Under the card of a `wait_for` the page went on, and that is what the
     // call waited for: the same result is the same, another one says nothing.
     // So does one of a call under whose card a page opened a tab.
     let went_on = matches!(request, Request::WaitFor { .. }) || step["went_on"] == true;
+    let went_on = went_on || asked_early;
     if went_on && resolved_by.is_some() {
         return compared.map_err(|differs| {
             stop(
@@ -616,13 +637,20 @@ fn replay_step(
     compared
 }
 
+/// Tab `number` was so in the recorded result: "in use", "no page".
+fn has_tab(step: &Value, number: u32, how: &str) -> bool {
+    let line = json!(format!("t{number} ({how})"));
+    let tabs = step["result"]["tabs"].as_array();
+    tabs.into_iter().flatten().any(|tab| *tab == line)
+}
+
 fn compare(
     browser: &mut AgentBrowser,
     step: &Value,
     reply: &Reply,
     label: &str,
     ignore_text: bool,
-    refused: &mut Vec<u32>,
+    early: &mut Early,
 ) -> Result<String, Stop> {
     let got = result_record(browser, reply);
     let mut recorded = step["result"].clone();
@@ -634,14 +662,7 @@ fn compare(
     }
     // What was on its way behind in the recording may be refused here within the
     // call, and there in a later one that goes to that tab.
-    let tabs = recorded["tabs"].clone();
-    let is = |number: &u32, how: &str| {
-        let line = json!(format!("t{number} ({how})"));
-        tabs.as_array()
-            .into_iter()
-            .flatten()
-            .any(|tab| *tab == line)
-    };
+    let is = |number: &u32, how: &str| has_tab(step, *number, how);
     let of_refusal = |result: &Value| {
         let code = result["error"].as_str();
         matches!(code, Some("approval_denied" | "navigation_blocked"))
@@ -652,16 +673,18 @@ fn compare(
         if !refused_in.is_empty() && refused_in.iter().all(late) {
             got["ok"] = json!(true);
             got.as_object_mut().map(|o| o.remove("error"));
-            refused.extend(refused_in);
+            early.refused.extend(refused_in);
         }
     } else if of_refusal(&recorded)
         && got["ok"] == true
-        && refused.iter().any(|number| is(number, "in use"))
+        && early.refused.iter().any(|number| is(number, "in use"))
     {
         got["ok"] = json!(false);
         got["error"] = recorded["error"].clone();
     }
-    refused.retain(late);
+    early.dropped.extend(browser.dropped_in());
+    early.refused.retain(late);
+    early.dropped.retain(late);
     // An error that was recorded is the expected result: say so.
     let expected_error = match recorded["error"].as_str() {
         Some(code) => format!(" ({code}, as recorded)"),

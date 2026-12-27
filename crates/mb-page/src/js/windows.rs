@@ -396,6 +396,8 @@ pub enum WindowAction {
         url: String,
     },
     Focus(u32),
+    /// `open` of one that is there, for no address: to use it.
+    Take(u32),
     /// `open` had no room for one more.
     Full,
     /// `open` without a press.
@@ -609,8 +611,8 @@ pub(super) fn register_windows(
                 } else if !url.is_empty() {
                     let window = Some(found);
                     push(WindowAction::Go { window, url });
-                } else if live {
-                    push(WindowAction::Focus(found));
+                } else {
+                    push(WindowAction::Take(found));
                 }
                 return if apart { NOTHING } else { i64::from(found) };
             }

@@ -69,6 +69,8 @@ pub(super) enum TabRequest {
         window: u32,
         by_hand: bool,
     },
+    /// This page has something for that window, if it is empty.
+    Take(u32),
 }
 
 impl TabRequest {
@@ -76,14 +78,14 @@ impl TabRequest {
         match self {
             Self::Open { window, .. } => Some(window.id()),
             Self::Go { window, .. } => Some(*window),
-            Self::Focus { .. } => None,
+            Self::Focus { .. } | Self::Take(_) => None,
         }
     }
 
     fn load(&self) -> &Option<Load> {
         match self {
             Self::Open { load, .. } | Self::Go { load, .. } => load,
-            Self::Focus { .. } => &None,
+            Self::Focus { .. } | Self::Take(_) => &None,
         }
     }
 }
@@ -192,7 +194,9 @@ impl BrowserState {
 
     /// Another tab empties this one, for what it loads next.
     pub(super) fn go_blank(&mut self, by: MovedBy) {
-        self.moved_by = by;
+        if !self.blank {
+            self.moved_by = by;
+        }
         if self.pending_navigation.take().is_some() {
             self.set_status("", Tone::Muted);
             self.windows().set_awaits(self.window, false);
@@ -233,7 +237,8 @@ impl BrowserState {
         let on_page = |(_, y): &(f32, f32)| *y >= crate::chrome::CHROME_HEIGHT;
         let pressed = (input.left_mouse_pressed || input.middle_clicked)
             && input.mouse_position.as_ref().is_some_and(on_page);
-        self.touched |= (keys || pressed) && self.is_by_hand();
+        let escapes = input.escape_pressed && !self.address_bar_focused;
+        self.touched |= (keys || escapes || pressed) && self.is_by_hand();
     }
 
     /// In an agent's page beside the person's tabs: the person is at it, or a
@@ -576,7 +581,7 @@ impl BrowserState {
                     return;
                 }
             }
-            TabRequest::Focus { .. } => {}
+            TabRequest::Focus { .. } | TabRequest::Take(_) => {}
         }
         asked.push(request);
     }
@@ -616,7 +621,7 @@ impl BrowserState {
             TabRequest::Open { load, .. } | TabRequest::Go { load, .. } => {
                 load.as_ref().is_some_and(|load| load.form == Some(form))
             }
-            TabRequest::Focus { .. } => false,
+            TabRequest::Focus { .. } | TabRequest::Take(_) => false,
         })
     }
 
@@ -646,6 +651,7 @@ impl BrowserState {
                         window: Some(_), ..
                     }
                     | WindowAction::Focus(_)
+                    | WindowAction::Take(_)
                     | WindowAction::Full
                     | WindowAction::Refused),
                 ) => {
@@ -729,6 +735,11 @@ impl BrowserState {
                 self.tab_requests.push(request);
             }
             WindowAction::Focus(_) => {}
+            WindowAction::Take(window) => {
+                self.windows().come_back(window, self.window);
+                self.tab_requests.push(TabRequest::Take(window));
+                self.act_on_window(WindowAction::Focus(window));
+            }
             WindowAction::Full => self.tell_full(self.owner),
             WindowAction::Refused => self.tell_refused(),
         }
@@ -845,7 +856,10 @@ impl BrowserState {
             if was_loading {
                 self.set_status("loaded", Tone::Muted);
             }
-            self.moved_by = by;
+            let there = |url: &Url| url.to_string() == load.url.to_string();
+            if !self.current_url.as_ref().is_some_and(there) {
+                self.moved_by = by;
+            }
             self.lay_out_to_go(size);
             self.navigate_to_fragment(load.url);
         } else {

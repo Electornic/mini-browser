@@ -1279,3 +1279,65 @@ fn what_a_page_calls_itself_is_not_the_persons_unless_they_were_at_it() {
         assert_eq!(said.contains(THEIRS), theirs, "{said}");
     }
 }
+
+#[test]
+fn what_a_call_brings_to_a_tab_the_person_had_moved_is_its_own() {
+    const HOME: &str =
+        "<p>One</p><button onclick=\"window.w = window.open('/two', 'pay')\">Go</button>
+        <button onclick=\"window.open('/four', 'pay')\">Else</button>
+        <button onclick=\"w.focus(); w.location = '/four'\">Send</button>
+        <button onclick=\"w.location = '/four'\">Quiet</button>
+        <form method=post action='/four' target=pay><button>Pay</button></form>";
+    const TWO: &str = "<p>Two</p><a href='/three'>Three</a>";
+    for press in ["Else", "Send", "Quiet", "Pay"] {
+        let (base, _) = serve(&[
+            ("/", HOME),
+            ("/two", TWO),
+            ("/three", "<p>There</p>"),
+            ("/four", "<p>Four</p>"),
+        ]);
+        let mut window = Window::on(&base);
+        let mut rx = window.click("Go");
+        assert!(window.reply(&mut rx).starts_with("ok"));
+        window.press("Three", false);
+        window.frames(200);
+        window.key(TabKey::Nth(1));
+        window.frames(50);
+        let mut rx = window.click(press);
+        if press == "Pay" {
+            window.frames(1_200);
+            window.worker.answer(Answer::Approve);
+        }
+        let mut said = window.reply(&mut rx);
+        if !said.contains("Four") {
+            said = window.run(Request::Tabs(TabsAction::Select { tab: 2 }));
+        }
+        assert!(
+            said.contains("Four") && !said.contains(THEIRS),
+            "{press}: {said}"
+        );
+    }
+}
+
+#[test]
+fn a_page_the_person_leaves_with_escape_is_their_doing() {
+    const PHOTO: &str = "<p>Photo</p><script>document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') history.pushState(null, '', '/list') })</script>";
+    let (base, _) = serve(&[
+        ("/", "<p>One</p><a href='/photo'>Go</a>"),
+        ("/photo|900", PHOTO),
+    ]);
+    let mut window = Window::with(&base, |agent| {
+        agent.settle_timeout = Duration::from_millis(200);
+    });
+    let mut rx = window.click("Go");
+    window.reply(&mut rx);
+    window.frames(1_200);
+    window.input(WindowInput {
+        escape_pressed: true,
+        ..WindowInput::default()
+    });
+    window.frames(50);
+    let said = window.run(observe());
+    assert!(said.contains("/list") && said.contains(THEIRS), "{said}");
+}

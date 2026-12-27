@@ -1654,6 +1654,20 @@ impl Tabs {
                 }
                 front.then_some(to)
             }
+            TabRequest::Take(window) => {
+                let to = self.with_window(window)?;
+                let document = self.agents_page(id)?.document_generation();
+                let own = self.is_agents(to) && self.tabs[to].id != id;
+                let tab = &mut self.tabs[to];
+                if own && tab.page.blank && !tab.page.has_pending_navigation() {
+                    let awaits = tab.awaits.get_or_insert_with(|| Awaits {
+                        from: Vec::new(),
+                        front: false,
+                    });
+                    awaits.also(id, document);
+                }
+                None
+            }
             TabRequest::Focus { window, .. } => {
                 let to = self.with_window(window)?;
                 let tab = &mut self.tabs[to];

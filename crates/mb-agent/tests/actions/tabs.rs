@@ -1918,29 +1918,54 @@ fn a_call_that_comes_to_a_tab_with_nothing_new_tells_who_had_moved_it() {
 
 #[test]
 fn an_empty_tab_a_page_opens_again_waits_for_it_again() {
-    let home = "<button onclick=\"window.open('/two', 'two')\">Two</button>
+    for url in ["about:blank", ""] {
+        let home = "<button onclick=\"window.open('/two', 'two')\">Two</button>
         <button onclick=\"window.w = window.open('', 'pay')\">Go</button>
         <button onclick=\"w.location = '$other/terms'\">Send</button>
-        <button onclick=\"window.w = window.open('about:blank', 'pay');
+        <button onclick=\"window.w = window.open('$url', 'pay');
             setTimeout(() => { w.location = '/card' }, 4000)\">Again</button>";
-    let two = "<button onclick=\"window.open('about:blank', 'pay')\">Take</button>
+        let home = &home.replace("$url", url);
+        let two = "<button onclick=\"window.open('about:blank', 'pay')\">Take</button>
         <a href='/three'>Three</a>";
-    let pages = serve(&[
-        ("/", home),
-        ("/two", two),
-        ("/three", "<p>Three</p>"),
-        ("/card", "<p>Card</p>"),
-        TERMS,
-    ]);
-    let (mut b, seen) = pages.open(ApproveMode::Deny);
-    b.click(find(&seen, Role::Button, "Two")).unwrap();
-    for (tab, press) in [(1, "Go"), (2, "Take"), (1, "Send"), (1, "Again")] {
-        let there = b.select_tab(tab).unwrap();
-        let _ = b.click(find(&there, Role::Button, press));
+        let pages = serve(&[
+            ("/", home),
+            ("/two", two),
+            ("/three", "<p>Three</p>"),
+            ("/card", "<p>Card</p>"),
+            TERMS,
+        ]);
+        let (mut b, seen) = pages.open(ApproveMode::Deny);
+        b.click(find(&seen, Role::Button, "Two")).unwrap();
+        for (tab, press) in [(1, "Go"), (2, "Take"), (1, "Send"), (1, "Again")] {
+            let there = b.select_tab(tab).unwrap();
+            let _ = b.click(find(&there, Role::Button, press));
+        }
+        let two = b.select_tab(2).unwrap();
+        b.click(find(&two, Role::Link, "Three")).unwrap();
+        assert_eq!(b.tab_count(), 3);
+        let _ = b.wait_for(WaitCondition::Text("Card".into()), Duration::from_secs(8));
+        assert_eq!(pages.asked("GET /card"), 1);
     }
-    let two = b.select_tab(2).unwrap();
-    b.click(find(&two, Role::Link, "Three")).unwrap();
-    assert_eq!(b.tab_count(), 3);
-    let _ = b.wait_for(WaitCondition::Text("Card".into()), Duration::from_secs(8));
-    assert_eq!(pages.asked("GET /card"), 1);
+}
+
+#[test]
+fn a_call_that_sends_a_tab_where_it_is_is_no_scripts_doing() {
+    let home = "<button onclick=\"window.w = window.open('/two', 'pay')\">Go</button>
+        <button onclick=\"w.location = '/two#x'\">Send</button>
+        <button onclick=\"window.w = window.open('about:blank', 'pay')\">Empty</button>";
+    for press in ["Send", "Empty"] {
+        let pages = serve(&[("/", home), ("/two", "<p>Two</p>")]);
+        let (mut b, seen) = pages.open(ApproveMode::Deny);
+        b.click(button(&seen)).unwrap();
+        for _ in 0..2 {
+            let home = b.select_tab(1).unwrap();
+            b.click(find(&home, Role::Button, press)).unwrap();
+        }
+        let there = b.select_tab(2).unwrap();
+        assert!(
+            !notes(&there).contains("a script"),
+            "{press}: {}",
+            notes(&there)
+        );
+    }
 }

@@ -1203,3 +1203,35 @@ fn what_is_refused_as_the_agent_goes_to_that_tab_replays() {
         window.recorded(&dir);
     }
 }
+
+#[test]
+fn what_a_page_asks_as_the_agent_goes_to_it_is_no_regression() {
+    let other = other_site("/bank");
+    let home = "<p>One</p><button onclick=\"window.w = window.open('/two')\">Go</button>
+        <button onclick=\"w.location = '/pay'\">Send</button>";
+    let pay: &'static str = format!(
+        "<p>Paying</p><form method=post action='{other}/bank'></form>
+         <script>document.querySelector('form').submit()</script>"
+    )
+    .leak();
+    for answer in [Answer::Approve, Answer::Deny] {
+        let (base, _) = serve(Box::leak(Box::new([
+            ("/", home),
+            ("/two", "<p>Two</p>"),
+            ("/pay|900", pay),
+        ])));
+        let mut window = Window::on(&base);
+        let dir = window.record(&format!("asks-there-{answer:?}"));
+        let mut rx = window.click("Go");
+        assert!(window.reply(&mut rx).starts_with("ok"));
+        window.select(1);
+        let mut rx = window.click("Send");
+        assert!(window.reply(&mut rx).starts_with("ok"));
+        let mut rx = window.call(Request::Tabs(TabsAction::Select { tab: 2 }));
+        rests(&mut window);
+        window.worker.answer(answer);
+        window.reply(&mut rx);
+        assert_needs_person(window.replayed());
+        window.recorded(&dir);
+    }
+}
