@@ -4110,8 +4110,8 @@ fn each_line_of_a_box_that_does_not_wrap_counts() {
             100.0,
             170.0,
         ),
-        // An `<a>` that is a flex box is laid out as an inline on the line.
-        (flex.to_string(), 100.0, 160.0),
+        // An `<a>` that is a flex column has its items one below another.
+        (flex.to_string(), 80.0, 125.0),
     ] {
         let html = format!(
             "<div style=\"display: flex; width: 320px\"><div id=t>{inside}</div><p id=u>Some longer comment text from the person that wraps on many lines here</p></div>"
@@ -8312,8 +8312,22 @@ fn a_link_that_is_a_flex_box_fills_its_line() {
                     both_ways(&page(tag), css)
                         .map(|layout| ["t", "s", "c", "e"].map(|id| rects(&layout, id).to_vec()))
                 };
+                // (A text of its own is measured apart from one in a `<div>`.)
+                let near = |a: &Rect, b: &Rect| {
+                    close(a.x, b.x)
+                        && close(a.y, b.y)
+                        && close(a.width, b.width)
+                        && close(a.height, b.height)
+                };
+                let flat = |tag: &str| boxes(tag).concat();
+                let expected = flat("div");
                 for tag in ["a", "span", "label"] {
-                    assert_eq!(boxes(tag), boxes("div"), "{}", page(tag));
+                    let found = flat(tag);
+                    let same = found.len() == expected.len()
+                        && found.iter().zip(&expected).all(|(a, b)| {
+                            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| near(a, b))
+                        });
+                    assert!(same, "{}: {found:?} {expected:?}", page(tag));
                 }
             }
         }
@@ -8363,18 +8377,95 @@ fn the_text_in_a_flex_link_is_as_tall_as_its_line() {
     }
 }
 
-/// A flex box that is still laid out on a line is no wider than what is in it: a
-/// button, and a link of two lines of text.
+/// So is the text in a flex or grid box that is an item of such a link.
+#[test]
+fn the_text_in_a_box_of_a_flex_link_is_as_tall_as_its_line() {
+    let css =
+        "* { margin: 0 } button { border: 0; padding: 0 } .b { width: 300px; line-height: 40px }";
+    for inside in [
+        "<span style=\"display: flex\">News</span>",
+        "<span style=\"display: grid\">News</span>",
+        "<span style=\"display: inline-flex\"><svg width=16 height=16></svg>News</span>",
+        "<div style=\"display: flex\">News</div>",
+        "<div><div style=\"display: flex\">News</div></div>",
+        "<button style=\"display: flex; line-height: 40px\">News</button>",
+        "<button style=\"display: inline-flex; line-height: 40px\">News</button>",
+    ] {
+        for display in ["flex", "grid", "flex; flex-direction: column"] {
+            let html =
+                format!("<div class=b><a id=t style=\"display: {display}\">{inside}</a></div>");
+            for layout in both_ways(&html, css) {
+                let t = rects(&layout, "t")[0];
+                assert!(close(t.height, 40.0), "{html}: {t:?}");
+            }
+        }
+    }
+}
+
+/// The text right in a flex link is where `text-align` puts it, at the top of a
+/// box that is stretched, and on two lines around a `<br>`.
+#[test]
+fn the_text_in_a_flex_link_is_on_lines() {
+    let css = "* { margin: 0; box-sizing: border-box } .b { width: 300px; line-height: 24px }";
+    let word = width_of("News");
+    let middle = |room: f32| (room - word) / 2.0;
+    for (style, inside, x, y) in [
+        ("display: flex", "News", 0.0, 0.0),
+        (
+            "display: grid; text-align: center",
+            "News",
+            middle(300.0),
+            0.0,
+        ),
+        (
+            "display: grid; text-align: right",
+            "News",
+            300.0 - word,
+            0.0,
+        ),
+        (
+            "display: flex; flex-direction: column; text-align: center",
+            "<svg width=16 height=16></svg>News",
+            middle(300.0),
+            16.0,
+        ),
+        (
+            "display: flex; width: 60px; height: 60px; align-items: center; justify-content: center",
+            "News",
+            middle(60.0),
+            18.0,
+        ),
+        ("display: flex; height: 60px", "News", 0.0, 0.0),
+        (
+            "display: flex; gap: 8px",
+            "<img width=60 height=60>News",
+            68.0,
+            0.0,
+        ),
+        ("display: flex", "Total<br>News", 0.0, 24.0),
+        ("display: grid", " Total <br> News ", 0.0, 24.0),
+        ("display: flex", "<i>Total</i> News", width_of("Total"), 0.0),
+    ] {
+        let html = format!("<div class=b><a style=\"{style}\">{inside}</a></div>");
+        for layout in both_ways(&html, css) {
+            let found = texts(&layout);
+            let news = found
+                .iter()
+                .find(|(text, _)| text.contains("News"))
+                .unwrap()
+                .1;
+            assert!(close(news.x, x) && close(news.y, y), "{html}: {news:?}");
+            assert!(close(news.height, 24.0), "{html}: {news:?}");
+        }
+    }
+}
+
+/// A button that is a flex box is still on a line, no wider than what is in it.
 #[test]
 fn a_button_that_is_a_flex_box_is_as_wide_as_its_text() {
-    for html in [
-        "<div><button id=t style=\"display: flex\"><span>Go</span></button></div>",
-        "<div><a id=t style=\"display: flex\">Total<br>Settings</a></div>",
-        "<div><a id=t style=\"display: grid\">Total<br>Settings</a></div>",
-    ] {
-        for layout in both_ways(html, "* { margin: 0 }") {
-            let t = rects(&layout, "t");
-            assert!(t[0].width < 100.0, "{html}: {t:?}");
-        }
+    let html = "<div><button id=t style=\"display: flex\"><span>Go</span></button></div>";
+    for layout in both_ways(html, "* { margin: 0 }") {
+        let t = rects(&layout, "t");
+        assert!(t[0].width < 100.0, "{html}: {t:?}");
     }
 }

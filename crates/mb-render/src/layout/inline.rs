@@ -599,10 +599,8 @@ pub(super) fn is_inline_node(node: &StyledNode) -> bool {
         Some(Value::Keyword(keyword)) if keyword == "block" => return false,
         Some(Value::Keyword(keyword)) if keyword == "flex" || keyword == "grid" => {
             // An `<a>` that is one is a block-level box, as a `<div>` is (CSS
-            // Display 3 §2.1): it fills its container. But one with a `<br>`
-            // right in it stays on a line: a text with a `<br>` is one item, and
-            // here each would be an item of its own, beside the one before.
-            if !is_atomic_tag(node) && !node.children.iter().any(is_forced_break) {
+            // Display 3 §2.1): it fills its container.
+            if !is_atomic_tag(node) {
                 return false;
             }
         }
@@ -682,10 +680,7 @@ fn is_inline_by_its_tag(node: &StyledNode) -> bool {
 /// Whether `node` is an `<a>`, a `<span>` or another inline tag that is a flex or
 /// grid box, and not on a line.
 pub(super) fn is_link_like_flex_box(node: &StyledNode) -> bool {
-    super::is_flex_or_grid_container(node)
-        && !is_inline_node(node)
-        && is_inline_by_its_tag(node)
-        && !is_atomic_tag(node)
+    super::is_flex_or_grid_container(node) && is_inline_by_its_tag(node) && !is_atomic_tag(node)
 }
 
 /// Whether the tag of `node` is a box on a line whatever is in it: a picture, a
@@ -829,7 +824,7 @@ fn block_flow_outer_width(node: &StyledNode, parent_width: f32) -> f32 {
 }
 
 /// Whether an inline laid out as one box has `node` in it as a block. (An
-/// `<a>` with `display: flex` and a `<br>` is laid out as an inline there.)
+/// `<button>` with `display: flex` is laid out as an inline there.)
 fn is_block_in_line(node: &StyledNode) -> bool {
     is_plain_block(node) && !is_inline_node(node)
 }

@@ -1862,6 +1862,23 @@ fn a_width_that_gives_way_to_its_content_holds_no_boundary() {
             partial_view(&item("Seoul to Busan by train"), &item("Loading"), css);
         }
     }
+    // Neither a `<br>` that comes nor one that shows changes how wide a link is.
+    let css = "a { display: flex; overflow: hidden; height: 60px } .h br { display: none }";
+    let link = |class: &str, text: &str| {
+        format!(r#"<html><body><div><a class="{class}">{text}</a></div></body></html>"#)
+    };
+    for (before, after) in [
+        (link("", "<b>Total</b>"), link("", "<b>Total</b><br>")),
+        (
+            link("h", "Total<br>Settings"),
+            link("", "Total<br>Settings"),
+        ),
+        (link("", "Total"), link("", "Total<br>Settings")),
+        (link("", "Total"), link("", "Total <b>1</b>")),
+    ] {
+        partial_view(&before, &after, css);
+        partial_view(&after, &before, css);
+    }
     // A grid item with a px width makes its column that wide, whatever is in
     // it (in a cell the legacy layout places the grid).
     let css = "td { width: 200px } .g { display: grid; grid-template-columns: 1fr 1fr; width: 200px } \

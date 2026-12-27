@@ -814,8 +814,7 @@ fn clip_path_inset(node: &StyledNode, border: Rect) -> Option<Rect> {
 /// layout's own test (`display` or, unset, the phrasing-tag list), minus
 /// what it lays out as a block anyway: `inline-block`, replaced/form
 /// controls, out-of-flow or floated boxes (blockified), and a phrasing tag
-/// that is a table cell as wide as what is in it. (One with `display: flex` and
-/// a `<br>` is laid out as an inline: what is in it can be drawn beside it.)
+/// that is a table cell as wide as what is in it.
 fn is_inline_non_replaced(node: &StyledNode) -> bool {
     let is_cell = keyword(node, "display") == Some("table-cell")
         && matches!(node.value("width"), None | Some(Value::Keyword(_)));

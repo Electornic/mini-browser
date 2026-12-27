@@ -641,10 +641,9 @@ fn compute_content_min(node: &StyledNode) -> f32 {
         .fold(0.0, f32::max)
 }
 
-/// The min-content width of what is in a `<button>` with `display: flex`, or an
-/// `<a>` that has a `<br>` too. Those are laid out on a line (`is_inline_node`),
-/// their children side by side whatever the direction, up to a `<br>`. `None` for
-/// anything else.
+/// The min-content width of what is in a `<button>` with `display: flex`. That is
+/// laid out on a line (`is_inline_node`), its children side by side whatever the
+/// direction, up to a `<br>`. `None` for anything else.
 pub(super) fn flex_on_a_line_min(node: &StyledNode) -> Option<f32> {
     if !super::flex::is_flex_container(node) || !is_inline_node(node) || is_inline_block(node) {
         return None;

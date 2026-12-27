@@ -46,14 +46,16 @@
 //    of white space alone makes no box, so its space goes there too.
 //
 // 7. An inline that says a width in a `<button>` with `display: flex` or
-//    `grid`, or an `<a>` that has a `<br>` too (WPT `wpt-shrink`): those are laid
-//    out on a line, but it is an item, so a block.
+//    `grid` (WPT `wpt-shrink`): that is laid out on a line, but it is an item,
+//    so a block.
 //
-// 8. The text right in an `<a>` or `<label>` with `display: flex` or `grid`
-//    that is not an item itself: it is as tall as its line (`OWN_LINE`). Bare
-//    text in another flex or grid container is only a glyph row tall so far
-//    (docs/gotchas/layout.md), but the links of a menu always were as tall as
-//    their `line-height`.
+// 8. The text right in an `<a>` or `<label>` with `display: flex` or `grid`,
+//    and in the flex and grid boxes in one: a run of texts and `<br>`s gets the
+//    anonymous block of css-flexbox §4, so it has lines, as tall as its
+//    `line-height` and where `text-align` puts them. (Elsewhere bare text is one
+//    glyph row so far, docs/gotchas/layout.md. Such a link used to be laid out
+//    on a line, and the links of a menu were as tall as one.) The block has the
+//    `NodeId` of the first node in it, and `Pseudo::Text`.
 //
 // The tree is fixed up in place when layout owns it (the per-frame view —
 // compat round 6 3a; before, any of them meant a deep copy of the whole
@@ -72,7 +74,11 @@
 
 use std::borrow::Cow;
 
-use crate::{css::Value, dom::NodeType, style::StyledNode};
+use crate::{
+    css::Value,
+    dom::{ElementData, NodeType},
+    style::{PropertyMap, Pseudo, PseudoPart, StyledNode, is_inherited},
+};
 
 use super::flex::is_flex_container;
 use super::grid::is_grid_container;
@@ -192,7 +198,7 @@ fn needs_fixups(root: &StyledNode) -> bool {
             || (is_splittable_inline(node) && node.children.iter().any(is_block_level))
             || !trimmed_item_texts(node).is_empty()
             || !items_with_a_width(node).is_empty()
-            || holds_lines_of_its_own(node)
+            || super::inline::is_link_like_flex_box(node)
         {
             return true;
         }
@@ -320,48 +326,95 @@ fn prepare_box(node: &mut StyledNode) {
 /// itself, a float or out of the flow is a flex or grid box, and its items are
 /// ones.
 fn fix_items_of_inline_tags(root: &mut StyledNode) {
-    let mut stack = vec![(root, false)];
-    while let Some((node, is_box)) = stack.pop() {
+    let mut stack = vec![(root, false, false)];
+    while let Some((node, is_box, in_a_link)) = stack.pop() {
         let has_items = is_flex_container(node) || is_grid_container(node);
         let is_a_line = !is_box && is_inline_node(node) && !super::inline::is_inline_block(node);
+        let in_a_link = in_a_link || !is_box && super::inline::is_link_like_flex_box(node);
         if has_items && is_a_line {
             for index in items_with_a_width(node) {
                 node.children[index]
                     .specified_values
                     .insert("display".into(), Value::Keyword("block".into()));
             }
-        }
-        if has_items && !is_box && holds_lines_of_its_own(node) {
-            let texts = node.children.iter_mut();
-            for text in texts.filter(|child| matches!(child.node_type, NodeType::Text(_))) {
-                text.specified_values
-                    .insert(OWN_LINE.into(), Value::Number(1.0));
-            }
+        } else if has_items && in_a_link {
+            wrap_texts(node);
         }
         let holds_boxes = has_items && !is_a_line;
         for child in &mut node.children {
             let is_box = holds_boxes || has_float(child) || is_out_of_flow(child);
-            stack.push((child, is_box));
+            stack.push((child, is_box, in_a_link));
         }
     }
 }
 
-/// On a text that is a flex or grid item: it is as tall as its line, not as a
-/// glyph row. (8 sets it; no page can.)
-pub(super) const OWN_LINE: &str = " own-line";
+/// Whether `child` of a flex or grid container is in the anonymous item around
+/// a text, and whether it makes one.
+fn is_in_a_text_item(child: &StyledNode) -> (bool, bool) {
+    if matches!(child.node_type, NodeType::Text(_)) {
+        return (true, !is_layout_whitespace_text(child));
+    }
+    let is_break = super::inline::is_forced_break(child);
+    (is_break, is_break)
+}
 
-/// Whether 8 applies to `node`, if it isn't an item itself.
-fn holds_lines_of_its_own(node: &StyledNode) -> bool {
-    let is_text = |child: &StyledNode| {
-        matches!(child.node_type, NodeType::Text(_)) && !is_layout_whitespace_text(child)
+/// 8 on the flex or grid container `node`.
+fn wrap_texts(node: &mut StyledNode) {
+    if !node.children.iter().any(|child| is_in_a_text_item(child).1) {
+        return;
+    }
+    let mut out = Vec::with_capacity(node.children.len());
+    let mut run = Vec::new();
+    let end_run = |run: &mut Vec<StyledNode>, out: &mut Vec<StyledNode>| {
+        if run.iter().any(|child| is_in_a_text_item(child).1) {
+            out.push(text_item(std::mem::take(run)));
+        } else {
+            out.append(run);
+        }
     };
-    super::inline::is_link_like_flex_box(node) && node.children.iter().any(is_text)
+    for child in std::mem::take(&mut node.children) {
+        if is_in_a_text_item(&child).0 {
+            run.push(child);
+        } else {
+            end_run(&mut run, &mut out);
+            out.push(child);
+        }
+    }
+    end_run(&mut run, &mut out);
+    node.children = out;
+}
+
+/// The anonymous block around `children`. It has what they inherited.
+fn text_item(children: Vec<StyledNode>) -> StyledNode {
+    let first = &children[0];
+    let mut values = PropertyMap::new();
+    for (name, value) in first.specified_values.iter() {
+        if is_inherited(name) {
+            values.insert(name.clone(), value.clone());
+        }
+    }
+    values.insert("display".into(), Value::Keyword("block".into()));
+    StyledNode {
+        node_id: first.node_id,
+        node_type: NodeType::Element(ElementData {
+            tag_name: Pseudo::Text.tag().into(),
+            attributes: Default::default(),
+        }),
+        specified_values: values,
+        contents_ancestors: first.contents_ancestors.clone(),
+        generated: None,
+        pseudo: Some(PseudoPart {
+            pseudo: Pseudo::Text,
+            item: 0,
+        }),
+        svg: None,
+        children,
+    }
 }
 
 /// The inline children that say a width of a `<button>` with `display: flex` or
-/// `grid`, or of an `<a>` that has a `<br>` too. Such a box is laid out on a line
-/// (`is_inline_node`), but what is in it are items: a width applies to them
-/// (css-flexbox §4).
+/// `grid`. Such a box is laid out on a line (`is_inline_node`), but what is in it
+/// are items: a width applies to them (css-flexbox §4).
 fn items_with_a_width(node: &StyledNode) -> Vec<usize> {
     let has_items = is_flex_container(node) || is_grid_container(node);
     if !has_items || !is_inline_node(node) || super::inline::is_inline_block(node) {
@@ -612,7 +665,7 @@ pub(super) mod reference {
                 || (is_splittable_inline(node) && node.children.iter().any(is_block_level))
                 || !super::trimmed_item_texts(node).is_empty()
                 || !super::items_with_a_width(node).is_empty()
-                || super::holds_lines_of_its_own(node)
+                || super::super::inline::is_link_like_flex_box(node)
             {
                 return true;
             }
