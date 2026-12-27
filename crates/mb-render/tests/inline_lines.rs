@@ -5897,7 +5897,7 @@ fn a_cut_off_column_squeezes_only_what_scrolls() {
             80.0,
         ),
         (
-            "<object id=a style=\"display: block; width: 100%; height: 200px\"></object>",
+            "<object id=a data=a.svg style=\"display: block; width: 100%; height: 200px\"></object>",
             150.0,
         ),
     ] {
@@ -7378,6 +7378,105 @@ fn a_picture_of_a_share_keeps_it_in_a_row() {
         ("<video id=t style=\"width: 160px\"></video>", 160.0),
         ("<video id=t style=\"width: 40%\"></video>", 160.0),
         ("<video id=t style=\"width: 100%\"></video>", 300.0),
+        // One that says no width is 300px wide, or as its height makes it.
+        ("<video id=t></video>", 300.0),
+        (
+            "<video id=t style=\"flex: 1; height: 90px\"></video>",
+            300.0,
+        ),
+        (
+            "<video id=t style=\"flex: 1; aspect-ratio: 16/9\"></video>",
+            300.0,
+        ),
+        ("<video id=t style=\"flex: 0 1 40%\"></video>", 300.0),
+        ("<video id=t style=\"flex: 1; min-width: 0\"></video>", 0.0),
+        ("<video id=t style=\"max-width: 40%\"></video>", 160.0),
+        ("<video id=t><a href=x>Get it</a></video>", 300.0),
+        ("<object id=t data=a.svg style=\"flex: 1\"></object>", 300.0),
+        ("<object id=t style=\"flex: 1\"></object>", 0.0),
+        ("<object id=t data=\"\" style=\"flex: 1\"></object>", 0.0),
+        (
+            "<video id=t style=\"flex: 1; height: 360px; aspect-ratio: 16/9\"></video>",
+            640.0,
+        ),
+        (
+            "<video id=t style=\"flex: 1; max-height: 90px; aspect-ratio: 16/9\"></video>",
+            160.0,
+        ),
+        (
+            "<canvas id=t width=50 height=50 style=\"width: 200px; max-width: 30%; padding: 0 12px\"></canvas>",
+            50.0,
+        ),
+        (
+            "<canvas id=t width=300 height=50 style=\"max-width: 30%; padding: 0 12px\"></canvas>",
+            120.0,
+        ),
+        (
+            "<video id=t style=\"flex: 1; height: 90px; aspect-ratio: 16/9\"></video>",
+            160.0,
+        ),
+        (
+            "<video id=t style=\"flex: 1; max-height: 90px; aspect-ratio: 16/9; padding: 0 12px; box-sizing: border-box\"></video>",
+            136.0,
+        ),
+        (
+            "<video id=t style=\"max-height: 200px; aspect-ratio: 16/9; padding: 20px 0; box-sizing: border-box\"></video>",
+            300.0,
+        ),
+        (
+            "<video id=t style=\"width: 100%; height: 100%; aspect-ratio: 16/9\"></video>",
+            300.0,
+        ),
+        (
+            "<video id=t style=\"width: 40%; max-height: 100%; aspect-ratio: 16/9\"></video>",
+            160.0,
+        ),
+        (
+            "<svg id=t width=48 height=24 style=\"width: 200px; height: 50px; aspect-ratio: 1\"></svg>",
+            50.0,
+        ),
+        (
+            "<svg id=t width=24 height=24 style=\"width: 200px; height: 40px; min-height: 80px\"></svg>",
+            80.0,
+        ),
+        (
+            "<svg id=t width=24 height=24 style=\"width: 200px; max-height: 12px\"></svg>",
+            12.0,
+        ),
+        (
+            "<svg id=t viewBox=\"0 0 48 24\" style=\"width: 200px; height: 60px; padding: 12px; box-sizing: border-box\"></svg>",
+            72.0,
+        ),
+        (
+            "<video id=t style=\"width: fit-content; max-width: 100%\"></video>",
+            300.0,
+        ),
+        (
+            "<video id=t style=\"width: fit-content; max-width: 40%\"></video>",
+            160.0,
+        ),
+        // One drawn larger than it is shrinks to that.
+        (
+            "<svg id=t viewBox=\"0 0 120 40\" width=120 height=40 style=\"width: 160px; max-width: 50%\"></svg>",
+            120.0,
+        ),
+        (
+            "<svg id=t viewBox=\"0 0 24 24\" width=24 height=24 style=\"width: 64px; height: 64px; max-width: 50%\"></svg>",
+            64.0,
+        ),
+        // A percentage limits one of so many px.
+        (
+            "<img id=t width=300 height=90 style=\"max-width: 40%\">",
+            160.0,
+        ),
+        (
+            "<svg id=t viewBox=\"0 0 400 100\" width=400 height=100 style=\"max-width: 40%\"></svg>",
+            160.0,
+        ),
+        (
+            "<svg id=t viewBox=\"0 0 24 24\" width=24 height=24 style=\"max-width: 40%\"></svg>",
+            24.0,
+        ),
         (
             "<svg id=t viewBox=\"0 0 400 100\" width=400 height=100 style=\"width: 40%\"></svg>",
             160.0,
@@ -7392,12 +7491,184 @@ fn a_picture_of_a_share_keeps_it_in_a_row() {
         ),
     ] {
         let html = format!(
-            "<div class=r>{picture}<p>The council approved a new budget for the harbour works</p></div>"
+            "<div class=r>{picture}<p>The council approved a new budget for the harbour works and the old town</p></div>"
         );
         for layout in both_ways(&html, css) {
             let t = rects(&layout, "t")[0].width;
             assert!(close(t, width), "{html}: {t}");
         }
+    }
+}
+
+/// A picture in a row beside one that is held to its share has the room that
+/// leaves.
+#[test]
+fn a_picture_beside_one_held_to_its_share_keeps_its_width() {
+    let css = "* { margin: 0 } .r, .r div { display: flex }";
+    for (html, width) in [
+        (
+            r#"<div class=r style="width: 300px"><div><video id=t style="width: 60px; height: 40px; max-width: 100%"></video><b>Shop</b></div><video style="max-width: 50%"></video></div>"#,
+            60.0,
+        ),
+        (
+            r#"<div class=r style="width: 400px"><div><svg id=t viewBox="0 0 100 40" width=100 height=40 style="width: 100%; max-width: 100px"></svg><p style="width: 80px; height: 20px"></p></div><svg viewBox="0 0 400 100" width=400 height=100 style="max-width: 40%"></svg></div>"#,
+            100.0,
+        ),
+        (
+            r#"<div class=r style="width: 400px"><div><svg id=t viewBox="0 0 100 40" width=100 height=40 style="width: 100%; max-width: 100px"></svg><p style="width: 80px; height: 20px"></p></div><svg viewBox="0 0 400 100" width=400 height=100 style="width: 40%"></svg></div>"#,
+            100.0,
+        ),
+    ] {
+        for layout in both_ways(html, css) {
+            let t = rects(&layout, "t")[0].width;
+            assert!(close(t, width), "{html}: {t}");
+        }
+    }
+}
+
+/// It is no more than its share of a row that got narrower with it.
+#[test]
+fn a_picture_is_its_share_of_a_row_that_narrows() {
+    let css = "* { margin: 0; box-sizing: border-box } .r, .r div { display: flex } h3 { white-space: nowrap; overflow: hidden }";
+    let html = r#"<div class=r style="width: 600px"><img width=200 height=150 style="min-width: 0"><div style="flex: 1; display: block"><h3>The council approved a new budget for the harbour works and the old town</h3></div><div id=r style="max-width: 60%"><p style="flex: 1; min-width: 0">More of the words in it</p><video id=t style="max-width: 20%; flex: 2 1 100px"></video><img width=50 height=50 style="width: 50px"></div></div>"#;
+    for layout in both_ways(html, css) {
+        let [t, row] = ["t", "r"].map(|id| rects(&layout, id)[0].width);
+        assert!(t <= row * 0.2 + 0.5, "{t} of {row}");
+    }
+}
+
+/// What is beside a `<video>`, or around it, has the room that leaves.
+#[test]
+fn a_player_is_no_wider_than_it_says_in_a_row() {
+    let css = "* { margin: 0 } .r, .r div { display: flex }";
+    for (html, x) in [
+        // Its height is so much of the row's.
+        (
+            r#"<div style="height: 600px"><div class=r style="height: 200px; width: 800px"><video style="height: 100%; aspect-ratio: 2"></video><p id=t>Hi</p></div></div>"#,
+            400.0,
+        ),
+        (
+            r#"<div style="height: 600px"><div class=r style="height: 200px; width: 800px"><div style="height: 100%"><video style="height: 100%; aspect-ratio: 2"></video></div><p id=t>Hi</p></div></div>"#,
+            400.0,
+        ),
+        // It says how wide and how tall it is, and a ratio.
+        (
+            r#"<div class=r style="width: 800px"><video width=640 height=360 style="max-width: 100%; aspect-ratio: 16/9"></video><p id=t style="width: 400px">Hi</p></div>"#,
+            640.0,
+        ),
+        // The row in the row is as narrow as the other one leaves it.
+        (
+            r#"<div class=r style="width: 400px"><div><video style="max-width: 100%"></video></div><p id=t style="flex: none; width: 300px">Hi</p></div>"#,
+            100.0,
+        ),
+        (
+            r#"<div class=r style="width: 400px"><div><object data=a.svg style="max-width: 100%"></object></div><p id=t style="flex: none; width: 300px">Hi</p></div>"#,
+            100.0,
+        ),
+        (
+            r#"<div class=r style="width: 400px"><div style="width: 80%"><video style="max-width: 100%"></video></div><p id=t style="flex: none; width: 300px">Hi</p></div>"#,
+            100.0,
+        ),
+        // Its negative margins draw what is beside it over it.
+        (
+            r#"<div class=r style="width: 800px"><div><video style="height: 90px; flex: 1; margin: 0 -16px"></video><p style="width: 40px">Hi</p></div><p id=t>Hi</p></div>"#,
+            308.0,
+        ),
+        // It is a border box in a row with room.
+        (
+            r#"<div class=r style="width: 800px"><canvas width=50 height=50 style="width: 200px; max-width: 50%; padding: 0 12px"></canvas><p id=t>Hi</p></div>"#,
+            224.0,
+        ),
+        (
+            r#"<div class=r style="width: 375px"><div><object data=a.svg style="flex-basis: 120px; height: 90px; aspect-ratio: 16/9; max-width: 100%"></object></div><p id=t style="flex: none; width: 300px">Hi</p></div>"#,
+            120.0,
+        ),
+        // How wide the row in the middle is comes from what is in it, or not.
+        (
+            r#"<div class=r style="width: 600px; flex-direction: column; align-items: center"><div id=t><video style="height: 200px; aspect-ratio: 2; max-width: 50%"></video></div></div>"#,
+            100.0,
+        ),
+        (
+            r#"<div class=r style="width: 800px; flex-direction: column; align-items: center"><main style="display: block"><section style="width: 400px"><div><svg viewBox="0 0 400 100" width=400 height=100 style="max-width: 40%"></svg><p id=t style="white-space: nowrap">The council approved a new budget for the harbour works and the old town</p></div></section></main></div>"#,
+            360.0,
+        ),
+        // Its own width is no `max-width` of it.
+        (
+            r#"<div class=r style="width: 800px"><video style="width: fit-content; flex: 1; max-width: 480px"></video><p id=t>Hi</p></div>"#,
+            480.0,
+        ),
+        // It fills a row narrower than itself, and no more.
+        (
+            r#"<div class=r style="width: 800px"><div style="width: 180px"><video style="width: -webkit-fill-available; height: 90px"></video></div><p id=t>Hi</p></div>"#,
+            180.0,
+        ),
+        (
+            r#"<div class=r style="width: 800px"><div style="width: 180px"><video style="max-width: stretch; height: 90px"></video></div><p id=t>Hi</p></div>"#,
+            180.0,
+        ),
+        // It starts from a basis narrower than itself.
+        (
+            r#"<div class=r style="width: 600px"><div><video style="flex: 0 0 200px; height: 200px; aspect-ratio: 2; max-width: 50%"></video></div><p id=t>Hi</p></div>"#,
+            400.0,
+        ),
+    ] {
+        for layout in both_ways(html, css) {
+            let t = rects(&layout, "t")[0].x;
+            assert!(close(t, x), "{html}: {t}");
+        }
+    }
+}
+
+/// A percentage of a padding doesn't come out of a picture that is a border box.
+#[test]
+fn a_share_of_a_padding_leaves_the_picture() {
+    let css = "* { margin: 0; box-sizing: border-box } .r { display: flex; width: 400px } p { white-space: nowrap }";
+    for picture in [
+        "<canvas id=t width=100 height=50 style=\"width: 200px; max-width: 35%; padding: 5%\"></canvas>",
+        "<canvas id=t width=100 height=50 style=\"width: 200px; max-width: 100%; padding: 0 12%\"></canvas>",
+        "<svg id=t width=100 height=50 style=\"width: 200px; max-width: 35%; padding: 5%\"></svg>",
+        "<svg id=t width=100 height=50 style=\"width: 200px; max-width: 100%; padding: 0 5%\"></svg>",
+        "<svg id=t width=100 height=50 style=\"width: 200px; padding: 0 5%\"></svg>",
+    ] {
+        let html = format!(
+            "<div class=r>{picture}<p>The council approved a new budget for the harbour works and the old town</p></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t")[0].width;
+            assert!(t > 99.9, "{picture}: {t}");
+        }
+    }
+}
+
+/// In a grid it is as wide as its column.
+#[test]
+fn a_player_is_as_wide_as_its_column() {
+    let css = "* { margin: 0 } .g { display: grid; grid-template-columns: 1fr 1fr; width: 400px }";
+    for style in ["", "max-width: 100%", "width: 100%; max-width: 100%"] {
+        let html = format!(
+            "<div class=g><video id=t style=\"{style}\"></video><p style=\"height: 90px\">Hi</p></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t")[0];
+            assert!(
+                close(t.width, 200.0) && close(t.height, 90.0),
+                "{html}: {t:?}"
+            );
+        }
+    }
+}
+
+/// A row in a row keeps room for a `<video>` that says no width.
+#[test]
+fn a_row_keeps_room_for_a_player_in_it() {
+    let css = "* { margin: 0 } .r { display: flex; width: 375px } .l { display: flex }";
+    let html = "<div class=r><div id=l class=l><b>Hi</b><video id=t></video></div><p>Beside it there is a text of some length</p></div>";
+    for layout in both_ways(html, css) {
+        let (l, t) = (rects(&layout, "l")[0], rects(&layout, "t")[0]);
+        assert!(
+            close(t.width, 300.0) && right(t) <= right(l) + 0.5,
+            "{l:?} {t:?}"
+        );
     }
 }
 
