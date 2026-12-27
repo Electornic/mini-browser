@@ -301,8 +301,8 @@ pub struct BrowserState {
     input_from_agent: bool,
     // An agent's page: the person went elsewhere from it ([`Self::note_hand`]).
     by_hand: bool,
-    // An agent's page: the person did something to it since it is there, or since
-    // a call began.
+    // An agent's page: the person pressed something in it since it is there, or
+    // since a call began.
     touched: bool,
     // The pointer between frames: what it is over, where, the open press
     // (compat round 5 1b — `pointer.rs`).
@@ -1028,7 +1028,6 @@ impl BrowserState {
             self.frames.renew_loads();
         }
         self.note_keys(input);
-        self.touched |= self.is_by_hand() && frames::input::is_for_what_shows(input);
         self.js.set_person_input(!input.from_agent);
         let taken = self.apply_input(input, viewport_width, viewport_height);
         let input = taken.as_ref().unwrap_or(input);

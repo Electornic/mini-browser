@@ -226,9 +226,14 @@ impl BrowserState {
             || input.move_down
             || input.page_up_pressed
             || input.page_down_pressed;
-        if keys && !self.address_bar_focused && !input.focus_address_bar {
+        let keys = keys && !self.address_bar_focused && !input.focus_address_bar;
+        if keys {
             self.js.note_press();
         }
+        let on_page = |(_, y): &(f32, f32)| *y >= crate::chrome::CHROME_HEIGHT;
+        let pressed = (input.left_mouse_pressed || input.middle_clicked)
+            && input.mouse_position.as_ref().is_some_and(on_page);
+        self.touched |= (keys || pressed) && self.is_by_hand();
     }
 
     /// In an agent's page beside the person's tabs: the person is at it, or a
@@ -459,8 +464,14 @@ impl BrowserState {
         self.ask_for_tab(request);
     }
 
-    /// What `request` is to load is on its way to its window, or no more.
+    /// What `request` is to load is on its way to its window, or no more. (Also
+    /// one to nothing says that the page has something for it again.)
     pub(super) fn expect(&self, request: &TabRequest, comes: bool) {
+        if let TabRequest::Go { window, .. } = request
+            && comes
+        {
+            self.windows().come_back(*window, self.window);
+        }
         if let Some(window) = request.window().filter(|_| request.load().is_some()) {
             self.windows().set_awaits(window, comes);
         }

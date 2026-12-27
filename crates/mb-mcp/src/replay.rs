@@ -95,6 +95,9 @@ pub struct Replayer {
     steps: Vec<Value>,
     browser: AgentBrowser,
     done: Vec<StepOutcome>,
+    /// The tabs (numbers) that were refused something here while it was still
+    /// on its way in the recording: a later step there tells of it.
+    refused: Vec<u32>,
 }
 
 impl Replayer {
@@ -135,6 +138,7 @@ impl Replayer {
             steps,
             browser,
             done: Vec::new(),
+            refused: Vec::new(),
         })
     }
 
@@ -214,6 +218,7 @@ impl Replayer {
                 step,
                 &self.options.secrets,
                 self.options.ignore_text,
+                &mut self.refused,
             )
         }) {
             Ok(line) => StepOutcome::Matched(line),
@@ -383,6 +388,7 @@ fn replay_step(
     step: &Value,
     secrets: &[(String, String)],
     ignore_text: bool,
+    refused: &mut Vec<u32>,
 ) -> Result<String, Stop> {
     let n = step["n"].as_u64().unwrap_or(0);
     let tool = step["tool"].as_str().unwrap_or("");
@@ -495,6 +501,7 @@ fn replay_step(
             &reply,
             &format!("{label} (not re-run)"),
             ignore_text,
+            refused,
         );
     }
 
@@ -590,7 +597,7 @@ fn replay_step(
         Err(error) => worker::error_reply(&error, 1),
     };
 
-    let compared = compare(browser, step, &reply, &label, ignore_text);
+    let compared = compare(browser, step, &reply, &label, ignore_text, refused);
     // Under the card of a `wait_for` the page went on, and that is what the
     // call waited for: the same result is the same, another one says nothing.
     // So does one of a call under whose card a page opened a tab.
@@ -615,6 +622,7 @@ fn compare(
     reply: &Reply,
     label: &str,
     ignore_text: bool,
+    refused: &mut Vec<u32>,
 ) -> Result<String, Stop> {
     let got = result_record(browser, reply);
     let mut recorded = step["result"].clone();
@@ -625,22 +633,35 @@ fn compare(
         got.as_object_mut().map(|o| o.remove("text"));
     }
     // What was on its way behind in the recording may be refused here within the
-    // call.
-    let behind = |number: &u32| {
-        let line = json!(format!("t{number} (no page)"));
-        let mut tabs = recorded["tabs"].as_array().into_iter().flatten();
-        tabs.any(|tab| *tab == line)
+    // call, and there in a later one that goes to that tab.
+    let tabs = recorded["tabs"].clone();
+    let is = |number: &u32, how: &str| {
+        let line = json!(format!("t{number} ({how})"));
+        tabs.as_array()
+            .into_iter()
+            .flatten()
+            .any(|tab| *tab == line)
     };
-    let refused = matches!(
-        got["error"].as_str(),
-        Some("approval_denied" | "navigation_blocked")
-    );
+    let of_refusal = |result: &Value| {
+        let code = result["error"].as_str();
+        matches!(code, Some("approval_denied" | "navigation_blocked"))
+    };
     let refused_in = browser.refused_in();
-    if refused && recorded["ok"] == true && !refused_in.is_empty() && refused_in.iter().all(behind)
+    let late = |number: &u32| is(number, "no page");
+    if of_refusal(&got) && recorded["ok"] == true {
+        if !refused_in.is_empty() && refused_in.iter().all(late) {
+            got["ok"] = json!(true);
+            got.as_object_mut().map(|o| o.remove("error"));
+            refused.extend(refused_in);
+        }
+    } else if of_refusal(&recorded)
+        && got["ok"] == true
+        && refused.iter().any(|number| is(number, "in use"))
     {
-        got["ok"] = json!(true);
-        got.as_object_mut().map(|o| o.remove("error"));
+        got["ok"] = json!(false);
+        got["error"] = recorded["error"].clone();
     }
+    refused.retain(late);
     // An error that was recorded is the expected result: say so.
     let expected_error = match recorded["error"].as_str() {
         Some(code) => format!(" ({code}, as recorded)"),

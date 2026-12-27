@@ -1882,3 +1882,65 @@ fn where_the_person_took_the_tab_a_call_came_to_is_told_with_its_answer() {
         assert!(there.changed_by_person, "{yes}");
     }
 }
+
+#[test]
+fn a_call_that_comes_to_a_tab_with_nothing_new_tells_who_had_moved_it() {
+    let home = "<button onclick=\"window.w = window.open('/two', 'pay');
+            setTimeout(() => { w.location = '/three' }, 2000)\">Go</button>
+        <button onclick=\"window.open('/away', 'pay')\">Open</button>
+        <button onclick=\"w.focus(); w.location = '/away'\">Send</button>
+        <button onclick=\"window.open('/four', 'pay')\">Else</button>";
+    for (press, told) in [("Open", true), ("Send", true), ("Else", false)] {
+        let pages = serve(&[
+            ("/", home),
+            ("/two", "<p>Two</p>"),
+            ("/three", "<p>Three</p>"),
+            ("/four", "<p>Four</p>"),
+            ("/away|>", "$other/terms"),
+            TERMS,
+        ]);
+        let (mut b, seen) = pages.open(ApproveMode::Deny);
+        b.click(button(&seen)).unwrap();
+        b.select_tab(1).unwrap();
+        let never = WaitCondition::Text("never".into());
+        b.wait_for(never, Duration::from_secs(3)).unwrap_err();
+        let home = b.observe(&ObserveOptions::default());
+        let there = b.click(find(&home, Role::Button, press));
+        let there = match &there {
+            Ok(there) => there,
+            Err(refused) => refused.observation().unwrap(),
+        };
+        assert_eq!(b.tab_number(), 2);
+        let script = notes(there).contains("a script loaded a new page");
+        assert_eq!(script, told, "{press}: {}", notes(there));
+    }
+}
+
+#[test]
+fn an_empty_tab_a_page_opens_again_waits_for_it_again() {
+    let home = "<button onclick=\"window.open('/two', 'two')\">Two</button>
+        <button onclick=\"window.w = window.open('', 'pay')\">Go</button>
+        <button onclick=\"w.location = '$other/terms'\">Send</button>
+        <button onclick=\"window.w = window.open('about:blank', 'pay');
+            setTimeout(() => { w.location = '/card' }, 4000)\">Again</button>";
+    let two = "<button onclick=\"window.open('about:blank', 'pay')\">Take</button>
+        <a href='/three'>Three</a>";
+    let pages = serve(&[
+        ("/", home),
+        ("/two", two),
+        ("/three", "<p>Three</p>"),
+        ("/card", "<p>Card</p>"),
+        TERMS,
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    b.click(find(&seen, Role::Button, "Two")).unwrap();
+    for (tab, press) in [(1, "Go"), (2, "Take"), (1, "Send"), (1, "Again")] {
+        let there = b.select_tab(tab).unwrap();
+        let _ = b.click(find(&there, Role::Button, press));
+    }
+    let two = b.select_tab(2).unwrap();
+    b.click(find(&two, Role::Link, "Three")).unwrap();
+    assert_eq!(b.tab_count(), 3);
+    let _ = b.wait_for(WaitCondition::Text("Card".into()), Duration::from_secs(8));
+    assert_eq!(pages.asked("GET /card"), 1);
+}

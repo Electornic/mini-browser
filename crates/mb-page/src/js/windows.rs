@@ -213,7 +213,15 @@ impl Windows {
     /// ([`Self::left_by`]).
     pub(crate) fn leave(&self, id: u32, by: u32) {
         if let Some(window) = self.0.borrow_mut().open.get_mut(&id) {
+            window.left.retain(|left| *left != by);
             window.left.push(by);
+        }
+    }
+
+    /// The page in `by` has something for window `id` again.
+    pub(crate) fn come_back(&self, id: u32, by: u32) {
+        if let Some(window) = self.0.borrow_mut().open.get_mut(&id) {
+            window.left.retain(|left| *left != by);
         }
     }
 

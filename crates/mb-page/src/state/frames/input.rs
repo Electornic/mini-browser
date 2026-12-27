@@ -32,7 +32,7 @@ pub(in crate::state) struct Aim {
 }
 
 /// Whether `input` is for what is where the pointer or the focus is.
-pub(in crate::state) fn is_for_what_shows(input: &WindowInput) -> bool {
+pub(super) fn is_for_what_shows(input: &WindowInput) -> bool {
     input.left_mouse_pressed
         || input.middle_clicked
         || input.enter_pressed

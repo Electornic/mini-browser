@@ -741,7 +741,7 @@ fn a_tab_they_open_in_a_password_step_is_no_regression() {
         });
         window.frame();
         window.press("Help", false);
-        window.frames(1_100);
+        rests(&mut window);
         window.worker.answer(answer);
         window.reply(&mut rx);
         let (code, said) = window.replayed().unwrap_err();
@@ -1169,5 +1169,37 @@ fn what_a_page_does_behind_under_any_card_is_no_regression() {
         assert_needs_person(window.replayed());
         let log = window.recorded(&dir);
         assert!(log.contains("\"went_on\":true"), "{how}: {log}");
+    }
+}
+
+#[test]
+fn what_is_refused_as_the_agent_goes_to_that_tab_replays() {
+    let other = other_site("/x");
+    let hop: &'static str = format!(">{other}/x").leak();
+    let home = "<p>One</p><button onclick=\"window.w = window.open('/two')\">Go</button>
+        <button onclick=\"w.location = '/hop'\">Send</button>";
+    for list in [false, true] {
+        let pages = [("/", home), ("/two", "<p>Two</p>"), ("/hop|900", hop)];
+        let (base, _) = serve(Box::leak(Box::new(pages)));
+        let mut window = Window::with(&base, |agent| {
+            if list {
+                agent.allow_origins = vec![base.clone()];
+            }
+        });
+        let dir = window.record(&format!("refused-there-{list}"));
+        let mut rx = window.click("Go");
+        assert!(window.reply(&mut rx).starts_with("ok"));
+        window.select(1);
+        let mut rx = window.click("Send");
+        assert!(window.reply(&mut rx).starts_with("ok"));
+        let said = window.run(Request::Tabs(TabsAction::Select { tab: 2 }));
+        let code = if list {
+            "navigation_blocked"
+        } else {
+            "approval_denied"
+        };
+        assert!(said.starts_with(code), "{said}");
+        assert!(window.replayed().is_ok(), "{:?}", window.replayed());
+        window.recorded(&dir);
     }
 }

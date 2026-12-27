@@ -1245,16 +1245,37 @@ fn a_step_of_the_persons_within_a_page_is_theirs_whoever_brought_that() {
 }
 
 #[test]
-fn what_a_page_calls_itself_as_it_comes_is_not_the_persons() {
+fn what_a_page_calls_itself_is_not_the_persons_unless_they_were_at_it() {
+    use mb_page::input::ImeEvent;
     const HOME: &str = "<p>One</p><a href='/slow'>Go</a>";
-    const SLOW: &str = "<p>Slow</p><script>history.replaceState(null, '', '/home')</script>";
-    let (base, _) = serve(&[("/", HOME), ("/slow|900", SLOW)]);
-    let mut window = Window::with(&base, |agent| {
-        agent.settle_timeout = Duration::from_millis(200);
-    });
-    let mut rx = window.click("Go");
-    window.reply(&mut rx);
-    window.frames(1_200);
-    let said = window.run(observe());
-    assert!(said.contains("/home") && !said.contains(THEIRS), "{said}");
+    const SLOW: &str = "<p>Slow</p><script>history.replaceState(null, '', '/came');
+        setTimeout(() => history.replaceState(null, '', '/home'), 700)</script>";
+    let press = |y| WindowInput {
+        mouse_position: Some((400.0, y)),
+        left_mouse_pressed: true,
+        ..WindowInput::default()
+    };
+    // The window turns the input method off; the address bar; the page.
+    let off = WindowInput {
+        ime: vec![ImeEvent::Disabled],
+        ..WindowInput::default()
+    };
+    for (input, theirs) in [(off, false), (press(64.0), false), (press(300.0), true)] {
+        let (base, _) = serve(&[("/", HOME), ("/slow|900", SLOW)]);
+        let mut window = Window::with(&base, |agent| {
+            agent.settle_timeout = Duration::from_millis(200);
+        });
+        let mut rx = window.click("Go");
+        window.reply(&mut rx);
+        let mut late = 0;
+        while !window.agents_page().ends_with("/came") && late < 500 {
+            window.frames(10);
+            late += 1;
+        }
+        window.input(input);
+        window.frames(1_000);
+        let said = window.run(observe());
+        assert!(said.contains("/home"), "{said}");
+        assert_eq!(said.contains(THEIRS), theirs, "{said}");
+    }
 }
