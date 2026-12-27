@@ -477,7 +477,14 @@ fn row_item_min(item: &StyledNode) -> f32 {
     if let Some(basis) = super::flex::outer_px_basis(item, 0.0) {
         if super::flex::flex_grow(item) <= 0.0 {
             let (left, right) = edges(item);
-            width = width.min(basis.max(left + automatic_min_width(item, 0.0) + right));
+            // (As in `outer_min_of_item`.)
+            let gives = says_no_width(item) && has_percent(item, "max-width");
+            let least = if gives {
+                0.0
+            } else {
+                automatic_min_width(item, 0.0)
+            };
+            width = width.min(basis.max(left + least + right));
         }
         if super::flex::flex_shrink(item) <= 0.0 {
             width = width.max(basis);

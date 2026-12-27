@@ -379,7 +379,10 @@ fn automatic_border_min(item: &StyledNode) -> Option<f32> {
 #[inline(never)]
 fn automatic_border_min_in(node: &StyledNode, item: &StyledNode) -> Option<f32> {
     let has_none = super::min_content::says_no_width(item);
-    if has_none && is_row_flex(node) && has_percent(item, "max-width") {
+    if has_none
+        && is_row_flex(node)
+        && (has_percent(item, "max-width") || has_negative_margins(item))
+    {
         // ([`size_picture_of_a_share`] does.)
         return None;
     }
@@ -1852,7 +1855,8 @@ fn give_least_widths(tree: &mut TaffyTree<NodeBoundary>, held: &mut Vec<Held>, f
             _ => 0.0,
         };
         style.min_size.width = LengthPercentageAuto::length(item.least - outside);
-        tree.set_style(item.id, style).is_ok()
+        let has_limit = item.widest.is_some_and(|(_, share)| share.is_finite());
+        tree.set_style(item.id, style).is_ok() && has_limit
     });
 }
 
@@ -3194,12 +3198,14 @@ fn size_picture_of_a_share(
         width = width.min(max.value());
     }
     let part = shares.into_iter().flatten().reduce(f32::min);
-    let waits = part.is_some() && shares[0].is_none();
+    // (Taffy counts the least width past negative margins, too.)
+    let is_drawn_back = is_player && has_negative_margins(child);
+    let waits = part.is_some() && shares[0].is_none() || is_drawn_back;
     if !waits {
         style.min_size.width = LengthPercentageAuto::length(width);
         tree.set_style(id, style).ok()?;
     }
-    let Some(part) = part else {
+    let Some(part) = part.or(is_drawn_back.then_some(f32::INFINITY)) else {
         return Some(());
     };
     let item = Held {

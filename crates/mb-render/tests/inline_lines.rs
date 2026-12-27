@@ -7520,6 +7520,11 @@ fn a_player_is_no_wider_than_it_says_in_a_row() {
             r#"<div class=r style="width: 400px"><div style="width: 80%"><video style="max-width: 100%"></video></div><p id=t style="flex: none; width: 300px">Hi</p></div>"#,
             100.0,
         ),
+        // Its negative margins draw what is beside it over it.
+        (
+            r#"<div class=r style="width: 800px"><div><video style="height: 90px; flex: 1; margin: 0 -16px"></video><p style="width: 40px">Hi</p></div><p id=t>Hi</p></div>"#,
+            308.0,
+        ),
         // It starts from a basis narrower than itself.
         (
             r#"<div class=r style="width: 600px"><div><video style="flex: 0 0 200px; height: 200px; aspect-ratio: 2; max-width: 50%"></video></div><p id=t>Hi</p></div>"#,
