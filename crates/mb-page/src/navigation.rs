@@ -484,6 +484,16 @@ pub(crate) fn is_error_document(html: &str) -> bool {
     html.trim_start().starts_with(ERROR_ROOT)
 }
 
+/// The title and message of the [`error_document`] `html`, if it is one.
+pub(crate) fn error_words(html: &str) -> Option<(String, String)> {
+    let part = |tag: &str| {
+        let (_, rest) = html.split_once(&format!("<{tag}>"))?;
+        let (text, _) = rest.split_once(&format!("</{tag}>"))?;
+        Some(unescape_html(text))
+    };
+    is_error_document(html).then(|| part("h1").zip(part("p")))?
+}
+
 const ERROR_ROOT: &str = r#"<div id="app" class="error">"#;
 
 pub fn error_document(title: &str, message: &str, target: &str) -> (String, String) {
@@ -576,9 +586,27 @@ pub(crate) fn escape_html(value: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+fn unescape_html(value: &str) -> String {
+    value
+        .replace("&#39;", "'")
+        .replace("&quot;", "\"")
+        .replace("&gt;", ">")
+        .replace("&lt;", "<")
+        .replace("&amp;", "&")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_error_page_says_what_it_was_made_with() {
+        let (title, message) = ("load failed", r#"no <b>"x"</b> & &lt; it's"#);
+        let (html, _) = error_document(title, message, "https://a.test/?a&b");
+        let words = error_words(&html);
+        assert_eq!(words, Some((title.into(), message.into())));
+        assert_eq!(error_words("<h1>load failed</h1><p>no</p>"), None);
+    }
 
     #[test]
     fn describe_network_error_maps_each_variant_to_a_stable_phrase() {

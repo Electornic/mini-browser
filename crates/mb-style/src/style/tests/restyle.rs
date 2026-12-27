@@ -295,6 +295,33 @@ fn an_attribute_taken_off_and_put_back_is_no_change() {
 }
 
 #[test]
+fn another_address_on_a_link_restyles_only_what_reads_it() {
+    let css = format!("{CSS} a:link {{ top: 1px }} a[href^='/w'] span {{ color: red }}");
+    let mut page = Page::new(PAGE, &css);
+    for (id, href, most) in [("a0", "/w1", 3), ("a0", "/w2", 3), ("a1", "/q", 3)] {
+        page.attr(id, "href", Some(href));
+        match page.frame() {
+            Restyle::Partial { restyled } => assert!(restyled <= most, "{href}: {restyled}"),
+            other => panic!("{href}: {other:?}"),
+        }
+    }
+    // It stops or starts being a link, or never was one.
+    for (id, href) in [
+        ("a0", None),
+        ("a0", Some("/w1")),
+        ("b0", Some("/w1")),
+        ("b0", Some("/")),
+    ] {
+        page.attr(id, "href", href);
+        assert_eq!(
+            page.frame(),
+            Restyle::Whole("an attribute the pass may read otherwise changed"),
+            "{id} {href:?}"
+        );
+    }
+}
+
+#[test]
 fn what_it_cannot_tell_runs_whole() {
     let mut page = Page::new(PAGE, CSS);
     page.attr("box", "checked", Some(""));
@@ -1174,6 +1201,11 @@ fn a_focus_or_a_press_read_far_from_its_element_runs_whole() {
         page.frame(),
         Restyle::Whole("the press moved where any rule may read it")
     );
+    // ...but not what is read on the element itself: a wiki's `:not()`.
+    let wiki = ".r:focus:not(.err .r:active) + i { color: red } a:not(.toc .q:active) { top: 1px }";
+    let mut page = engaged_page(wiki);
+    page.state.active = Some(by_id(&page.document, "a0"));
+    assert!(page.frame().is_partial());
     // A bare one is read on what is pressed and what is around it.
     let mut page = engaged_page(":active { color: red } :focus-within { color: blue }");
     page.state.active = Some(by_id(&page.document, "a0"));
@@ -1229,5 +1261,70 @@ fn random_focus_and_press_frames_match_a_whole_pass() {
             }
         }
         assert!(partial > 180, "{partial}");
+    }
+}
+
+/// `:is()`, `:where()` and `:not()` with combinators in them, and addresses.
+const CSS_ARGUMENTS: &str = "
+.item:not(.toc .item:active) + li { border-top-width: 3px; color: rgb(1, 1, 1) }
+a:is(.item > a:focus) { font-size: 1.4em }
+.item:not(.active ~ .item:focus-within) > a { word-spacing: 3px }
+.toc :where(li .item:active, .item + .item:active) span { letter-spacing: 2px }
+.item:not(:is(.toc .item:active, .quiet)) a { color: rgb(7, 7, 7) }
+input:not(.box input:focus-visible) + b { opacity: 0.4 }
+li:not(#toc > .item.active) ~ li > a { font-weight: bold }
+.box:is(body .box:active) p { margin-left: 4px }
+.box:not(body > div .box:focus-within)::before { content: 'x' }
+a:link { text-indent: 1px }
+a[href^='/w'] { color: rgb(8, 8, 8) }
+a[href$='1'] > span { font-size: 1.2em }
+a[href*=q]::after { content: attr(href) }
+.item:not(.toc a[href*='2'], .item:active) { left: 1px }
+";
+
+#[test]
+fn random_frames_under_arguments_with_combinators_match_a_whole_pass() {
+    let ids = [
+        "h", "toc", "i0", "a0", "i1", "a1", "a2", "l0", "l1", "box", "p0", "b0", "f", "in", "fb",
+    ];
+    let classes = ["item", "active", "box", "x", "quiet", "hide", "mark", "toc"];
+    for (css, mut seed) in [
+        (format!("{CSS} {CSS_ARGUMENTS}"), 0x5eed_a265_u64),
+        (format!("{CSS} {CSS_ENGAGED} {CSS_ARGUMENTS}"), 0xfeed),
+        (format!("{CSS} {CSS_COUNTERS} {CSS_ARGUMENTS}"), 0xc0ffee),
+    ] {
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let mut page = engaged_page(&css);
+        let mut partial = 0;
+        for _ in 0..200 {
+            let mut some =
+                |page: &Page| (next(4) != 0).then(|| by_id(&page.document, ids[next(ids.len())]));
+            let (hover, focus) = (some(&page), some(&page));
+            match next(4) {
+                0 => page.state.hover = hover,
+                1 => page.state.focus = focus,
+                2 => (page.state.hover, page.state.focus) = (hover, focus),
+                _ => page.state.focus_visible ^= true,
+            }
+            page.state.active = page.state.hover.filter(|_| next(2) == 0);
+            if next(4) == 0 {
+                let class = classes[next(classes.len())];
+                page.class(ids[next(ids.len())], class);
+            }
+            if next(3) == 0 {
+                let href = ["/w1", "/q2", "#s1", "", "/w2"][next(5)];
+                let href = (next(8) != 0).then_some(href);
+                page.attr(["a0", "a1", "a2"][next(3)], "href", href);
+            }
+            if page.frame().is_partial() {
+                partial += 1;
+            }
+        }
+        assert!(partial > 120, "{partial}");
     }
 }

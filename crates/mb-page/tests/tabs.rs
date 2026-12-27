@@ -315,6 +315,7 @@ impl Shell {
         Routed {
             close_window: pressed.close_window || released.close_window,
             switched: pressed.switched || released.switched,
+            by_person: pressed.by_person || released.by_person,
         }
     }
 
@@ -389,6 +390,7 @@ fn a_new_tab_is_a_start_page_with_the_keys_in_its_address_bar() {
         routed,
         Routed {
             switched: true,
+            by_person: true,
             close_window: false
         }
     );
@@ -1215,7 +1217,7 @@ fn the_number_of_a_folded_strip_leads_to_the_tab_that_asks() {
     shell.click(number);
     assert_eq!(shell.tabs.front_index(), 2, "the next one");
     shell.key(TabKey::Nth(2));
-    shell.tabs.set_agent_asks(true);
+    shell.tabs.set_agent_asks(shell.tabs.used_tab());
     shell.click(number);
     assert!(shell.tabs.agent_in_front());
     shell.click(number);

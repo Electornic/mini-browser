@@ -11,7 +11,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::{BrowserState, TabOwner};
+use super::{BrowserState, MovedBy, TabOwner};
 use crate::chrome::CHROME_HEIGHT;
 use crate::input::WindowInput;
 use crate::view::DocumentView;
@@ -43,6 +43,19 @@ impl BrowserState {
         self.set_hidden(false);
     }
 
+    /// [`Self::land_behind`] for the tab in front, where no frame ran since it
+    /// is there: what comes is seen from its start.
+    pub(super) fn land_in_front(&mut self, size: (usize, usize)) {
+        if self.hidden && self.pending_navigation.is_some() {
+            self.by_nobody();
+            self.sync_fonts();
+            self.resize_page(size.0, size.1);
+            self.lay_out_behind(size.0, size.1);
+            self.set_hidden(false);
+        }
+        self.land_behind(size);
+    }
+
     /// Another tab sends it to a place in its page: laid out with its own fonts
     /// for a window of this size, as it is once seen.
     pub(super) fn lay_out_to_go(&mut self, (width, height): (usize, usize)) {
@@ -50,6 +63,12 @@ impl BrowserState {
         self.resize_page(width, height);
         self.settled_view(width, height, false);
         self.begin_going_behind();
+    }
+
+    /// Whether the load it waits for is in, if it waits for one.
+    pub(super) fn load_is_in(&mut self) -> bool {
+        let pending = self.pending_navigation.as_mut();
+        pending.is_none_or(super::PendingNavigation::is_in)
     }
 
     /// Take in the load it was waiting for, if that is in: the new document
@@ -79,6 +98,7 @@ impl BrowserState {
         // since is for when it is seen.
         let (width, page_height) = self.script_viewport;
         let (width, height) = (width as usize, (page_height + CHROME_HEIGHT) as usize);
+        let address = self.current_url.clone();
         self.poll_deferred_loads();
         self.js.drain_pending_jobs();
         self.finish_load_when_ready();
@@ -91,6 +111,9 @@ impl BrowserState {
         self.update_frames(&view, &WindowInput::default());
         self.drain_activation_queue();
         self.run_frame_navigations();
+        if self.current_url != address {
+            self.note_address(MovedBy::Script);
+        }
     }
 
     /// What runs now, no input of a person's is behind: in an agent's page the

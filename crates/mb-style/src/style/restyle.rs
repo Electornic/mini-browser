@@ -23,7 +23,8 @@
 //! are walked even when nothing in them changed.
 //!
 //! Anything this doesn't model runs the pass whole: another attribute (a
-//! state one like `checked`, `id`, `lang`, `href`, presentational ones) or
+//! state one like `checked`, `id`, `lang`, presentational ones, an `href`
+//! other than a link's that stays one) or
 //! any other change, other sheets or viewport, shadow trees,
 //! a root font size that moved, a class read where [`ClassReach`] can't
 //! place it. Wrong here is a stale style on screen — `MB_INCREMENTAL_CHECK`
@@ -486,8 +487,18 @@ fn plan(
                 })
             })
     };
-    let unplaced = |(node, name, _): &&(NodeId, String, Option<String>)| {
+    // Another address on a link: `:link` reads only that there is one, and
+    // the rest names the attribute (a wiki's script writes one on each jump).
+    let link_stays = |node: NodeId, before: &Option<String>| {
+        before.is_some()
+            && document.element_data(node).is_some_and(|element| {
+                element.tag_name.eq_ignore_ascii_case("a")
+                    && element.attributes.contains_key("href")
+            })
+    };
+    let unplaced = |(node, name, before): &&(NodeId, String, Option<String>)| {
         name != "class"
+            && !(name == "href" && link_stays(*node, before))
             && !read_only_by_selectors(name)
             && !(name == "value" && value_read_only_by_name(*node))
     };

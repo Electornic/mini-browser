@@ -37,6 +37,7 @@ impl BrowserState {
     /// To `target`, this document at another `#fragment` (HTML "navigate to
     /// a fragment"): the entry and `popstate`, the scroll, `hashchange`.
     pub(super) fn navigate_to_fragment(&mut self, target: crate::net::Url) {
+        self.note_moved();
         let href = target.to_string();
         self.address_input = href.clone();
         self.address_bar_selected = false;
