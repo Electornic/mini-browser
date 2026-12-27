@@ -19,7 +19,7 @@ use super::new_tabs::{Load, TabRequest};
 use super::policy::{ApproveMode, GatedKind, HopGuard, PolicyDecision};
 use super::typed_address::with_scheme;
 use super::{
-    BrowserState, HistoryEntry, PendingKind, PendingNavigation, build_form_submit_url,
+    BrowserState, HistoryEntry, MovedBy, PendingKind, PendingNavigation, build_form_submit_url,
     collect_form_data, encode_form_body,
 };
 
@@ -459,7 +459,7 @@ impl BrowserState {
         });
         // (An empty tab is not left for want of what another page was to send.)
         self.windows().set_awaits(own, true);
-        self.sent_unseen = self.is_hidden();
+        self.sent_by = self.sender();
         self.note_hand();
         let (sender, receiver) = mpsc::channel();
         let wake = self.session.wake().clone();
@@ -480,22 +480,33 @@ impl BrowserState {
             bar: self.address_input.clone(),
             receiver,
             came: None,
-            by_call: false,
             by_hand: self.is_by_hand(),
         });
         self.set_status("loading…", crate::palette::Tone::Muted);
     }
 
-    fn is_by_hand(&self) -> bool {
+    pub(super) fn is_by_hand(&self) -> bool {
         self.owner == super::TabOwner::Agent && !self.input_from_agent
     }
 
+    // Who sends this page on, as it does so itself.
+    fn sender(&self) -> MovedBy {
+        match self.is_hidden() {
+            true => MovedBy::Script,
+            false => MovedBy::Person,
+        }
+    }
+
     /// A call that did something to this page is over: what it waits for came
-    /// of that. So did what emptied it.
-    pub fn note_call(&mut self) {
-        self.moved_by_call |= self.blank && self.moved_unseen;
-        if let Some(pending) = &mut self.pending_navigation {
-            pending.by_call = !pending.by_hand;
+    /// of that. `sent`: the call had another page send this one somewhere, and
+    /// if that is here already it did, too.
+    pub fn note_call(&mut self, sent: bool) {
+        if let Some(pending) = &self.pending_navigation {
+            if !pending.by_hand {
+                self.sent_by = MovedBy::Call;
+            }
+        } else if sent && self.moved_by == MovedBy::Script {
+            self.moved_by = MovedBy::Call;
         }
     }
 
@@ -543,7 +554,7 @@ impl BrowserState {
             return;
         };
 
-        self.sent_unseen = self.is_hidden();
+        self.sent_by = self.sender();
         self.note_hand();
         let (sender, receiver) = mpsc::channel();
         let request = NavigationRequest::get(url.to_string());
@@ -566,7 +577,6 @@ impl BrowserState {
             bar: self.address_input.clone(),
             receiver,
             came: None,
-            by_call: false,
             by_hand: self.is_by_hand(),
         });
         self.set_status("loading…", crate::palette::Tone::Muted);
@@ -605,7 +615,6 @@ impl BrowserState {
             }
         };
         let kind = pending.kind;
-        let by_call = pending.by_call;
         self.pending_navigation = None;
         // Redirect-hop decisions made on the worker join the session's
         // record; refusals also join its memory.
@@ -629,8 +638,7 @@ impl BrowserState {
             }
         };
         let failed = result.is_err();
-        self.moved_unseen = self.sent_unseen;
-        self.moved_by_call = by_call;
+        self.moved_by = self.sent_by;
         match kind {
             PendingKind::Refresh => self.commit_refresh(result, &address),
             PendingKind::Navigate { error_title } => {

@@ -356,14 +356,10 @@ pub struct BrowserState {
     /// Replay: only these become questions (`policy::loggable`), the rest is
     /// dropped as if nobody could be asked. `None`: any.
     pub asks_only: Option<Vec<String>>,
-    /// What the tab is on its way to was asked for by a script, behind another
-    /// tab or in one; and what it shows was. (Whoever drives it clears the
-    /// second.)
-    sent_unseen: bool,
-    pub moved_unseen: bool,
-    /// What it shows came of a call of the agent's that was over by then.
-    /// (Cleared as the last.)
-    pub moved_by_call: bool,
+    /// Who sent the tab where it is on its way to, and who brought it where it
+    /// is. (Whoever drives it clears the second.)
+    sent_by: MovedBy,
+    pub moved_by: MovedBy,
     // Dropped because no question could be put, since the agent layer last
     // asked (`take_unasked`): method and address, each once.
     unasked: Vec<String>,
@@ -390,6 +386,18 @@ pub struct BrowserState {
     awake: bool,
 }
 
+/// Who brought a page of the agent's to where it is, as far as is known.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum MovedBy {
+    /// Nothing says it was another: the person.
+    #[default]
+    Person,
+    /// A script, behind another tab or in one.
+    Script,
+    /// A call of the agent's that was about another page, or over by then.
+    Call,
+}
+
 #[derive(Debug)]
 struct PendingNavigation {
     kind: PendingKind,
@@ -400,8 +408,6 @@ struct PendingNavigation {
     receiver: mpsc::Receiver<WorkerResult>,
     /// What came of it, until that lands.
     came: Option<WorkerResult>,
-    /// [`BrowserState::note_call`].
-    by_call: bool,
     /// [`BrowserState::note_hand`].
     by_hand: bool,
 }
@@ -748,9 +754,8 @@ impl BrowserState {
             waiting_form: None,
             can_ask: true,
             asks_only: None,
-            sent_unseen: false,
-            moved_unseen: false,
-            moved_by_call: false,
+            sent_by: MovedBy::default(),
+            moved_by: MovedBy::default(),
             unasked: Vec::new(),
             frames,
             frame_patience: frames::MAX_WAIT,

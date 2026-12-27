@@ -10,7 +10,7 @@
 
 use super::frames::{Destination, FrameNavigation};
 use super::policy::{GatedKind, HopGuard, origin_of};
-use super::{BrowserState, HistoryEntry, TabOwner};
+use super::{BrowserState, HistoryEntry, MovedBy, TabOwner};
 use crate::dom::NodeId;
 use crate::input::{ImeEvent, WindowInput};
 use crate::js::windows::{Promised, Windows};
@@ -58,12 +58,17 @@ pub(super) enum TabRequest {
         front: bool,
     },
     /// Another tab goes there; `None`: to nothing, an empty tab again.
+    /// `by_hand`: the person had it do so, in an agent's page.
     Go {
         window: u32,
         load: Option<Load>,
         front: bool,
+        by_hand: bool,
     },
-    Focus(u32),
+    Focus {
+        window: u32,
+        by_hand: bool,
+    },
 }
 
 impl TabRequest {
@@ -71,14 +76,14 @@ impl TabRequest {
         match self {
             Self::Open { window, .. } => Some(window.id()),
             Self::Go { window, .. } => Some(*window),
-            Self::Focus(_) => None,
+            Self::Focus { .. } => None,
         }
     }
 
     fn load(&self) -> &Option<Load> {
         match self {
             Self::Open { load, .. } | Self::Go { load, .. } => load,
-            Self::Focus(_) => &None,
+            Self::Focus { .. } => &None,
         }
     }
 }
@@ -186,8 +191,8 @@ impl BrowserState {
     }
 
     /// Another tab empties this one, for what it loads next.
-    pub(super) fn go_blank(&mut self) {
-        self.moved_unseen = true;
+    pub(super) fn go_blank(&mut self, by: MovedBy) {
+        self.moved_by = by;
         if self.pending_navigation.take().is_some() {
             self.set_status("", Tone::Muted);
             self.windows().set_awaits(self.window, false);
@@ -306,6 +311,7 @@ impl BrowserState {
                 window,
                 load: Some(load),
                 front: opening.live,
+                by_hand: self.is_by_hand(),
             };
             self.ask_once_let(gate, request);
             return;
@@ -475,6 +481,7 @@ impl BrowserState {
                     window: to,
                     load,
                     front,
+                    ..
                 },
             ) if window.id() == to => TabRequest::Open {
                 owner,
@@ -530,6 +537,7 @@ impl BrowserState {
                 window: to,
                 load,
                 front,
+                by_hand,
             } => {
                 let same = asked.iter_mut().find_map(|one| match one {
                     TabRequest::Open {
@@ -542,7 +550,11 @@ impl BrowserState {
                         window,
                         load,
                         front,
-                    } if window == to => Some((load, front)),
+                        by_hand: hand,
+                    } if window == to => {
+                        *hand = *by_hand;
+                        Some((load, front))
+                    }
                     _ => None,
                 });
                 if let Some((sent, shown)) = same {
@@ -553,7 +565,7 @@ impl BrowserState {
                     return;
                 }
             }
-            TabRequest::Focus(_) => {}
+            TabRequest::Focus { .. } => {}
         }
         asked.push(request);
     }
@@ -593,7 +605,7 @@ impl BrowserState {
             TabRequest::Open { load, .. } | TabRequest::Go { load, .. } => {
                 load.as_ref().is_some_and(|load| load.form == Some(form))
             }
-            TabRequest::Focus(_) => false,
+            TabRequest::Focus { .. } => false,
         })
     }
 
@@ -670,6 +682,7 @@ impl BrowserState {
                     window: self.window,
                     load: None,
                     front: false,
+                    by_hand: self.is_by_hand(),
                 });
             }
             WindowAction::Go {
@@ -684,6 +697,7 @@ impl BrowserState {
                         window,
                         load,
                         front,
+                        by_hand: self.is_by_hand(),
                     };
                     self.ask_once_let(gate.unwrap_or(Gate::Open), request);
                 } else {
@@ -699,10 +713,9 @@ impl BrowserState {
                 }
             }
             WindowAction::Focus(window) if front => {
-                if window != self.window && self.windows().is_open(window) {
-                    self.note_hand();
-                }
-                self.tab_requests.push(TabRequest::Focus(window));
+                let by_hand = self.is_by_hand();
+                let request = TabRequest::Focus { window, by_hand };
+                self.tab_requests.push(request);
             }
             WindowAction::Focus(_) => {}
             WindowAction::Full => self.tell_full(self.owner),
@@ -786,7 +799,7 @@ impl BrowserState {
     /// Nothing comes for window `id` that was opened empty: it goes.
     pub(super) fn leave_blank(&self, id: u32) {
         if self.owner == TabOwner::Agent {
-            self.windows().leave(id);
+            self.windows().leave(id, self.window);
         }
     }
 
@@ -811,13 +824,17 @@ impl BrowserState {
     /// "loading" until its page knows the address. `size`: the window's.
     pub(super) fn go_for_another(&mut self, load: Load, size: (usize, usize)) {
         let agents = load.from_agent.is_some();
+        let by = match agents {
+            true => MovedBy::Script,
+            false => MovedBy::Person,
+        };
         let previous = std::mem::replace(&mut self.input_from_agent, agents);
         let was_loading = self.pending_navigation.take().is_some();
         if load.kind == GatedKind::Navigate && self.is_same_document_fragment(&load.url) {
             if was_loading {
                 self.set_status("loaded", Tone::Muted);
             }
-            self.moved_unseen = true;
+            self.moved_by = by;
             self.lay_out_to_go(size);
             self.navigate_to_fragment(load.url);
         } else {
@@ -829,7 +846,7 @@ impl BrowserState {
                 ..self.hop_guard()
             };
             self.spawn_guarded(load.request, load.error_title, guard);
-            self.sent_unseen = true;
+            self.sent_by = by;
         }
         self.input_from_agent = previous;
     }

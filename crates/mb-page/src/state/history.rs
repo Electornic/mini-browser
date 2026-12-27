@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use crate::navigation::{error_document, is_error_document};
 
-use super::{BrowserState, HistoryEntry};
+use super::{BrowserState, HistoryEntry, MovedBy};
 
 impl BrowserState {
     pub fn snapshot(&self) -> HistoryEntry {
@@ -89,12 +89,12 @@ impl BrowserState {
     // history; only past them do they swap documents.
     pub fn go_back(&mut self) {
         if self.js.traverse_history(-1) {
-            self.note_hand();
+            self.note_moved();
             self.arrive_in_history();
             return;
         }
         if let Some(previous) = self.back_stack.pop() {
-            self.note_hand();
+            self.note_moved();
             self.forward_stack.push(self.snapshot());
             self.restore_entry(previous);
             self.take_address_bar();
@@ -103,15 +103,23 @@ impl BrowserState {
 
     pub fn go_forward(&mut self) {
         if self.js.traverse_history(1) {
-            self.note_hand();
+            self.note_moved();
             self.arrive_in_history();
             return;
         }
         if let Some(next) = self.forward_stack.pop() {
-            self.note_hand();
+            self.note_moved();
             self.back_stack.push(self.snapshot());
             self.restore_entry(next);
             self.take_address_bar();
+        }
+    }
+
+    // As `note_hand`, for one that is over at once.
+    pub(super) fn note_moved(&mut self) {
+        self.note_hand();
+        if self.is_by_hand() {
+            self.moved_by = MovedBy::Person;
         }
     }
 

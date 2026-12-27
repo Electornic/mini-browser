@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::{
-    BrowserState, ImeRequest, Session, StartOptions, empty_tab, lifecycle::document_title,
+    BrowserState, ImeRequest, MovedBy, Session, StartOptions, empty_tab, lifecycle::document_title,
     new_tabs::TabRequest, policy::PolicyEvent, start_state,
 };
 use crate::{
@@ -744,7 +744,8 @@ impl Tabs {
     /// `id` somewhere, if it is for that, and whether that comes up then.
     pub fn agent_awaits(&self, id: u32) -> Option<(Vec<u32>, bool)> {
         let tab = &self.tabs[self.agents_place(id)?];
-        let awaits = tab.awaits.as_ref().filter(|_| tab.page.blank)?;
+        let empty = tab.page.blank && !tab.page.has_pending_navigation();
+        let awaits = tab.awaits.as_ref().filter(|_| empty)?;
         let there = self.still_there(awaits);
         let mut from: Vec<u32> = there.map(|index| self.tabs[index].number).collect();
         from.sort_unstable();
@@ -1469,10 +1470,16 @@ impl Tabs {
         // tab stays in it, whatever goes on behind.
         let leads = index == self.front;
         for request in requests {
+            // (Going to a tab is no more than that: as by the tab strip.)
+            let by_person = matches!(&request, TabRequest::Focus { by_hand: true, .. });
             if let Some(shows) = self.serve_one(id, request, size)
                 && leads
             {
-                self.show(shows, &mut WindowInput::default());
+                let input = &mut WindowInput::default();
+                match by_person {
+                    true => self.as_person(|tabs| tabs.show(shows, input)),
+                    false => self.show(shows, input),
+                }
             }
         }
         asked
@@ -1531,13 +1538,18 @@ impl Tabs {
         let left = |tab: &&Tab| {
             let window = tab.page.window;
             let windows = tab.page.windows();
-            let gone = || {
-                let awaits = tab.awaits.as_ref();
-                awaits.is_some_and(|awaits| self.still_there(awaits).next().is_none())
+            // (What one page was to send is refused: another may still.)
+            let by = windows.left_by(window);
+            let others = |awaits| {
+                let mut there = self.still_there(awaits);
+                there.any(|index| Some(self.tabs[index].page.window) != by)
             };
+            let awaits = tab.awaits.as_ref();
+            let waits = awaits.is_some_and(others);
             let idle = tab.page.blank && windows.is_idle(window);
             // (Any page may have something for it that waits for a yes.)
-            idle && (windows.is_left(window) || gone())
+            idle && (by.is_some() || awaits.is_some())
+                && !waits
                 && !tab.page.has_pending_navigation()
                 && !self.tabs.iter().any(|other| other.page.holds_for(window))
         };
@@ -1607,6 +1619,7 @@ impl Tabs {
                 window,
                 load,
                 front,
+                by_hand,
             } => {
                 let to = self.with_window(window)?;
                 self.tabs[to].behind.left = true;
@@ -1618,7 +1631,10 @@ impl Tabs {
                 self.note_sent(to);
                 let went = self.on(to, |page| match load {
                     Some(load) => page.go_for_another(load, size),
-                    None => page.go_blank(),
+                    None => page.go_blank(match by_hand {
+                        true => MovedBy::Person,
+                        false => MovedBy::Script,
+                    }),
                 });
                 if went.is_none() {
                     self.crash(to, true);
@@ -1630,10 +1646,15 @@ impl Tabs {
                     awaits.also(id, document);
                     self.tabs[to].awaits = Some(awaits);
                     return None;
+                } else if let Some(mut awaits) = awaited.filter(|_| !empties) {
+                    // (If this is refused.)
+                    awaits.from.retain(|(tab, _)| *tab != id);
+                    let more = Some(awaits).filter(|awaits| !awaits.from.is_empty());
+                    self.tabs[to].awaits = more;
                 }
                 front.then_some(to)
             }
-            TabRequest::Focus(window) => {
+            TabRequest::Focus { window, .. } => {
                 let to = self.with_window(window)?;
                 let tab = &mut self.tabs[to];
                 if let Some(awaits) = tab.awaits.as_mut().filter(|_| tab.page.blank) {

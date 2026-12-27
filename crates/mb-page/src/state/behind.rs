@@ -11,7 +11,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::{BrowserState, TabOwner};
+use super::{BrowserState, MovedBy, TabOwner};
 use crate::chrome::CHROME_HEIGHT;
 use crate::input::WindowInput;
 use crate::view::DocumentView;
@@ -111,7 +111,9 @@ impl BrowserState {
         self.update_frames(&view, &WindowInput::default());
         self.drain_activation_queue();
         self.run_frame_navigations();
-        self.moved_unseen |= self.current_url != address;
+        if self.current_url != address {
+            self.moved_by = MovedBy::Script;
+        }
     }
 
     /// What runs now, no input of a person's is behind: in an agent's page the

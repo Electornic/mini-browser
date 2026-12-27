@@ -14,8 +14,8 @@ use mb_agent::{
 };
 use mb_page::dom::NodeId;
 use mb_page::net::Url;
-use mb_page::state::ByPerson;
 use mb_page::state::policy::GatedAction;
+use mb_page::state::{ByPerson, MovedBy};
 use tokio::sync::oneshot;
 
 use crate::cli::Options;
@@ -422,6 +422,8 @@ struct StepContext {
     allow_origins: Vec<String>,
     /// A `wait_for`: what its cards asked about (`policy::loggable`).
     asked: Vec<String>,
+    /// Under its card a page opened a tab, or went elsewhere in one.
+    went_on: bool,
 }
 
 /// (document generation, URL): which page the browser is on.
@@ -1011,7 +1013,7 @@ impl Worker {
                 // (Where they go to answer, what this did is not theirs.)
                 let pages = self.browser.pages();
                 let context = StepContext { pages, ..context };
-                self.parked = Some(Parked::new(job, waiting, context));
+                self.parked = Some(Parked::new(job, waiting, context, self.tabs_now()));
             }
             None => {
                 let mut reply = self.conclude(&job.request, result, None);
@@ -1279,6 +1281,9 @@ impl Worker {
         let Some(mut parked) = parked else {
             return;
         };
+        if matches!(parked.waiting, Waiting::Approval { .. }) {
+            parked.context.went_on |= self.went_on(&parked.tabs);
+        }
         let (result, outcome) = match (&parked.waiting, answer) {
             (Waiting::Approval { .. }, Answer::Approve) => {
                 // (What the answer brings is the call's doing, not what they did
@@ -1291,6 +1296,7 @@ impl Worker {
                         .map_err(ToolError::from)
                 });
                 parked.sent |= self.browser.approval_went_out();
+                parked.context.pages = self.browser.pages();
                 if let Err(ToolError::Agent(AgentError::ApprovalPending { action })) = &result {
                     if matches!(parked.request, Request::WaitFor { .. }) {
                         parked.context.asked.extend(self.held_loggable());
@@ -1300,7 +1306,7 @@ impl Worker {
                         follow_up: true,
                     };
                     parked.approved += 1;
-                    parked.context.pages = self.browser.pages();
+                    parked.tabs = self.tabs_now();
                     parked.painted = None;
                     // (`since` stays: the call is as old as it was.)
                     parked.asked = std::time::Instant::now();
@@ -1505,7 +1511,8 @@ impl Worker {
                 let by = self.browser.by_person();
                 page_wait.context.person_moved |= self.touched(&by, &page_wait.context);
                 page_wait.context.pages = self.browser.pages();
-                let mut parked = Parked::new(page_wait.job, waiting, page_wait.context);
+                let mut parked =
+                    Parked::new(page_wait.job, waiting, page_wait.context, self.tabs_now());
                 parked.since = page_wait.wait.started();
                 self.parked = Some(parked);
                 // What queued behind the wait is told about the card.
@@ -1637,12 +1644,12 @@ impl Worker {
         // the recording; replay opens the page it started on.)
         // (And any tab that came or went between two calls: nothing runs there
         // in a replay.)
-        // (Or a page they went to that only comes while this runs.)
+        // (Or a page they went to that only comes while this runs, or came where
+        // another was still to come.)
         let coming = || {
-            self.browser
-                .pages()
-                .iter()
-                .any(|tab| tab.document.is_none())
+            let left = self.tabs_left.iter().flat_map(|(tabs, _)| tabs);
+            let mut tabs = self.browser.pages().into_iter().chain(left.cloned());
+            tabs.any(|tab| tab.document.is_none())
         };
         let goes = self.browser.by_person().went && coming();
         let tabs = self.windowed && (goes || self.tabs_changed());
@@ -1686,9 +1693,22 @@ impl Worker {
         let (now, last_now) = self.tabs_now();
         let same = last_now == *last
             && now.len() == left.len()
-            && ((now.len() == 1 && !self.browser.state().moved_unseen)
+            && ((now.len() == 1 && self.browser.state().moved_by != MovedBy::Script)
                 || now.iter().zip(left).all(|(now, left)| now.is_as(left)));
         !same || now[0].number != left[0].number
+    }
+
+    // Whether tabs came or went since `then`, or a page did in one.
+    fn went_on(&self, (then, last): &(Vec<TabPage>, u32)) -> bool {
+        let (now, last_now) = self.tabs_now();
+        let mut pairs = now.iter().zip(then);
+        last_now != *last
+            || now.len() != then.len()
+            // (Whichever they are in.)
+            || pairs.any(|(now, then)| {
+                let then = TabPage { used: now.used, ..then.clone() };
+                !now.is_as(&then)
+            })
     }
 
     // Whether the person did something to the agent's tabs while the call ran
@@ -1763,6 +1783,7 @@ impl Worker {
                     approve: context.approve,
                     allow_origins: &context.allow_origins,
                     asked: &context.asked,
+                    went_on: context.went_on,
                 },
                 result,
             );
@@ -2050,10 +2071,12 @@ struct Parked {
     sent: bool,
     // When the window first painted this card (`card_ready`).
     painted: Option<std::time::Instant>,
+    // `Worker::tabs_now` as this card came up.
+    tabs: (Vec<TabPage>, u32),
 }
 
 impl Parked {
-    fn new(job: Job, waiting: Waiting, context: StepContext) -> Self {
+    fn new(job: Job, waiting: Waiting, context: StepContext, tabs: (Vec<TabPage>, u32)) -> Self {
         Self {
             request: job.request,
             reply: Some(job.reply),
@@ -2065,6 +2088,7 @@ impl Parked {
             approved: 0,
             sent: false,
             painted: None,
+            tabs,
         }
     }
 

@@ -1118,3 +1118,73 @@ fn a_new_tab_that_crashed_and_they_closed_is_told_too() {
     let said = window.reply(&mut rx);
     assert!(said.contains("the person closed your tab t2"), "{said}");
 }
+
+const SENDS: &str = "<p>One</p>
+    <button onclick=\"window.w = window.open('/two', 'pay')\">Go</button>
+    <a href='/three' target=pay>Link</a>
+    <button onclick=\"w.location = '/three'\">Send</button>
+    <button onclick=\"w.location = 'about:blank'\">Clear</button>
+    <button onclick=\"setTimeout(() => { w.location = 'about:blank' }, 200)\">Later</button>";
+
+const THEIRS: &str = "without you — the person used the window";
+
+#[test]
+fn a_tab_the_person_sent_somewhere_is_their_doing() {
+    for press in ["Link", "Send", "Clear"] {
+        let (base, _) = serve(&[
+            ("/", SENDS),
+            ("/two", "<p>Two</p>"),
+            ("/three", "<p>Three</p>"),
+        ]);
+        let mut window = Window::on(&base);
+        let mut rx = window.click("Go");
+        assert!(window.reply(&mut rx).starts_with("ok"));
+        window.select(1);
+        window.press(press, false);
+        window.frames(300);
+        let said = window.run(Request::Tabs(TabsAction::Select { tab: 2 }));
+        assert!(!said.contains("a script"), "{press}: {said}");
+        assert!(said.contains(THEIRS), "{press}: {said}");
+    }
+}
+
+#[test]
+fn a_page_the_person_goes_back_to_in_an_emptied_tab_is_their_doing() {
+    for press in ["Clear", "Later"] {
+        let (base, _) = serve(&[("/", SENDS), ("/two", "<p>Two</p>")]);
+        let mut window = Window::on(&base);
+        let mut rx = window.click("Go");
+        assert!(window.reply(&mut rx).starts_with("ok"));
+        window.select(1);
+        let mut rx = window.click(press);
+        assert!(window.reply(&mut rx).starts_with("ok"));
+        window.frames(500);
+        window.key(TabKey::Nth(2));
+        window.input(WindowInput {
+            back_pressed: true,
+            ..WindowInput::default()
+        });
+        window.frames(100);
+        let said = window.run(observe());
+        assert!(said.contains("Two"), "{press}: {said}");
+        assert!(!said.contains("a script"), "{press}: {said}");
+        assert!(said.contains(THEIRS), "{press}: {said}");
+    }
+}
+
+#[test]
+fn a_call_that_did_nothing_is_not_what_emptied_a_tab() {
+    let (base, _) = serve(&[("/", SENDS), ("/two", "<p>Two</p>")]);
+    let mut window = Window::on(&base);
+    let mut rx = window.click("Go");
+    assert!(window.reply(&mut rx).starts_with("ok"));
+    window.select(1);
+    let mut rx = window.click("Later");
+    assert!(window.reply(&mut rx).starts_with("ok"));
+    window.key(TabKey::Nth(2));
+    window.frames(1_500);
+    let said = window.run(Request::Tabs(TabsAction::Close { tab: 1 }));
+    assert!(said.starts_with("tab_stays_open"), "{said}");
+    let said = window.run(observe());
+    assert!(said.contains("a script emptied this tab"), "{said}");
+}

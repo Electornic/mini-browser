@@ -1727,3 +1727,64 @@ fn an_empty_tab_two_pages_have_waits_for_both() {
     let _ = b.wait_for(WaitCondition::Text("Card".into()), Duration::from_secs(8));
     assert_eq!(pages.asked("GET /card"), 1);
 }
+
+#[test]
+fn what_a_call_sent_a_tab_to_is_no_scripts_doing_whenever_it_came() {
+    let home = "<button onclick=\"window.w = window.open('/two', 'pay')\">Go</button>
+        <button onclick=\"w.location = '/three'\">Send</button>
+        <button onclick=\"w.location = '/two#x'\">Hash</button>
+        <button onclick=\"setTimeout(() => w.location = '/three', 5000)\">Later</button>";
+    let two = "<p>Two</p>";
+    let pages = serve(&[("/", home), ("/two", two), ("/three", "<p>Three</p>")]);
+    for (press, by_script) in [("Send", false), ("Hash", false), ("Later", true)] {
+        let (mut b, seen) = pages.open(ApproveMode::Auto);
+        b.click(button(&seen)).unwrap();
+        let home = b.select_tab(1).unwrap();
+        b.click(find(&home, Role::Button, press)).unwrap();
+        let never = WaitCondition::Text("never".into());
+        b.wait_for(never, Duration::from_secs(6)).unwrap_err();
+        let there = b.select_tab(2).unwrap();
+        let told = notes(&there).contains("a script loaded a new page");
+        assert_eq!(told, by_script, "{press}: {}", notes(&there));
+    }
+}
+
+#[test]
+fn a_page_that_came_late_and_was_emptied_since_is_told_as_that() {
+    let home = "<button onclick=\"window.w = window.open('/slow', 'pay');
+        setTimeout(() => { w.location = 'about:blank' }, 2500)\">Go</button>";
+    let pages = serve(&[("/", home), ("/slow|1000", "<p>Slow</p>")]);
+    let mut b = AgentBrowser::new(AgentConfig {
+        clock: mb_agent::ClockMode::System,
+        settle_timeout: Duration::from_millis(400),
+        ..AgentConfig::default()
+    });
+    let seen = b.navigate(&format!("{}/", pages.base)).unwrap();
+    b.click(button(&seen)).unwrap();
+    b.select_tab(1).unwrap();
+    let never = WaitCondition::Text("never".into());
+    b.wait_for(never, Duration::from_millis(3500)).unwrap_err();
+    let there = b.select_tab(2).unwrap();
+    let emptied = "a script emptied this tab";
+    assert!(notes(&there).contains(emptied), "{}", notes(&there));
+}
+
+#[test]
+fn an_empty_tab_two_pages_have_outlives_what_is_refused_to_one() {
+    let home = "<button onclick=\"window.open('/two', 'two')\">Two</button>
+        <button onclick=\"window.w = window.open('', 'pay');
+            setTimeout(() => { w.location = '/card' }, 4000)\">Go</button>";
+    let two = "<button onclick=\"window.w = window.open('about:blank', 'pay');
+        w.location = '$other/terms'\">Take</button>";
+    let pages = serve(&[("/", home), ("/two", two), ("/card", "<p>Card</p>"), TERMS]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    b.click(find(&seen, Role::Button, "Two")).unwrap();
+    let home = b.select_tab(1).unwrap();
+    b.click(button(&home)).unwrap();
+    let two = b.select_tab(2).unwrap();
+    let refused = b.click(find(&two, Role::Button, "Take")).unwrap_err();
+    let refused = refused.observation().unwrap();
+    assert_eq!(tabs(refused), "tabs: t1 / · t2 (this one) · t3 (empty)");
+    let _ = b.wait_for(WaitCondition::Text("Card".into()), Duration::from_secs(8));
+    assert_eq!(pages.asked("GET /card"), 1);
+}

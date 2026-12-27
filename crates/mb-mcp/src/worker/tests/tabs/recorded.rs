@@ -22,7 +22,7 @@ impl Window {
         steps.map_err(|stop| (stop.code, stop.message))
     }
 
-    fn run(&mut self, request: Request) -> String {
+    pub(super) fn run(&mut self, request: Request) -> String {
         let mut rx = self.call(request);
         self.reply(&mut rx)
     }
@@ -928,4 +928,144 @@ fn a_recording_begins_with_the_site_the_agent_comes_from() {
             window.recorded(&dir);
         }
     }
+}
+
+/// A card is up, and has been for long enough to take a press.
+fn rests(window: &mut Window) {
+    window.frames(1_200);
+    assert!(window.worker.waiting().is_some());
+}
+
+const FOCUS: &str = "<p>One</p><button onclick=\"window.w = window.open('/two')\">Go</button>
+    <button onclick=\"w.focus()\">Help</button>
+    <form method=post action='/in'><button>Send</button></form>";
+
+#[test]
+fn a_look_through_the_pages_button_under_a_card_is_a_look() {
+    for answer in [Answer::Approve, Answer::Deny] {
+        let (base, _) = serve(&[("/", FOCUS), ("/two", "<p>Two</p>"), ("/in", "<p>In</p>")]);
+        let mut window = Window::on(&base);
+        let dir = window.record(&format!("look-{answer:?}"));
+        let mut rx = window.click("Go");
+        assert!(window.reply(&mut rx).starts_with("ok"));
+        window.select(1);
+        let mut rx = window.click("Send");
+        window.frames(100);
+        window.press("Help", false);
+        window.frames(100);
+        let input = &mut WindowInput::default();
+        window.worker.browser().show_agent_tab(input);
+        rests(&mut window);
+        window.worker.answer(answer);
+        window.reply(&mut rx);
+        assert!(
+            window.replayed().is_ok(),
+            "{answer:?} {:?}",
+            window.replayed()
+        );
+        window.recorded(&dir);
+    }
+}
+
+fn other_site(path: &'static str) -> String {
+    let (other, _) = serve(Box::leak(Box::new([(path, "<p>There</p>")])));
+    other.replace("127.0.0.1", "localhost")
+}
+
+#[test]
+fn what_an_answer_brings_behind_is_not_theirs_though_they_looked() {
+    let other = other_site("/x");
+    let home = format!(
+        "<p>One</p><button onclick=\"window.w = window.open('/two')\">Go</button>
+         <button onclick=\"w.location = '{other}/x'\">Send</button>"
+    );
+    let pages = [("/", &*home.leak()), ("/two", "<p>Two</p>")];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let dir = window.record("looked-then-yes");
+    let mut rx = window.click("Go");
+    assert!(window.reply(&mut rx).starts_with("ok"));
+    window.select(1);
+    let mut rx = window.click("Send");
+    window.frames(100);
+    window.key(TabKey::Nth(2));
+    window.frames(50);
+    window.key(TabKey::Nth(1));
+    rests(&mut window);
+    window.worker.answer(Answer::Approve);
+    assert!(window.reply(&mut rx).starts_with("ok"));
+    assert!(window.replayed().is_ok(), "{:?}", window.replayed());
+    window.recorded(&dir);
+}
+
+#[test]
+fn what_is_refused_behind_after_the_call_is_no_regression() {
+    let other = other_site("/x");
+    let hop: &'static str = format!(">{other}/x").leak();
+    let home = "<p>One</p><button onclick=\"window.w = window.open('/two')\">Go</button>
+        <button onclick=\"w.location = '/hop'\">Send</button>";
+    let pages = [("/", home), ("/two", "<p>Two</p>"), ("/hop|900", hop)];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let dir = window.record("refused-behind");
+    let mut rx = window.click("Go");
+    assert!(window.reply(&mut rx).starts_with("ok"));
+    window.select(1);
+    let mut rx = window.click("Send");
+    assert!(window.reply(&mut rx).starts_with("ok"));
+    window.frames(1_500);
+    let said = window.run(observe());
+    assert!(said.contains("in tab t2 was refused"), "{said}");
+    assert!(window.replayed().is_ok(), "{:?}", window.replayed());
+    let log = window.recorded(&dir);
+    assert!(log.contains("t2 (no page)"), "{log}");
+}
+
+#[test]
+fn a_tab_a_page_opens_under_a_card_is_no_regression() {
+    const PAY: &str = "<p>One</p><form id=f method=post action='/in'></form>
+        <button onclick=\"document.getElementById('f').submit();
+            setTimeout(() => window.open('/receipt'), 500)\">Pay</button>";
+    let (base, _) = serve(&[("/", PAY), ("/in", "<p>In</p>"), ("/receipt", "<p>R</p>")]);
+    let mut window = Window::on(&base);
+    let dir = window.record("under-a-card");
+    let mut rx = window.click("Pay");
+    window.frames(900);
+    let input = &mut WindowInput::default();
+    window.worker.browser().show_agent_tab(input);
+    rests(&mut window);
+    window.worker.answer(Answer::Deny);
+    window.reply(&mut rx);
+    assert_needs_person(window.replayed());
+    window.recorded(&dir);
+}
+
+#[test]
+fn where_the_person_sent_a_tab_that_was_loading_is_theirs() {
+    let home = "<p>One</p><button onclick=\"window.open('/slow', 'pay')\">Go</button>
+        <a href='/three' target=pay>Three</a>";
+    let pages = [
+        ("/", home),
+        ("/slow|900", "<p>Slow</p>"),
+        ("/three", "<p>Three</p>"),
+    ];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::with(&base, |agent| {
+        agent.settle_timeout = Duration::from_millis(200);
+    });
+    let dir = window.record("was-loading");
+    let mut rx = window.click("Go");
+    window.reply(&mut rx);
+    let said = window.run(Request::Tabs(TabsAction::Select { tab: 1 }));
+    assert!(said.contains("t2 (no page)"), "{said}");
+    // (It came since.)
+    window.frames(1_100);
+    window.press("Three", false);
+    window.frames(400);
+    window.key(TabKey::Nth(1));
+    window.frames(50);
+    window.run(observe());
+    let log = window.recorded(&dir);
+    let last = log.lines().last().unwrap();
+    assert!(last.contains("\"person_moved\":true"), "{log}");
 }

@@ -15,7 +15,7 @@ use mb_page::layout::Rect;
 use mb_page::net::Url;
 use mb_page::render::rasterize;
 use mb_page::state::policy::{ApproveMode, GatedAction, GatedKind, PolicyDecision, PolicyEvent};
-use mb_page::state::{AgentTabInfo, BrowserState, ByPerson, MAX_FONT_ROUNDS, discard};
+use mb_page::state::{AgentTabInfo, BrowserState, ByPerson, MAX_FONT_ROUNDS, MovedBy, discard};
 use mb_page::view;
 
 use crate::error::{AgentError, CallWas};
@@ -148,6 +148,8 @@ struct RunningCall {
     went: Vec<u32>,
     /// And the last of these alone.
     sent: Vec<u32>,
+    /// It came to these where the person had been: with another page.
+    theirs: Vec<u32>,
 }
 
 /// The page when a step was handed to the person, so the agent's result
@@ -463,10 +465,12 @@ impl AgentBrowser {
             self.pointer = self.person_pointer.filter(|_| self.windowed);
             self.last_settled = None;
             self.caught_up = false;
+            let theirs = self.changed_by_person();
             if let Some(call) = &mut self.call
                 && !call.went.contains(&used)
             {
                 call.went.push(used);
+                call.theirs.extend(theirs.then_some(used));
             }
         }
         self.tell_pages();
@@ -495,8 +499,12 @@ impl AgentBrowser {
         if !went.contains(&self.tab) {
             went.push(self.tab);
         }
-        let sent = Vec::new();
-        self.call = Some(RunningCall { starts, went, sent });
+        self.call = Some(RunningCall {
+            starts,
+            went,
+            sent: Vec::new(),
+            theirs: Vec::new(),
+        });
         self.tell_pages();
     }
 
@@ -567,10 +575,12 @@ impl AgentBrowser {
             // (Where it left that page was its own doing, not the person's.)
             self.reported.insert(tab, self.key_of(tab));
         }
-        let call = self.call.take();
-        for tab in call.map_or_else(Vec::new, |call| call.went) {
-            // (So is what is still on its way.)
-            self.on_page(tab, BrowserState::note_call);
+        if let Some(call) = self.call.take() {
+            for tab in call.went {
+                // (So is what is still on its way.)
+                let sent = call.sent.contains(&tab);
+                self.on_page(tab, |page| page.note_call(sent));
+            }
         }
         self.tell_pages();
         if !self.windowed {
@@ -676,12 +686,10 @@ impl AgentBrowser {
 
     // Did the document change since the agent's last result, without the
     // agent? (Only the person at the window can do that, and a script of a tab
-    // that was behind or of another tab: `moved_unseen`. The agent's own
+    // that was behind or of another tab: `moved_by`. The agent's own
     // navigations update `reported`.)
     pub fn changed_by_person(&self) -> bool {
-        !self.state.moved_unseen
-            && !self.state.moved_by_call
-            && self.left(self.reported.get(&self.tab))
+        self.state.moved_by == MovedBy::Person && self.left(self.reported.get(&self.tab))
     }
 
     fn page_key(&self) -> PageKey {
@@ -708,9 +716,12 @@ impl AgentBrowser {
     // dialog records, and becomes the baseline for `changed_by_person`.
     fn report(&mut self, options: &ObserveOptions, changed_by_person: bool) -> Observation {
         let mut observation = self.observe_raw(options);
-        observation.changed_by_person = changed_by_person;
-        let late = std::mem::take(&mut self.state.moved_by_call);
-        let by_script = std::mem::take(&mut self.state.moved_unseen) && !late;
+        let theirs = self
+            .call
+            .as_ref()
+            .map(|call| call.theirs.contains(&self.tab));
+        observation.changed_by_person = changed_by_person || theirs == Some(true);
+        let by_script = std::mem::take(&mut self.state.moved_by) == MovedBy::Script;
         let own = self.call.as_ref();
         let own = own.is_some_and(|call| {
             let mut own = call.starts.iter().chain(&call.sent);

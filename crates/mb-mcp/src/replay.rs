@@ -593,7 +593,9 @@ fn replay_step(
     let compared = compare(browser, step, &reply, &label, ignore_text);
     // Under the card of a `wait_for` the page went on, and that is what the
     // call waited for: the same result is the same, another one says nothing.
-    if matches!(request, Request::WaitFor { .. }) && resolved_by.is_some() {
+    // So does one of a call under whose card a page opened a tab.
+    let went_on = matches!(request, Request::WaitFor { .. }) || step["went_on"] == true;
+    if went_on && resolved_by.is_some() {
         return compared.map_err(|differs| {
             stop(
                 NEEDS_PERSON,
@@ -665,7 +667,16 @@ fn set_id(request: &mut Request, id: NodeId) {
 /// readable difference.
 pub fn difference(recorded: &Value, got: &Value) -> Option<String> {
     let mut out = String::new();
+    // (What was on its way behind may be refused here within the call.)
+    let behind = recorded["tabs"].as_array().is_some_and(|tabs| {
+        let mut lines = tabs.iter().filter_map(Value::as_str);
+        lines.any(|line| line.ends_with("(no page)"))
+    });
+    let late = behind && recorded["ok"] == true && got["error"] == "approval_denied";
     for field in ["ok", "error", "url", "title"] {
+        if late && ["ok", "error"].contains(&field) {
+            continue;
+        }
         if recorded.get(field) != got.get(field) {
             out.push_str(&format!(
                 "  {field}: recorded {} · now {}\n",
