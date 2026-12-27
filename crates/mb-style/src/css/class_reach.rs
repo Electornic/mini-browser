@@ -21,7 +21,8 @@
 //!
 //! Anything else that reads a class — inside `:has()`, `:nth-child(… of
 //! …)`, `::slotted()`, `:host()`, `::part()`, or in an `:is()`/`:where()`/
-//! `:not()` argument with combinators of its own — reaches everywhere: the
+//! `:not()` argument left of a combinator of its own (the `.a` of
+//! `:not(.a .b)`; `.b` is read where the `:not()` is) — reaches everywhere: the
 //! style pass runs whole. A `[class]` attribute selector reads every
 //! class, so it files under any class; so does `content: attr(class)`. A
 //! `[class…=value]` (`*=`, `^=`, `~=`…) files under its own condition: a
@@ -492,20 +493,18 @@ impl ClassReach {
     }
 
     fn argument(&mut self, argument: &InnerSelector, relation: &Relation) {
-        let mut compound = Vec::new();
+        let (mut compound, mut elsewhere) = (Vec::new(), Vec::new());
         let mut further_left = false;
         for component in argument.iter_raw_match_order() {
             match component {
                 Component::Combinator(Combinator::PseudoElement) => {}
                 Component::Combinator(_) => further_left = true,
-                other if !further_left => compound.push(other),
-                _ => {}
+                other if further_left => elsewhere.push(other),
+                other => compound.push(other),
             }
         }
         self.compound(&compound, relation);
-        if further_left {
-            self.everywhere_in(argument);
-        }
+        self.compound(&elsewhere, &Relation::Everywhere);
     }
 
     /// Every class `selector` reads reaches everywhere.
@@ -610,7 +609,8 @@ mod tests {
     #[test]
     fn far_reads_reach_everywhere_and_class_attributes_reach_any_class() {
         assert!(reach(".a:is(.b .c) {}").of_class("b").everywhere);
-        assert!(reach(".a:is(.b .c) {}").of_class("c").own);
+        let c = reach(".a:is(.b .c) {}").of_class("c");
+        assert!(c.own && !c.everywhere);
         assert!(reach(".a :not(.n) {}").of_class("n").own);
         assert!(reach(".p * {}").of_class("p").all_descendants);
         // `[class…=value]`: only when the answer on the class text moves.
@@ -706,8 +706,15 @@ mod tests {
         let a = element("a", "f");
         assert!(r.of_mark(Mark::Target, &a).is_empty());
         assert!(r.of_mark(Mark::FocusVisible, &a).is_empty());
-        // `.p:focus` is read on an ancestor: any element's may matter.
+        // `.p:focus` is read on an ancestor: any element's may matter...
         assert!(r.of_mark(Mark::Focus, &a).own && r.of_mark(Mark::Focus, &a).everywhere);
+        // ...and `.q:focus` on the element itself, whatever is left of it.
+        let r2 = reach("i:not(.p .q:focus) + b {} :not(.p:active > .q:focus) {}");
+        assert!(r2.of_mark(Mark::Focus, &a).is_empty());
+        assert!(r2.of_mark(Mark::Active, &a).everywhere);
+        let q = r2.of_mark(Mark::Focus, &element("i", "q"));
+        assert!(q.own && !q.everywhere);
+        assert!(q.later_siblings.contains(&Need::Tag("b".into())));
         let within = r.of_mark(Mark::FocusWithin, &a);
         assert!(within.own && within.descendants.contains(&Need::Tag("label".into())));
         let input = element("input", "");
