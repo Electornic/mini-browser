@@ -218,7 +218,7 @@ pub struct StartTab {
     pub linked: bool,
     /// That one came later: it did not hear what this said as it loaded.
     pub unheard: bool,
-    /// `window.name` as its page found it, and another one it has since. (None
+    /// `window.name` as its page found it, and the one it was given since. (None
     /// of them if it is too long to be one.)
     pub name: String,
     pub renamed: Option<String>,

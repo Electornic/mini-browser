@@ -50,8 +50,9 @@ struct Table {
     reopened: Vec<(u32, u32)>,
     /// How many documents have loaded.
     landings: u64,
-    /// Replay: what the next one is opened from, and its name.
-    next: Option<(Option<u32>, String)>,
+    /// Replay: what the next one is opened from, its name, and whether a page
+    /// opened it.
+    next: Option<(Option<u32>, String, bool)>,
     /// Replay: a window that is told nothing now.
     deaf: Option<u32>,
 }
@@ -91,6 +92,8 @@ struct Window {
     name: String,
     /// That as its document came, before its scripts; `None`: it has none.
     found_name: Option<String>,
+    /// It was given one since, maybe the same.
+    renamed: bool,
     /// Those that can reach each other (HTML's browsing context group).
     group: u32,
     /// The one it was opened from, and can reach it.
@@ -217,9 +220,10 @@ impl Windows {
         table.last_id += 1;
         let next = table.next.take();
         let (opener, name) = match &next {
-            Some((from, name)) => (*from, name.as_str()),
+            Some((from, name, _)) => (*from, name.as_str()),
             None => (opener, name),
         };
+        let by_page = next.as_ref().is_some_and(|next| next.2);
         let from = opener.and_then(|id| table.open.get(&id));
         let (group, origin, policy) = match from {
             Some(from) => (from.group, from.origin.clone(), from.policy),
@@ -233,10 +237,11 @@ impl Windows {
             Window {
                 name: name.to_string(),
                 found_name: None,
+                renamed: false,
                 group,
                 opener,
                 disowned: false,
-                by_page: false,
+                by_page,
                 origin,
                 policy,
                 blank: true,
@@ -301,11 +306,11 @@ impl Windows {
     }
 
     /// Replay: the next one has that name and is opened from `opener`, and they
-    /// reach each other. `unheard`: until [`Self::end_next`], nothing told to
+    /// reach each other. `by_page`: a page opened it. `unheard`: until [`Self::end_next`], nothing told to
     /// that one arrives.
-    pub(crate) fn set_next(&self, opener: Option<u32>, name: &str, unheard: bool) {
+    pub(crate) fn set_next(&self, opener: Option<u32>, name: &str, by_page: bool, unheard: bool) {
         let table = &mut *self.0.borrow_mut();
-        table.next = Some((opener, name.to_string()));
+        table.next = Some((opener, name.to_string(), by_page));
         table.deaf = opener.filter(|_| unheard);
     }
 
@@ -387,19 +392,20 @@ impl Windows {
         }
     }
 
-    /// `window.name` as the document in window `id` found it, and as it is now.
-    /// `comes`: the origin of one that is on its way, which these are for then.
-    pub(crate) fn names(&self, id: u32, comes: Option<&str>) -> (String, String) {
+    /// `window.name` as the document in window `id` found it, and as it is now if
+    /// it was given one since. `comes`: the origin of one that is on its way,
+    /// which this is for then.
+    pub(crate) fn names(&self, id: u32, comes: Option<&str>) -> (String, Option<String>) {
         let table = self.0.borrow();
         let Some(window) = table.open.get(&id) else {
             return Default::default();
         };
-        let now = match comes {
-            Some(origin) if !window.keeps_name(origin) => String::new(),
-            _ => window.name.clone(),
-        };
-        let found = window.found_name.clone().filter(|_| comes.is_none());
-        (found.unwrap_or_else(|| now.clone()), now)
+        let now = window.name.clone();
+        match (comes, &window.found_name) {
+            (Some(origin), _) if !window.keeps_name(origin) => Default::default(),
+            (None, Some(found)) => (found.clone(), window.renamed.then_some(now)),
+            _ => (now, None),
+        }
     }
 
     /// `window.name`.
@@ -413,7 +419,7 @@ impl Windows {
 
     pub(crate) fn rename(&self, id: u32, name: String) {
         if let Some(window) = self.0.borrow_mut().open.get_mut(&id) {
-            window.name = name;
+            (window.name, window.renamed) = (name, true);
         }
     }
 
@@ -428,7 +434,7 @@ impl Windows {
     /// The page in `from` tells window `to` something. `target`: the origin
     /// that is to hear it, `/` for its own.
     fn post(&self, from: u32, to: u32, target: String, data: String) -> Posted {
-        if data.len() > MAX_MESSAGE_BYTES {
+        if data.len() + target.len() > MAX_MESSAGE_BYTES {
             return Posted::TooLong;
         }
         let deaf = self.0.borrow().deaf == Some(to);
@@ -594,7 +600,7 @@ impl Windows {
         if let Some(window) = table.open.get_mut(&id) {
             (window.origin, window.policy) = from.unwrap_or_default();
             (window.blank, window.awaits) = (true, false);
-            window.found_name = None;
+            (window.found_name, window.renamed) = (None, false);
             window.left.clear();
         }
         table.messages.retain(|message| message.to != id);
@@ -620,6 +626,7 @@ impl Windows {
         window.origin = origin;
         window.policy = policy;
         (window.blank, window.awaits) = (false, false);
+        window.renamed = false;
         if !parts {
             window.found_name = Some(window.name.clone());
             return id;
@@ -1183,17 +1190,21 @@ mod tests {
         let windows = Windows::default();
         let names = |id, comes| {
             let (found, now) = windows.names(id, comes);
-            format!("{found}/{now}")
+            format!("{found}/{}", now.unwrap_or("-".into()))
         };
         let page = windows.add(None, "a");
-        assert_eq!(names(page, None), "a/a");
+        assert_eq!(names(page, None), "a/-");
         let page = windows.landed(page, "https://a.test".into(), OpenerPolicy::UnsafeNone);
         windows.rename(page, "b".into());
         assert_eq!(names(page, None), "a/b");
-        assert_eq!(names(page, Some("https://a.test")), "b/b");
-        assert_eq!(names(page, Some("https://b.test")), "/");
+        // (Its scripts gave it another first.)
+        windows.rename(page, "a".into());
+        assert_eq!(names(page, None), "a/a");
+        windows.rename(page, "b".into());
+        assert_eq!(names(page, Some("https://a.test")), "b/-");
+        assert_eq!(names(page, Some("https://b.test")), "/-");
         windows.landed(page, "https://a.test".into(), OpenerPolicy::UnsafeNone);
-        assert_eq!(names(page, None), "b/b");
+        assert_eq!(names(page, None), "b/-");
         // (Opened again and again: known once.)
         let popup = windows.add(Some(page), "");
         (0..100).for_each(|_| windows.reopen(page, popup));
@@ -1211,10 +1222,11 @@ mod tests {
         // (Not in a ring.)
         windows.link(third, inner);
         assert_eq!(windows.opener(third), None);
-        windows.set_next(Some(second), "pop", true);
+        windows.set_next(Some(second), "pop", true, true);
         let next = windows.add(None, "");
         assert_eq!(windows.opener(next), Some(second));
         assert_eq!(windows.find(second, "pop"), Some(next));
+        assert!(windows.is_by_page(next));
         assert_eq!(windows.opener(windows.add(None, "")), None);
         // (That one hears nothing until all is there.)
         windows.post(next, second, "*".into(), "1".into());

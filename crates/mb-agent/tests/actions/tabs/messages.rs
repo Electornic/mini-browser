@@ -424,3 +424,35 @@ fn what_a_tab_did_before_it_was_told_something_is_still_told() {
         assert!(notes(&now).contains(word), "{says}: {}", notes(&now));
     }
 }
+
+#[test]
+fn a_popup_that_a_replay_opens_can_close_itself_as_it_loads() {
+    // (It was on its way as the recording began.)
+    let home = "<p id=p>Home</p><script>
+        window.onmessage = e => document.getElementById('p').textContent = e.data</script>";
+    let pop = "<script>opener.postMessage('Paid', '*'); window.close()</script>";
+    let pages = serve(&[("/", home), ("/pop", pop)]);
+    let tab = |number: u32, at: &str| mb_agent::StartTab {
+        number,
+        url: Some(format!("{}{at}", pages.base)),
+        failure: None,
+        site: None,
+        opener: (number > 1).then_some(1),
+        awaits: None,
+        popup: number > 1,
+        linked: number > 1,
+        unheard: false,
+        name: String::new(),
+        renamed: None,
+    };
+    let mut b = AgentBrowser::new(AgentConfig::default());
+    b.open_start_tabs(&mb_agent::StartTabs {
+        open: vec![tab(1, "/"), tab(2, "/pop")],
+        used: 2,
+        last: 2,
+        order: vec![1, 2],
+    });
+    assert_eq!(b.start_tabs().open.len(), 1);
+    let seen = b.observe(&ObserveOptions::default());
+    assert!(seen.text.contains(&"Paid".into()), "{seen:?}");
+}

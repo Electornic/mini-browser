@@ -1000,9 +1000,9 @@ impl Tabs {
         }
     }
 
-    /// `window.name` as the page there found it, and as it is now. (The page at
-    /// the address the tab has: it may be on its way.)
-    pub fn agent_window_names(&self, id: u32) -> (String, String) {
+    /// `window.name` as the page there found it, and as it is now if it was given
+    /// one since. (The page at the address the tab has: it may be on its way.)
+    pub fn agent_window_names(&self, id: u32) -> (String, Option<String>) {
         let Some(page) = self.agents_page(id) else {
             return Default::default();
         };
@@ -1019,14 +1019,20 @@ impl Tabs {
         }
     }
 
-    /// Replay: as its page loads, the next tab of the agent's has that name and
-    /// is linked so to `opener`, or to none. `unheard`:
-    /// [`Self::is_agent_unheard`].
-    pub fn set_next_agent_window(&mut self, opener: Option<u32>, name: &str, unheard: bool) {
+    /// Replay: as its page loads, the next tab of the agent's has that name, is
+    /// one a page opened if `popup`, and is linked so to `opener`, or to none.
+    /// `unheard`: [`Self::is_agent_unheard`].
+    pub fn set_next_agent_window(
+        &mut self,
+        opener: Option<u32>,
+        name: &str,
+        popup: bool,
+        unheard: bool,
+    ) {
         let opener = opener.and_then(|id| self.agents_page(id));
         let opener = opener.map(|page| page.window);
         let windows = self.session.windows(TabOwner::Agent);
-        windows.set_next(opener, name, unheard);
+        windows.set_next(opener, name, popup, unheard);
     }
 
     /// Replay: that one is there, or does not come.

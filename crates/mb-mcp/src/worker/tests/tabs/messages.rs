@@ -471,3 +471,40 @@ fn a_page_finds_the_name_in_the_replay_that_it_found() {
         assert_eq!(window.replayed(), Ok(3), "{found}");
     }
 }
+
+#[test]
+fn a_page_that_renames_itself_back_has_that_name_in_the_replay() {
+    // (To the one it found, before its script gave it another; and the popup
+    // looks for it as it loads.)
+    let home = "<p>Shop</p><script>window.name = 'main'</script><button
+        onclick=\"window.name = 'shop'; window.open('/pay', 'pay')\">Order</button>";
+    let pay = "<p id=p></p><script>document.getElementById('p').textContent =
+            'Pay ' + !!window.open('', 'shop')</script><form action=/done target=shop><button>Pay now</button></form>";
+    let done = "<p>Done</p><a href=/>Again</a>";
+    let pages = [
+        ("/", home),
+        ("/pay", pay),
+        ("/done", done),
+        ("/done?", done),
+    ];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    for name in ["Order", "Pay now"] {
+        let mut rx = window.click(name);
+        window.reply(&mut rx);
+    }
+    let mut rx = window.call(Request::Tabs(TabsAction::Close { tab: 2 }));
+    window.reply(&mut rx);
+    for name in ["Again", "Order"] {
+        let mut rx = window.click(name);
+        window.reply(&mut rx);
+    }
+    window.record("renamed-back");
+    let mut rx = window.call(observe());
+    assert!(window.reply(&mut rx).contains("Pay true"));
+    let mut rx = window.click("Pay now");
+    let said = window.reply(&mut rx);
+    assert!(said.contains("Done"), "{said}");
+    assert_eq!(window.tab_count(), 2);
+    assert_eq!(window.replayed(), Ok(3));
+}

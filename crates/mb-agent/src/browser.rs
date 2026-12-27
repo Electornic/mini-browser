@@ -1924,7 +1924,7 @@ impl AgentBrowser {
                 popup: self.state.0.is_agent_popup(tab.id),
                 linked: self.state.0.is_agent_linked(tab.id),
                 unheard: self.state.0.is_agent_unheard(tab.id),
-                renamed: Some(now).filter(|now| *now != name && fits(now)),
+                renamed: now.filter(fits),
                 name: Some(name).filter(fits).unwrap_or_default(),
             }
         };
@@ -1968,6 +1968,14 @@ impl AgentBrowser {
         }
     }
 
+    // Replay: the name it was given once its page was in. (Now: one that opens
+    // next may look for it.)
+    fn rename_window(&mut self, tab: &StartTab) {
+        if let (Some(name), Ok(id)) = (&tab.renamed, self.tab_with(tab.number)) {
+            self.state.0.name_agent_window(id, name);
+        }
+    }
+
     // Replay: the person had closed the tab the agent began in.
     fn close_first_tab(&mut self) {
         if let Ok(id) = self.tab_with(1) {
@@ -1992,6 +2000,7 @@ impl AgentBrowser {
                 (None, Some(url)) => drop(self.open_start_page(url)),
                 (None, None) => {}
             }
+            self.rename_window(first);
         }
         self.nobody_sees = true;
         for tab in tabs.open.iter().filter(|tab| tab.number > 1) {
@@ -2007,7 +2016,7 @@ impl AgentBrowser {
             let linked = linked.and_then(|number| self.tab_with(number).ok());
             self.state
                 .0
-                .set_next_agent_window(linked, &tab.name, tab.unheard);
+                .set_next_agent_window(linked, &tab.name, tab.popup, tab.unheard);
             match tab.url.as_ref().filter(|_| tab.failure.is_none()) {
                 Some(url) => {
                     let asks = self.open_tab(url).is_err();
@@ -2028,14 +2037,12 @@ impl AgentBrowser {
                 }
             }
             self.state.0.end_next_agent_window();
+            self.rename_window(tab);
             self.tie(tab);
         }
         // (Also to one with a higher number, which opened it again or is to send
         // it somewhere.)
         for tab in &tabs.open {
-            if let (Some(name), Ok(id)) = (&tab.renamed, self.tab_with(tab.number)) {
-                self.state.0.name_agent_window(id, name);
-            }
             self.tie(tab);
         }
         self.state
