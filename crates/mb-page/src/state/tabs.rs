@@ -450,14 +450,18 @@ impl Tabs {
                 agent.by_person.changed |= other;
                 let turns = || self.tabs.iter().map(|tab| (tab.id, tab.turn)).collect();
                 let turns: &mut Vec<_> = agent.looks.get_or_insert_with(turns);
-                // (Back where it was: a look is no use of the others.)
-                if agent.used == agent.meant {
-                    for (id, turn) in std::mem::take(turns) {
+                // (Back where it was, or where they are asked: a look on the
+                // way is no use of the others.)
+                let back = agent.used == agent.meant;
+                if back || agent.asks == Some(agent.used) {
+                    for (id, turn) in turns.iter() {
                         let mut tabs = self.tabs.iter_mut();
-                        if let Some(tab) = tabs.find(|tab| tab.id == id) {
-                            tab.turn = turn;
+                        if let Some(tab) = tabs.find(|tab| tab.id == *id) {
+                            tab.turn = *turn;
                         }
                     }
+                }
+                if back {
                     agent.looks = None;
                     return;
                 }

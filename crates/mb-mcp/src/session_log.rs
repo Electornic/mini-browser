@@ -180,11 +180,15 @@ impl SessionLog {
         self
     }
 
-    /// The agent's tabs then, if it has had several.
+    /// The agent's tabs then, if it has had several or one did not open.
     pub fn with_tabs(mut self, tabs: &StartTabs) -> Self {
-        if tabs.last > 1 {
+        let failed = tabs.open.iter().any(|tab| tab.failure.is_some());
+        if tabs.last > 1 || failed {
             let one = |tab: &StartTab| {
                 let mut one = json!({"tab": tab.number, "url": tab.url, "opener": tab.opener});
+                if let Some(failure) = &tab.failure {
+                    one["failure"] = json!(failure);
+                }
                 // (An empty one that its opener is to send somewhere.)
                 if let Some(front) = tab.awaits {
                     one["awaits"] = json!(front);

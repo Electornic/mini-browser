@@ -1539,13 +1539,11 @@ impl AgentBrowser {
     /// The agent's tabs as they are, for a recording that begins now.
     pub fn start_tabs(&self) -> StartTabs {
         let tabs = self.state.0.agent_tabs().into_iter();
+        let page = |id| self.state.0.agents_page(id);
         let one = |tab: AgentTabInfo| StartTab {
             number: tab.number,
-            url: self
-                .state
-                .0
-                .agents_page(tab.id)
-                .and_then(BrowserState::address),
+            url: page(tab.id).and_then(BrowserState::address),
+            failure: page(tab.id).and_then(BrowserState::failure),
             opener: self.state.0.agent_opener(tab.id),
             awaits: self.state.0.agent_awaits(tab.id),
         };
@@ -1557,12 +1555,25 @@ impl AgentBrowser {
         }
     }
 
+    // Replay: the error page that `tab` began with. (Opened again its address
+    // may say something else, or load, and a crash does not come back.)
+    fn show_failure(&mut self, tab: &StartTab) {
+        let page = self.tab_with(tab.number).ok();
+        let page = page.and_then(|id| self.state.0.agents_page_mut(id));
+        if let Some((page, failure)) = page.zip(tab.failure.as_ref()) {
+            page.show_failure(tab.url.as_deref().unwrap_or_default(), failure);
+        }
+    }
+
     /// Replay: the tabs there were when the recording began.
     pub fn open_start_tabs(&mut self, tabs: &StartTabs) {
         let (approve, sites) = (self.config.approve, self.config.allow_origins.clone());
-        let first = tabs.open.iter().find(|tab| tab.number == 1);
-        if let Some(url) = first.and_then(|tab| tab.url.as_ref()) {
-            let _ = self.open_start_page(url);
+        if let Some(first) = tabs.open.iter().find(|tab| tab.number == 1) {
+            match (&first.failure, &first.url) {
+                (Some(_), _) => self.show_failure(first),
+                (None, Some(url)) => drop(self.open_start_page(url)),
+                (None, None) => {}
+            }
         }
         // (Each may open, and nothing it sends by itself goes out.)
         self.set_approve_mode(ApproveMode::Ask);
@@ -1572,7 +1583,7 @@ impl AgentBrowser {
             let _ = self.select_tab(tab.opener.unwrap_or(1));
             self.drop_question();
             self.state.0.number_next_agent_tab(tab.number);
-            match &tab.url {
+            match tab.url.as_ref().filter(|_| tab.failure.is_none()) {
                 Some(url) => {
                     let asks = self.open_tab(url).is_err();
                     // (Not what a page asks for by itself.)
@@ -1591,6 +1602,7 @@ impl AgentBrowser {
                     if let Ok(id) = self.tab_with(tab.number) {
                         self.state.0.set_agent_awaits(id, tab.awaits);
                     }
+                    self.show_failure(tab);
                 }
             }
             if tab.opener.is_none()

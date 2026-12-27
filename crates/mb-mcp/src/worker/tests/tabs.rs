@@ -108,6 +108,8 @@ impl Window {
         self.worker.browser().set_person_has_step(handed);
         self.worker.browser().route(&mut input);
         self.worker.follow_tabs();
+        let asks = self.worker.waiting().is_some();
+        self.worker.browser().set_asks_person(asks);
         let frame = self.worker.browser().window_frame(&input, clock);
         self.shown = Some(frame.shown);
         if self.worker.browser().has_front() {

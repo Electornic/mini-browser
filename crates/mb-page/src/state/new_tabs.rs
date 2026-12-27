@@ -15,7 +15,7 @@ use crate::dom::NodeId;
 use crate::input::{ImeEvent, WindowInput};
 use crate::js::windows::{Promised, Windows};
 use crate::js::{self, WindowAction};
-use crate::navigation::NavigationRequest;
+use crate::navigation::{NavigationRequest, error_words};
 use crate::net::Url;
 use crate::palette::Tone;
 
@@ -384,6 +384,19 @@ impl BrowserState {
         let going = going.map(|pending| pending.request.url.clone());
         let here = self.current_url.as_ref().map(|url| url.to_string());
         going.or(here).or_else(|| self.failed_address.clone())
+    }
+
+    /// What the error page here says, its title and message, unless another
+    /// page is on its way.
+    pub fn failure(&self) -> Option<(String, String)> {
+        let here = self.current_url.is_none() && self.pending_navigation.is_none();
+        here.then(|| error_words(&self.document_html))?
+    }
+
+    /// Replay: have the error page that said that of `address`.
+    pub fn show_failure(&mut self, address: &str, (title, message): &(String, String)) {
+        self.address_input = address.into();
+        self.show_error_page(title, message);
     }
 
     /// Nothing has loaded in this tab, or failed to, or is about to.

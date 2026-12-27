@@ -1362,6 +1362,7 @@ fn a_replay_opens_the_tabs_whatever_their_opener_asks_for() {
         let other = pages.base.replace("127.0.0.1", "localhost");
         let site = if last == "/o" { &other } else { &pages.base };
         let tab = |number: u32, url: String| mb_agent::StartTab {
+            failure: None,
             number,
             url: Some(url),
             opener: (number > 1).then_some(1),
@@ -1445,6 +1446,7 @@ fn a_replays_start_tabs_leave_no_refusal_behind() {
         TERMS,
     ]);
     let tab = |number: u32, at: &str| mb_agent::StartTab {
+        failure: None,
         number,
         url: Some(format!("{}{at}", pages.base)),
         opener: (number > 1).then_some(1),

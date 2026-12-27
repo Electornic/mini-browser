@@ -305,6 +305,7 @@ fn start_browser(header: &Value, options: &ReplayOptions) -> Result<AgentBrowser
             Some(StartTab {
                 number: number(&tab["tab"])?,
                 url: tab["url"].as_str().map(String::from),
+                failure: serde_json::from_value(tab["failure"].clone()).unwrap_or_default(),
                 opener: number(&tab["opener"]),
                 awaits: tab["awaits"].as_bool(),
             })

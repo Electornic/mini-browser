@@ -33,7 +33,7 @@ use mb_page::input::{ImeEvent, WindowInput};
 use mb_page::layout::Rect;
 use mb_page::palette;
 use mb_page::render::{DisplayCommand, rasterize, scale_display_list};
-use mb_page::state::{Shown, discard};
+use mb_page::state::{Routed, Shown, discard};
 use mb_shell::window::NextFrame;
 
 use crate::cli::Options;
@@ -360,7 +360,8 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             if let Some(rect) = std::mem::replace(&mut card, shows)
                 && shows.is_none()
                 && went_by_itself(
-                    folded || shown_tab || routed_tabs.switched,
+                    folded || shown_tab,
+                    &routed_tabs,
                     worker.waiting().is_some(),
                 )
             {
@@ -468,8 +469,9 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
 /// The question card is not there any more: whether that was from under the
 /// person's hand. Not if they folded the sheet it is on or went to another tab,
 /// and it still asks (`asks`: its call waits, or has not heard of it yet).
-fn went_by_itself(they_did: bool, asks: bool) -> bool {
-    !(they_did && asks)
+/// `routed`: a script may have brought up the other tab.
+fn went_by_itself(they_did: bool, routed: &Routed, asks: bool) -> bool {
+    !((they_did || routed.by_person) && asks)
 }
 
 /// What a frame's mouse input means to the ⋮ menu.
@@ -1470,10 +1472,22 @@ mod tests {
 
     #[test]
     fn a_card_that_goes_by_itself_takes_the_next_press() {
-        // Its tab closed, or gave way to another, while it still asks.
-        assert!(went_by_itself(false, true) && went_by_itself(false, false));
-        assert!(went_by_itself(true, false));
-        assert!(!went_by_itself(true, true), "folded: it is there still");
+        let nothing = Routed::default();
+        assert!(went_by_itself(false, &nothing, true));
+        assert!(went_by_itself(false, &nothing, false));
+        assert!(went_by_itself(true, &nothing, false));
+        assert!(!went_by_itself(true, &nothing, true), "folded: still there");
+        // A script closed its tab, and the call has not heard of it yet.
+        let another = Routed {
+            switched: true,
+            ..Routed::default()
+        };
+        assert!(went_by_itself(false, &another, true));
+        let theirs = Routed {
+            by_person: true,
+            ..another
+        };
+        assert!(!went_by_itself(false, &theirs, true));
     }
 
     fn click_at(x: f32, y: f32) -> WindowInput {

@@ -199,6 +199,8 @@ pub struct StartTab {
     pub number: u32,
     /// All of it; `None`: nothing is there.
     pub url: Option<String>,
+    /// That did not open: the title and the message of its error page.
+    pub failure: Option<(String, String)>,
     /// The tab it was opened from, if that is still there.
     pub opener: Option<u32>,
     /// It was opened empty, and waits for that one's page to send it somewhere.

@@ -719,3 +719,87 @@ fn a_recording_begins_empty_where_the_page_was() {
     assert_eq!(window.replayed(), Ok(1));
     window.recorded(&dir);
 }
+
+#[test]
+fn a_recording_begins_on_the_page_that_did_not_open() {
+    // From a link, sent there, typed; and one that crashed.
+    let bad = format!(
+        "<p id=p>One</p><button onclick=\"document.getElementById('p').textContent = '{}'\">
+         Boom</button>",
+        crashing_text()
+    );
+    let home = "<a href='http://127.0.0.1:1/x?q=1'>Dead</a>
+        <form method=post action='http://127.0.0.1:1/y'><button>Send</button></form>
+        <a href='/bad'>Bad</a>";
+    let pages = [("/", home), ("/bad", &*Box::leak(bad.into_boxed_str()))];
+    let pages: &'static [_] = Box::leak(Box::new(pages));
+    for how in ["Dead", "Send", "foo://no way", "Boom"] {
+        for tabs in [1, 2] {
+            let (base, _) = serve(pages);
+            let mut window = Window::with_fonts(&base, true);
+            window
+                .worker
+                .browser()
+                .set_approve_mode(mb_agent::ApproveMode::Auto);
+            if tabs == 2 {
+                window.open(format!("{base}/"));
+            }
+            if how == "Boom" {
+                let mut rx = window.click("Bad");
+                window.reply(&mut rx);
+            }
+            match how {
+                "foo://no way" => window.enter(how),
+                _ => window.press(how, false),
+            }
+            window.frames(200);
+            window.run(observe());
+            let dir = window.record(&format!("failed-{}{tabs}", &how[..3]));
+            let said = window.run(observe());
+            assert!(
+                said.contains("failed") || said.contains("crashed"),
+                "{said}"
+            );
+            window.run(Request::Navigate {
+                url: format!("{base}/"),
+            });
+            assert_eq!(window.replayed(), Ok(2), "{how} {tabs}");
+            window.recorded(&dir);
+        }
+    }
+}
+
+#[test]
+fn a_look_on_the_way_to_a_card_is_no_use_of_the_tab() {
+    let two = "<form id=f method=post action='/order'></form>
+        <button onclick=\"window.open('/receipt'); document.getElementById('f').submit()\">
+        Go</button>";
+    let pages = [
+        ("/", "<p>Home</p>"),
+        ("/a", "<p>A</p>"),
+        ("/b", two),
+        ("/c", "<p>C</p>"),
+        ("/receipt", "<p>Receipt</p>"),
+        ("/order", "<p>Ordered</p>"),
+    ];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let dir = window.record("look-to-card");
+    for path in ["c", "a", "b"] {
+        window.open(format!("{base}/{path}"));
+    }
+    window.run(Request::Tabs(TabsAction::Close { tab: 3 }));
+    let mut rx = window.click("Go");
+    window.frames(100);
+    window.key(TabKey::Nth(2));
+    window.frames(30);
+    let to_it = &mut WindowInput::default();
+    window.worker.browser().show_agent_tab(to_it);
+    window.frames(1_100);
+    window.worker.answer(Answer::Approve);
+    assert!(window.reply(&mut rx).contains("Ordered"));
+    let said = window.run(Request::Tabs(TabsAction::Close { tab: 4 }));
+    assert!(said.contains("Receipt"), "{said}");
+    assert!(window.replayed().is_ok(), "{:?}", window.replayed());
+    window.recorded(&dir);
+}
