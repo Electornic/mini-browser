@@ -323,6 +323,28 @@ fn a_press_and_the_focus_it_moves_style_only_what_reads_them() {
 }
 
 #[test]
+fn a_link_given_another_address_goes_there_and_styles_only_itself() {
+    // A wiki's script writes one after each jump.
+    let mut browser = window_page(
+        "<div><p>a</p><a id=l href='#a' style='display: block'>link</a><p>b</p></div>",
+        "a[href='#b'] { color: red } p { margin: 0 }",
+    );
+    frame(&mut browser);
+    browser
+        .js
+        .execute("document.getElementById('l').setAttribute('href', '#b')")
+        .unwrap();
+    frame(&mut browser);
+    let restyle = browser.last_view_report().restyle;
+    assert!(
+        restyle.is_some_and(mb_page::style::Restyle::is_partial),
+        "{restyle:?}"
+    );
+    // The view's link targets too.
+    assert_eq!(browser.check_view_against_whole(), Ok(()));
+}
+
+#[test]
 fn a_keystroke_whose_handler_flips_a_class_back_repaints_the_field() {
     // daum: the `input` handler adds `on` to the search group and a timer
     // takes it off again before the frame.
