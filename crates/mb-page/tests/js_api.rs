@@ -2279,8 +2279,8 @@ fn attach_shadow_makes_a_root_on_valid_hosts() {
                         r.getElementById('in') === p, r.delegatesFocus, r.slotAssignment].join(',');\
            function err(f) { try { f(); return 'none'; } catch (e) { return e.name; } }\
            var c = document.getElementById('c');\
-           var closed = c.attachShadow({ mode: 'closed' });\
-           var refusals = [c.shadowRoot === closed, closed.mode, closed.host === c,\
+           var hidden = c.attachShadow({ mode: 'closed' });\
+           var refusals = [c.shadowRoot === hidden, hidden.mode, hidden.host === c,\
                            err(function () { h.attachShadow({ mode: 'open' }); }),\
                            err(function () { document.getElementById('i').attachShadow({ mode: 'open' }); }),\
                            err(function () { document.createElement('x-other').attachShadow({}); }),\

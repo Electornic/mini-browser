@@ -95,6 +95,7 @@ impl BrowserState {
         }
         if let Some(previous) = self.back_stack.pop() {
             self.came_by_hand = false;
+            self.came_unsaid = false;
             self.note_moved();
             self.forward_stack.push(self.snapshot());
             self.restore_entry(previous);
@@ -110,6 +111,7 @@ impl BrowserState {
         }
         if let Some(next) = self.forward_stack.pop() {
             self.came_by_hand = false;
+            self.came_unsaid = false;
             self.note_moved();
             self.back_stack.push(self.snapshot());
             self.restore_entry(next);
@@ -122,6 +124,7 @@ impl BrowserState {
         self.note_hand();
         if self.is_by_hand() {
             self.came_by_hand = true;
+            self.came_unsaid = false;
             self.note_address(MovedBy::Person);
         }
     }

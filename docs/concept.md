@@ -363,6 +363,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 | 탭 여러 개 | 에이전트는 제 탭을 여덟 개까지 갖고 한 번에 하나에서 일한다(`tabs`). 관전 창에서 사람은 그 옆에 제 탭을 열 수 있고, 에이전트는 그 탭들을 모른다. 사람이 거기 있는 동안 호출은 기다린다(`person_away`) — [tabs.md](tabs.md) 8절 |
 | `target=_blank` 링크 | 새 탭에서 열리고 에이전트가 그리로 간다([tabs.md](tabs.md) 7절. 관전 창에서 사람이 누르면 사람의 새 탭). 원래 페이지는 남아 있으므로 그 페이지가 같은 호출에서 제출한 것도 나가거나 묻는다. 누르기 전 관찰에 `opens_new_tab` 표시는 하지 않음 |
 | `window.open` | 누름 하나에 탭 하나를 연다([tabs.md](tabs.md) 7절). 누름 없이 부르면 `null` 반환 + 관찰의 `dialogs` 에 기록 |
+| 팝업의 결과 | 팝업이 `opener.postMessage(…)` 와 `window.close()` 로 끝나면 에이전트는 원래 탭으로 돌아오고, 그 탭이 그 결과로 한 일까지 같은 호출의 결과에 들어간다. 쪽지는 페이지의 글이라 따로 알리지 않는다. 그것이 일으킨 제출은 스크립트의 이동으로 게이트를 지난다([tabs.md](tabs.md) 7절) |
 | `alert` / `confirm` / `prompt` | shim (G1): 블로킹 없이 즉시 반환 — `alert` → undefined, `confirm` → **false** (안전한 쪽), `prompt` → null. 호출 내용은 관찰의 `dialogs` 에 기록 (untrusted) |
 | 다운로드 (HTML 이 아닌 응답) | 이동 에러로 처리 (기존 `unexpected content type` 경로) |
 | 같은 출처 iframe | 그리고 읽고 클릭·입력한다. 프레임 안 스크립트는 아직 안 돈다 ([iframe.md](iframe.md)) |

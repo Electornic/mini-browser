@@ -485,6 +485,7 @@ impl BrowserState {
             receiver,
             came: None,
             by_hand: self.is_by_hand(),
+            unsaid: false,
         });
         self.set_status("loading…", crate::palette::Tone::Muted);
     }
@@ -505,11 +506,19 @@ impl BrowserState {
     /// now: what it waits for came of that. `there`: so did where it is.
     pub fn note_call(&mut self, there: bool) {
         if let Some(pending) = &self.pending_navigation {
-            if !pending.by_hand && !self.handed {
+            if !pending.by_hand && !pending.unsaid && !self.handed {
                 self.sent_by = MovedBy::Call;
             }
         } else if there && self.moved_by == MovedBy::Script {
             self.moved_by = MovedBy::Call;
+        }
+    }
+
+    /// A call has to do with this page from now on: where a script has sent it
+    /// before did not come of that.
+    pub fn note_sent_before(&mut self) {
+        if let Some(pending) = &mut self.pending_navigation {
+            pending.unsaid = self.sent_by == MovedBy::Script;
         }
     }
 
@@ -586,6 +595,7 @@ impl BrowserState {
             receiver,
             came: None,
             by_hand: self.is_by_hand(),
+            unsaid: false,
         });
         self.set_status("loading…", crate::palette::Tone::Muted);
     }
@@ -622,7 +632,7 @@ impl BrowserState {
                 return;
             }
         };
-        let (kind, by_hand) = (pending.kind, pending.by_hand);
+        let (kind, by_hand, unsaid) = (pending.kind, pending.by_hand, pending.unsaid);
         self.pending_navigation = None;
         let handed = std::mem::take(&mut self.handed);
         self.turned_away = false;
@@ -650,6 +660,7 @@ impl BrowserState {
         };
         let failed = result.is_err();
         self.moved_by = self.sent_by;
+        self.came_unsaid = unsaid;
         self.untold = true;
         self.came_by_hand = by_hand || handed;
         self.touched = false;

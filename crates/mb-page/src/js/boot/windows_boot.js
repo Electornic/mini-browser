@@ -6,6 +6,10 @@
     var isOpen = take('__mb_window_is_open');
     var isBlank = take('__mb_window_is_blank');
     var act = take('__mb_window_act');
+    var ownName = take('__mb_window_name'), rename = take('__mb_window_rename');
+    var openerOf = take('__mb_window_opener'), disown = take('__mb_window_disown');
+    var isClosed = take('__mb_window_is_closed'), closeOwn = take('__mb_window_close');
+    var post = take('__mb_window_post');
     // Records the address for the console and answers `null`.
     var refuse = g.open;
     var StringCtor = String, ErrorCtor = Error, number = parseInt;
@@ -14,10 +18,19 @@
     var apply = Reflect.apply;
     var split = StringCtor.prototype.split, lower = StringCtor.prototype.toLowerCase;
     var indexOf = StringCtor.prototype.indexOf, slice = StringCtor.prototype.slice;
-    var trim = StringCtor.prototype.trim;
+    var trim = StringCtor.prototype.trim, wellFormed = StringCtor.prototype.toWellFormed;
+    var shift = Array.prototype.shift, push = Array.prototype.push;
     var getElements = g.document.getElementsByTagName;
     var frameWindow = Object.getOwnPropertyDescriptor(
         g.HTMLIFrameElement.prototype, 'contentWindow').get;
+    var TypeErrorCtor = TypeError, URLCtor = g.URL, clone = g.structuredClone;
+    var Channel = g.MessageChannel, PortCtor = g.MessagePort;
+    var messageEvent = g.MessageEvent.prototype;
+    var isArray = Array.isArray, keysOf = Object.keys, quote = JSON.stringify, parse = JSON.parse;
+    var protoOf = Object.getPrototypeOf, objectProto = Object.prototype;
+    var consoleObj = g.console, consoleWarn = consoleObj.warn;
+    var dispatchGlobal = g.__mb_dispatch_global;
+    var place = g.location;
     var REFUSED = -1, THIS_PAGE = -2, A_FRAME = -3;
     var CLOSE = 0, FOCUS = 1, GO = 2;
     var known = create(null);
@@ -37,11 +50,123 @@
         return false;
     }
 
-    function securityError() {
-        var err = new ErrorCtor('SecurityError: Blocked a page from reading the address of another window.');
-        err.name = 'SecurityError';
-        err.code = 18;
+    function domError(name, code, message) {
+        var err = new ErrorCtor(name + ': ' + message);
+        err.name = name;
+        err.code = code;
         return err;
+    }
+
+    function securityError() {
+        return domError('SecurityError', 18,
+            'Blocked a page from reading the address of another window.');
+    }
+
+    function warn(message) { apply(consoleWarn, consoleObj, [message]); }
+
+    // ---- postMessage -----------------------------------------------------
+    // A window's script runs in a runtime of its own, so what goes to another
+    // goes as JSON: what that has no way to write down is refused, not
+    // changed. (`structuredClone` had its say: these are plain values.)
+    var UNCARRIED = {};
+    function toJson(value, within) {
+        var kind = typeof value;
+        if (value === null || kind === 'boolean') return '' + value;
+        // (`NaN` and the like, as in JSON.)
+        if (kind === 'number') return value - value === 0 ? '' + value : 'null';
+        if (kind === 'string') return quote(value);
+        if (kind !== 'object') throw UNCARRIED;
+        for (var up = within; up; up = up.up) if (up.value === value) throw UNCARRIED;
+        var inside = { value: value, up: within };
+        var out = '';
+        if (isArray(value)) {
+            for (var i = 0; i < value.length; i++) {
+                out += (i ? ',' : '') + (value[i] === undefined ? 'null' : toJson(value[i], inside));
+            }
+            return '[' + out + ']';
+        }
+        if (protoOf(value) !== objectProto) throw UNCARRIED;
+        var keys = keysOf(value);
+        for (var j = 0; j < keys.length; j++) {
+            var one = value[keys[j]];
+            if (one !== undefined) out += (out ? ',' : '') + quote(keys[j]) + ':' + toJson(one, inside);
+        }
+        return '{' + out + '}';
+    }
+
+    // The arguments of `postMessage`: what is said, and to which origin.
+    function letter(args) {
+        if (args.length < 1) {
+            throw new TypeErrorCtor("Failed to execute 'postMessage' on 'Window': 1 argument required, but only 0 present.");
+        }
+        var target = args[1], transfer = args[2];
+        if (target === undefined || target === null || typeof target === 'object') {
+            transfer = target ? target.transfer : undefined;
+            target = target ? target.targetOrigin : undefined;
+            if (target === undefined) target = '/';
+        }
+        target = StringCtor(target);
+        if (target !== '*' && target !== '/') {
+            try { target = new URLCtor(target).origin; } catch (e) {
+                throw domError('SyntaxError', 12, "Failed to execute 'postMessage' on 'Window': Invalid target origin '" +
+                    target + "' in a call to 'postMessage'.");
+            }
+        }
+        return { data: clone(args[0]), target: target, moves: transfer && transfer.length ? transfer : null };
+    }
+
+    var NOT_SENT = ['', 'it is over 1 MB', '100 others wait for that window'];
+    function send(id, args) {
+        var said = letter(args), json;
+        try {
+            if (said.moves) throw UNCARRIED;
+            json = said.data === undefined ? '' : toJson(said.data, null);
+        } catch (e) {
+            if (e !== UNCARRIED) throw e;
+            warn('A message to another window was not sent: it holds more than JSON can.');
+            return;
+        }
+        var why = NOT_SENT[post(id, said.target, json)];
+        if (why) warn('A message to another window was not sent: ' + why + '.');
+    }
+
+    // What another window said is here.
+    g.__mb_window_message = function (from, origin, json) {
+        hear(json === '' ? undefined : parse(json), origin, standIn(from), []);
+    };
+
+    // (Pages log the event as JSON, which a window has no end in.)
+    function toJSON() { return { isTrusted: true }; }
+    function hear(data, origin, source, ports) {
+        dispatchGlobal('window', 'message',
+            { data: data, origin: origin, source: source, lastEventId: '', ports: ports },
+            messageEvent, toJSON);
+    }
+
+    // A page tells itself something, mostly to go on in a task of its own.
+    // That is what a channel's two ends do. (Ports go along as they are: there
+    // is only this runtime.)
+    var channel = null, waiting = [];
+    function toSelf(args) {
+        var said = letter(args);
+        var own = place.origin || 'null';
+        if (said.target !== '*' && said.target !== '/' && said.target !== own) {
+            warn('A message for ' + said.target + ' was dropped: ' + own + ' is there.');
+            return;
+        }
+        var ports = [];
+        for (var i = 0; said.moves && i < said.moves.length; i++) {
+            if (said.moves[i] instanceof PortCtor) apply(push, ports, [said.moves[i]]);
+        }
+        if (channel === null) {
+            channel = new Channel();
+            channel.port2.onmessage = function () {
+                var next = apply(shift, waiting, []);
+                hear(next.data, own, g, next.ports);
+            };
+        }
+        apply(push, waiting, [{ data: said.data, ports: ports }]);
+        channel.port1.postMessage(null);
     }
 
     function method(target, name, value) {
@@ -51,11 +176,18 @@
     }
 
     // What a page holds of another window: enough to open it blank and send
-    // it on, to bring it back and to close it. What it shows can't be read.
+    // it on, to bring it back and to close it, and to tell it something. What
+    // it shows can't be read. The page that opened this one is not to be sent
+    // elsewhere: its person would take what comes for that page.
     function standIn(id) {
         if (known[id]) return known[id];
         var w = create(null);
-        function go(url) { act(id, GO, '' + url); }
+        function go(url) {
+            if (!act(id, GO, '' + url)) stays();
+        }
+        function stays() {
+            warn('Blocked a page from changing the address of a window it did not open.');
+        }
         // (Blank, it is its opener's: pages look whether there is something
         // in it already.)
         function address() {
@@ -65,7 +197,7 @@
         var location = create(null);
         method(location, 'assign', go);
         method(location, 'replace', go);
-        method(location, 'reload', function () {});
+        method(location, 'reload', function () { if (openerOf() === id) stays(); });
         method(location, 'toString', address);
         defineProperty(location, 'href', {
             get: address, set: go, enumerable: true,
@@ -77,13 +209,22 @@
         method(w, 'close', function () { act(id, CLOSE, ''); });
         method(w, 'focus', function () { act(id, FOCUS, ''); });
         // (A tab has no place or size to change; pages do it all the same.)
-        var idle = ['blur', 'postMessage', 'moveTo', 'moveBy', 'resizeTo', 'resizeBy',
+        method(w, 'postMessage', function () { send(id, arguments); });
+        var idle = ['blur', 'moveTo', 'moveBy', 'resizeTo', 'resizeBy',
             'scrollTo', 'scrollBy', 'addEventListener', 'removeEventListener'];
         for (var j = 0; j < idle.length; j++) method(w, idle[j], function () {});
         // (`w.opener = null` is how pages cut the tie.)
-        method(w, 'opener', g);
-        var self = ['window', 'self', 'top', 'parent', 'frames'];
-        for (var i = 0; i < self.length; i++) method(w, self[i], w);
+        var tie = openerOf() === id ? null : g;
+        defineProperty(w, 'opener', {
+            get: function () { return tie; },
+            set: function (value) {
+                tie = value;
+                if (value === null) disown(id);
+            },
+            enumerable: true, configurable: true,
+        });
+        var itself = ['window', 'self', 'top', 'parent', 'frames'];
+        for (var i = 0; i < itself.length; i++) method(w, itself[i], w);
         method(w, 'length', 0);
         method(w, 'toString', function () { return '[object Window]'; });
         known[id] = w;
@@ -102,6 +243,29 @@
         method(w, 'close', function () {});
         return w;
     }
+
+    // ---- the page's own window -------------------------------------------
+    method(g, 'postMessage', function postMessage() { toSelf(arguments); });
+    method(g, 'close', function close() {
+        if (!closeOwn()) warn('Scripts may close only the windows that were opened by them.');
+    });
+    defineProperty(g, 'closed', { get: isClosed, enumerable: true, configurable: true });
+    defineProperty(g, 'name', {
+        get: ownName, set: function (value) { rename(apply(wellFormed, StringCtor(value), [])); },
+        enumerable: true, configurable: true,
+    });
+    defineProperty(g, 'opener', {
+        get: function () {
+            var id = openerOf();
+            return id ? standIn(id) : null;
+        },
+        // (Set to anything else it is a variable like any other.)
+        set: function (value) {
+            if (value === null) disown(0);
+            else method(g, 'opener', value);
+        },
+        enumerable: true, configurable: true,
+    });
 
     g.open = function (url, name, features) {
         url = url === undefined ? '' : StringCtor(url);

@@ -14,6 +14,7 @@ use std::time::Duration;
 use super::{BrowserState, MovedBy, TabOwner};
 use crate::chrome::CHROME_HEIGHT;
 use crate::input::WindowInput;
+use crate::js::windows::Message;
 use crate::view::DocumentView;
 
 impl BrowserState {
@@ -114,6 +115,34 @@ impl BrowserState {
         if self.current_url != address {
             self.note_address(MovedBy::Script);
         }
+    }
+
+    /// What other windows' pages told this one. In the order they did, each in
+    /// a task of its own.
+    pub(super) fn hear(&mut self, messages: Vec<Message>) {
+        if messages.is_empty() {
+            return;
+        }
+        self.by_nobody();
+        self.sync_fonts();
+        let before = self.parsed_document.borrow().revision();
+        for message in messages {
+            self.windows().hears(&message);
+            // (What it heard closed it, or put another document there.)
+            if !self.windows().is_open(self.window) {
+                break;
+            }
+            let origin = self.windows().origin(self.window);
+            if message.is_for(&origin) {
+                self.js.hear(message);
+            } else {
+                let target = message.target();
+                self.js.warn(format!(
+                    "A message for {target} was dropped: {origin} is there."
+                ));
+            }
+        }
+        self.changed_by_told += u64::from(self.parsed_document.borrow().revision() != before);
     }
 
     /// What runs now, no input of a person's is behind: in an agent's page the

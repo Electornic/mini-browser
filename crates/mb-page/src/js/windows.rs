@@ -25,6 +25,10 @@ pub(crate) const MAX_AGENT_WINDOWS: usize = 8;
 const AGENT_IDS: u32 = 1 << 30;
 /// How long a press lets a page open a window (engine clock).
 const PRESS_MS: u64 = 5000;
+/// How long a message to another window can be, as JSON, and how many can wait
+/// for one window.
+const MAX_MESSAGE_BYTES: usize = 1 << 20;
+const MAX_WAITING: usize = 100;
 
 /// The windows of a session's person, or of its agent: these never reach each
 /// other. A clone is the same table.
@@ -37,6 +41,42 @@ struct Table {
     last_id: u32,
     last_group: u32,
     open: BTreeMap<u32, Window>,
+    /// What pages told each other and nobody has heard yet, in order.
+    messages: Vec<Message>,
+    /// Those of the last [`Windows::take_messages`] that are still to be heard:
+    /// from which window to which.
+    telling: Vec<(u32, u32)>,
+    /// [`Windows::take_reopened`].
+    reopened: Vec<(u32, u32)>,
+}
+
+/// What `postMessage` was called with (docs/tabs.md "팝업이 결과를 돌려주는
+/// 길").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Message {
+    /// The windows. (`from`: as it was then.)
+    pub(crate) from: u32,
+    pub(crate) to: u32,
+    /// The sender as it is now: another one, if it parted from this group since.
+    sender: u32,
+    /// The origin of the document that sent it, when it did: it may be gone,
+    /// or another one there, by the time this arrives.
+    pub(crate) origin: String,
+    /// The origin it is for; `*`: any.
+    target: String,
+    /// JSON; empty: `undefined`.
+    pub(crate) data: String,
+}
+
+impl Message {
+    /// Whether it is for a document of `origin`, which is there now.
+    pub(crate) fn is_for(&self, origin: &str) -> bool {
+        self.target == "*" || (!origin.is_empty() && self.target == origin)
+    }
+
+    pub(crate) fn target(&self) -> &str {
+        &self.target
+    }
 }
 
 #[derive(Debug)]
@@ -47,6 +87,10 @@ struct Window {
     group: u32,
     /// The one it was opened from, and can reach it.
     opener: Option<u32>,
+    /// Its `window.opener` is `null` all the same: a page made it so.
+    disowned: bool,
+    /// A page opened it, so it may close itself.
+    by_page: bool,
     /// Its document's origin; a blank one has its opener's.
     origin: String,
     /// Its document's `Cross-Origin-Opener-Policy`.
@@ -115,6 +159,29 @@ impl Table {
             false => MAX_WINDOWS,
         }
     }
+
+    /// `from` is "familiar with" `id`: that has a document of its origin, or
+    /// was opened from such a one.
+    fn is_familiar(&self, from: u32, id: u32) -> bool {
+        let Some(own) = self.open.get(&from) else {
+            return false;
+        };
+        let mut at = Some(id);
+        // (No window is above itself: this ends.)
+        while let Some(window) = at.and_then(|id| self.open.get(&id)) {
+            if at == Some(from) || window.origin == own.origin {
+                return true;
+            }
+            at = window.opener;
+        }
+        false
+    }
+
+    /// `id` is the one `from` was opened from, or that one's, and so on.
+    fn is_above(&self, id: u32, from: u32) -> bool {
+        let opener = |id: &u32| self.open.get(id).and_then(|window| window.opener);
+        std::iter::successors(opener(&from), opener).any(|above| above == id)
+    }
 }
 
 impl Windows {
@@ -144,6 +211,8 @@ impl Windows {
                 name: name.to_string(),
                 group,
                 opener,
+                disowned: false,
+                by_page: false,
                 origin,
                 policy,
                 blank: true,
@@ -183,6 +252,171 @@ impl Windows {
         let table = self.0.borrow();
         let closing = table.open.iter().filter(|(_, w)| w.closing);
         closing.map(|(id, _)| *id).collect()
+    }
+
+    /// The page in window `id` closes it itself, if a page opened it.
+    fn close_itself(&self, id: u32, by_hand: bool) -> bool {
+        let by_page = self.0.borrow().open.get(&id).is_some_and(|w| w.by_page);
+        if by_page {
+            self.close(id, by_hand);
+        }
+        by_page
+    }
+
+    /// Whether its page may close window `id` itself.
+    pub(crate) fn is_by_page(&self, id: u32) -> bool {
+        self.0.borrow().open.get(&id).is_some_and(|w| w.by_page)
+    }
+
+    /// Window `id` is one that a page opened (a replay's, opened again).
+    pub(crate) fn set_by_page(&self, id: u32) {
+        if let Some(window) = self.0.borrow_mut().open.get_mut(&id) {
+            window.by_page = true;
+        }
+    }
+
+    /// Whether the page in `from` may send window `id` elsewhere, or close it:
+    /// not the one it was opened from, whose person takes it for the page that
+    /// was there (docs/tabs.md).
+    fn may_move(&self, from: u32, id: u32) -> bool {
+        let table = self.0.borrow();
+        table.is_familiar(from, id) && !table.is_above(id, from)
+    }
+
+    /// `window.opener` of the page in window `id`.
+    fn opener(&self, id: u32) -> Option<u32> {
+        let table = self.0.borrow();
+        let window = table.open.get(&id).filter(|w| !w.disowned)?;
+        let opener = window.opener?;
+        let open = table.open.get(&opener).is_some_and(|w| !w.closing);
+        open.then_some(opener)
+    }
+
+    /// `from` opened window `id`, which was there, by its name: that is its
+    /// `window.opener` from now on. Not the one `from` was opened from, which
+    /// is no popup of its (so no window is above itself).
+    fn reopen(&self, from: u32, id: u32) {
+        if !self.may_move(from, id) {
+            return;
+        }
+        let table = &mut *self.0.borrow_mut();
+        if let Some(window) = table.open.get_mut(&id) {
+            (window.opener, window.disowned) = (Some(from), false);
+            table.reopened.push((id, from));
+        }
+    }
+
+    /// Whether they can reach each other.
+    fn together(&self, one: u32, other: u32) -> bool {
+        let table = self.0.borrow();
+        let group = |id| table.open.get(id).map(|window| window.group);
+        group(&one).is_some() && group(&one) == group(&other)
+    }
+
+    fn disown(&self, id: u32) {
+        if let Some(window) = self.0.borrow_mut().open.get_mut(&id) {
+            window.disowned = true;
+        }
+    }
+
+    /// `window.name`.
+    fn name(&self, id: u32) -> String {
+        let table = self.0.borrow();
+        table
+            .open
+            .get(&id)
+            .map_or_else(String::new, |w| w.name.clone())
+    }
+
+    fn rename(&self, id: u32, name: String) {
+        if let Some(window) = self.0.borrow_mut().open.get_mut(&id) {
+            window.name = name;
+        }
+    }
+
+    /// The origin of the document in window `id`. Empty: none that others can
+    /// know it by.
+    pub(crate) fn origin(&self, id: u32) -> String {
+        let table = self.0.borrow();
+        let window = table.open.get(&id);
+        window.map_or_else(String::new, |w| w.origin.clone())
+    }
+
+    /// The page in `from` tells window `to` something. `target`: the origin
+    /// that is to hear it, `/` for its own.
+    fn post(&self, from: u32, to: u32, target: String, data: String) -> Posted {
+        if data.len() > MAX_MESSAGE_BYTES {
+            return Posted::TooLong;
+        }
+        if !self.is_open(to) || !self.together(from, to) {
+            return Posted::Sent;
+        }
+        let origin = self.origin(from);
+        let table = &mut *self.0.borrow_mut();
+        if table.messages.iter().filter(|m| m.to == to).count() >= MAX_WAITING {
+            return Posted::TooMany;
+        }
+        table.messages.push(Message {
+            from,
+            to,
+            sender: from,
+            target: if target == "/" {
+                origin.clone()
+            } else {
+                target
+            },
+            origin,
+            data,
+        });
+        Posted::Sent
+    }
+
+    pub(crate) fn has_messages(&self) -> bool {
+        !self.0.borrow().messages.is_empty()
+    }
+
+    /// Which windows' pages told which something.
+    pub(crate) fn messages_between(&self) -> Vec<(u32, u32)> {
+        let table = self.0.borrow();
+        table.messages.iter().map(|m| (m.sender, m.to)).collect()
+    }
+
+    /// They are to be told one after another now, each with
+    /// [`Self::hears`] before.
+    pub(crate) fn take_messages(&self) -> Vec<Message> {
+        let table = &mut *self.0.borrow_mut();
+        let messages = std::mem::take(&mut table.messages);
+        table.telling = messages.iter().map(|m| (m.from, m.to)).collect();
+        messages
+    }
+
+    /// This one is heard now, or by nobody.
+    pub(crate) fn hears(&self, message: &Message) {
+        let telling = &mut self.0.borrow_mut().telling;
+        let one = (message.from, message.to);
+        if let Some(at) = telling.iter().position(|told| *told == one) {
+            telling.remove(at);
+        }
+    }
+
+    /// Nobody is told anything any more.
+    pub(crate) fn all_heard(&self) {
+        self.0.borrow_mut().telling.clear();
+    }
+
+    /// `closed` of window `id`, as a page in `from` sees it. Not before it has
+    /// heard what that told it: a popup gives its result back and closes, and
+    /// login libraries take a closed one that said nothing for a refusal.
+    fn seen_open(&self, from: u32, id: u32) -> bool {
+        let table = self.0.borrow();
+        let waiting = table.messages.iter().map(|m| (m.from, m.to));
+        let mut told = waiting.chain(table.telling.iter().copied());
+        table.open.get(&id).is_some_and(|w| !w.closing) || told.any(|one| one == (id, from))
+    }
+
+    /// Which windows were opened again, by which: since the last call.
+    pub(crate) fn take_reopened(&self) -> Vec<(u32, u32)> {
+        std::mem::take(&mut self.0.borrow_mut().reopened)
     }
 
     /// Scripts can find it by a name.
@@ -252,29 +486,19 @@ impl Windows {
     pub(crate) fn find(&self, from: u32, name: &str) -> Option<u32> {
         let table = self.0.borrow();
         let own = table.open.get(&from)?;
-        if name.is_empty() {
+        // (Nor `_blank`, though a page can call itself that.)
+        if name_for(name).is_empty() {
             return None;
         }
         if own.name == name {
             return Some(from);
         }
-        let familiar = |id: u32| {
-            let mut at = id;
-            // (An opener is older than what it opened: this ends.)
-            loop {
-                let window = table.open.get(&at)?;
-                if at == from || window.origin == own.origin {
-                    return Some(());
-                }
-                at = window.opener?;
-            }
-        };
         table
             .open
             .iter()
             .filter(|(_, w)| w.group == own.group && w.name == name && !w.closing)
             .map(|(id, _)| *id)
-            .find(|id| familiar(*id).is_some())
+            .find(|id| table.is_familiar(from, *id))
     }
 
     /// Window `id` is empty (again): the document is its opener's.
@@ -288,6 +512,7 @@ impl Windows {
             (window.blank, window.awaits) = (true, false);
             window.left.clear();
         }
+        table.messages.retain(|message| message.to != id);
     }
 
     /// A document of `origin` with `policy` is in window `id` now. The id it
@@ -298,8 +523,15 @@ impl Windows {
         let Some(window) = table.open.get_mut(&id) else {
             return id;
         };
+        // (What was said to the document before it goes with that.)
+        table.messages.retain(|message| message.to != id);
         let same_origin = window.origin == origin;
         let parts = window.policy.parts(policy, same_origin, window.blank);
+        // What a site called its window is not for the next one to read, but
+        // for a popup's: its opener named that.
+        if !same_origin && !window.blank && window.opener.is_none() {
+            window.name.clear();
+        }
         window.origin = origin;
         window.policy = policy;
         (window.blank, window.awaits) = (false, false);
@@ -309,6 +541,9 @@ impl Windows {
         table.last_group += 1;
         table.last_id += 1;
         let (new_id, group) = (table.last_id, table.last_group);
+        let said = table.messages.iter_mut();
+        said.filter(|message| message.sender == id)
+            .for_each(|message| message.sender = new_id);
         if let Some(window) = table.open.remove(&id) {
             table.open.insert(
                 new_id,
@@ -322,6 +557,15 @@ impl Windows {
         }
         new_id
     }
+}
+
+/// What became of a message.
+#[derive(Clone, Copy)]
+enum Posted {
+    /// (To a window that is closed, too: nobody hears it.)
+    Sent,
+    TooLong,
+    TooMany,
 }
 
 /// A window `open` promised and no tab shows yet: gone if none ever does.
@@ -342,6 +586,15 @@ impl Promised {
             windows: windows.clone(),
             kept: Cell::new(false),
         }))
+    }
+
+    /// The same for one a page opens: it may close itself.
+    pub(crate) fn by_page(windows: &Windows, opener: Option<u32>, name: &str) -> Self {
+        let promised = Self::new(windows, opener, name);
+        if let Some(window) = windows.0.borrow_mut().open.get_mut(&promised.id()) {
+            window.by_page = true;
+        }
+        promised
     }
 
     pub(crate) fn id(&self) -> u32 {
@@ -420,6 +673,8 @@ pub(super) struct OwnWindow {
     /// The names of the frames inside the page's frames: their documents are
     /// not this one's.
     pub(super) inner_frames: RefCell<Vec<String>>,
+    /// `window.name` where there are no tabs.
+    name: RefCell<String>,
 }
 
 pub(super) type SharedOwnWindow = Rc<OwnWindow>;
@@ -486,7 +741,7 @@ impl OwnWindow {
         let name = name_for(target);
         let named = !trusted && !behind && opener != Some(false) && !name.is_empty();
         let window = (named && allowed && !windows.is_full())
-            .then(|| Promised::new(&windows, Some(id), name));
+            .then(|| Promised::by_page(&windows, Some(id), name));
         Opening {
             trusted,
             allowed,
@@ -614,7 +869,11 @@ pub(super) fn register_windows(
                 } else {
                     push(WindowAction::Take(found));
                 }
-                return if apart { NOTHING } else { i64::from(found) };
+                if apart {
+                    return NOTHING;
+                }
+                windows.reopen(id, found);
+                return i64::from(found);
             }
             if queue_g.borrow().len() >= MAX_QUEUED {
                 return REFUSED;
@@ -631,12 +890,13 @@ pub(super) fn register_windows(
                 push(WindowAction::OpenApart { url, found: None });
                 return NOTHING;
             }
-            let window = Promised::new(&windows, Some(id), name_for(name));
+            let window = Promised::by_page(&windows, Some(id), name_for(name));
             let answer = i64::from(window.id());
             push(WindowAction::Open { window, url });
             answer
         }),
     )?;
+    register_own(ctx, &own, &person)?;
     let own_g = own.clone();
     globals.set(
         "__mb_window_is_blank",
@@ -645,17 +905,24 @@ pub(super) fn register_windows(
     let own_g = own.clone();
     globals.set(
         "__mb_window_is_open",
-        Func::from(move |id: u32| -> bool { own_g.windows.borrow().is_open(id) }),
+        Func::from(move |id: u32| -> bool { own_g.windows.borrow().seen_open(own_g.id.get(), id) }),
     )?;
     globals.set(
         "__mb_window_act",
-        Func::from(move |id: u32, kind: u32, url: String| {
+        // (False: it may not.)
+        Func::from(move |id: u32, kind: u32, url: String| -> bool {
             let windows = own.windows.borrow();
-            if !windows.is_open(id) {
-                return;
+            if !windows.is_open(id) || !windows.together(own.id.get(), id) {
+                return true;
+            }
+            if kind != 1 && !windows.may_move(own.id.get(), id) {
+                return false;
             }
             let action = match kind {
-                0 => return windows.close(id, person.get()),
+                0 => {
+                    windows.close(id, person.get());
+                    return true;
+                }
                 1 => WindowAction::Focus(id),
                 _ => WindowAction::Go {
                     window: Some(id),
@@ -665,9 +932,79 @@ pub(super) fn register_windows(
             // (Sent elsewhere, it stays where it is: in front or behind.)
             let live = kind == 1 && own.is_live(clock.now_ms());
             push(&queue, action, live);
+            true
         }),
     )?;
     ctx.eval::<(), _>(WINDOWS_BOOT)
+}
+
+/// The page's own window, and what it tells others.
+fn register_own(ctx: &Ctx<'_>, own: &SharedOwnWindow, person: &Rc<Cell<bool>>) -> Result<()> {
+    let globals = ctx.globals();
+    let own_g = own.clone();
+    globals.set(
+        "__mb_window_name",
+        Func::from(move || -> String {
+            match own_g.id.get() {
+                0 => own_g.name.borrow().clone(),
+                id => own_g.windows.borrow().name(id),
+            }
+        }),
+    )?;
+    let own_g = own.clone();
+    globals.set(
+        "__mb_window_rename",
+        Func::from(move |name: String| match own_g.id.get() {
+            0 => *own_g.name.borrow_mut() = name,
+            id => own_g.windows.borrow().rename(id, name),
+        }),
+    )?;
+    // (0: none.)
+    let own_g = own.clone();
+    globals.set(
+        "__mb_window_opener",
+        Func::from(move || -> u32 {
+            let opener = own_g.windows.borrow().opener(own_g.id.get());
+            opener.unwrap_or(0)
+        }),
+    )?;
+    // (0: its own.)
+    let own_g = own.clone();
+    globals.set(
+        "__mb_window_disown",
+        Func::from(move |id: u32| {
+            let (from, windows) = (own_g.id.get(), own_g.windows.borrow());
+            if id == 0 {
+                windows.disown(from);
+            } else if windows.may_move(from, id) {
+                windows.disown(id);
+            }
+        }),
+    )?;
+    let own_g = own.clone();
+    globals.set(
+        "__mb_window_is_closed",
+        Func::from(move || -> bool {
+            let id = own_g.id.get();
+            id != 0 && !own_g.windows.borrow().is_open(id)
+        }),
+    )?;
+    let (own_g, person) = (own.clone(), person.clone());
+    globals.set(
+        "__mb_window_close",
+        Func::from(move || -> bool {
+            let windows = own_g.windows.borrow();
+            windows.close_itself(own_g.id.get(), person.get())
+        }),
+    )?;
+    let own_g = own.clone();
+    globals.set(
+        "__mb_window_post",
+        Func::from(move |to: u32, target: String, data: String| -> u32 {
+            let windows = own_g.windows.borrow();
+            windows.post(own_g.id.get(), to, target, data) as u32
+        }),
+    )
 }
 
 const WINDOWS_BOOT: &str = include_str!("boot/windows_boot.js");
@@ -695,6 +1032,22 @@ mod tests {
         let stranger = windows.add(None, "");
         windows.landed(stranger, "https://a.test".into(), OpenerPolicy::UnsafeNone);
         assert_eq!(windows.find(stranger, "first"), None);
+    }
+
+    #[test]
+    fn who_said_something_is_known_after_it_parted() {
+        use OpenerPolicy::{SameOrigin, UnsafeNone};
+        let windows = Windows::default();
+        let page = windows.add(None, "");
+        let origin = || "https://a.test".to_string();
+        let page = windows.landed(page, origin(), UnsafeNone);
+        let popup = windows.add(Some(page), "");
+        let popup = windows.landed(popup, origin(), UnsafeNone);
+        windows.post(popup, page, "*".into(), "1".into());
+        let parted = windows.landed(popup, origin(), SameOrigin);
+        assert_ne!(parted, popup);
+        assert_eq!(windows.messages_between(), [(parted, page)]);
+        assert_eq!(windows.take_messages()[0].from, popup);
     }
 
     #[test]
@@ -748,6 +1101,65 @@ mod tests {
             assert_eq!(windows.landed(page, "a".into(), policy), page, "{policy:?}");
             assert_ne!(windows.landed(page, "b".into(), policy), page, "{policy:?}");
         }
+    }
+
+    #[test]
+    fn a_message_goes_to_the_origin_it_was_for_when_it_arrives() {
+        use OpenerPolicy::*;
+        let windows = Windows::default();
+        let page = windows.landed(windows.add(None, ""), "https://a.test".into(), UnsafeNone);
+        let popup = windows.add(Some(page), "pop");
+        windows.landed(popup, "https://b.test".into(), UnsafeNone);
+        let post = |from, to, target: &str| {
+            windows.post(from, to, target.into(), "1".into());
+            windows.take_messages().pop()
+        };
+        let said = post(popup, page, "https://a.test").unwrap();
+        // The sender is what it was as it spoke.
+        windows.landed(popup, "https://c.test".into(), UnsafeNone);
+        assert_eq!(said.origin, "https://b.test");
+        assert!(said.is_for(&windows.origin(page)));
+        windows.landed(page, "https://evil.test".into(), UnsafeNone);
+        assert!(!said.is_for(&windows.origin(page)));
+        // `/` is the sender's own; no page without an origin is that.
+        assert!(post(popup, page, "/").unwrap().is_for("https://c.test"));
+        assert!(!post(page, popup, "null").unwrap().is_for(""));
+        assert!(post(popup, page, "*").unwrap().is_for(""));
+        // A window that parted from the others, or closed, hears nothing.
+        assert_ne!(
+            windows.landed(page, "https://a.test".into(), SameOrigin),
+            page
+        );
+        assert_eq!(windows.opener(popup), None);
+        assert_eq!(post(popup, page, "*"), None);
+        // Nor does one of the agent's, whatever a page of the person's calls it.
+        let agents = Windows::of_an_agent();
+        let agents_page = agents.add(None, "");
+        assert_eq!(post(popup, agents_page, "*"), None);
+        assert!(!agents.has_messages() && !windows.may_move(popup, agents_page));
+    }
+
+    #[test]
+    fn a_page_moves_what_it_opened_and_not_what_opened_it() {
+        let windows = Windows::default();
+        let page = windows.add(None, "");
+        windows.landed(page, "https://a.test".into(), OpenerPolicy::UnsafeNone);
+        let popup = windows.add(Some(page), "one");
+        let inner = windows.add(Some(popup), "two");
+        for (from, to, may) in [
+            (page, popup, true),
+            (page, inner, true),
+            (popup, inner, true),
+            (popup, page, false),
+            (inner, page, false),
+            (inner, popup, false),
+        ] {
+            assert_eq!(windows.may_move(from, to), may, "{from} {to}");
+        }
+        // Of two popups only the one of the page's site is kin of the other's.
+        let other = windows.add(Some(page), "three");
+        windows.landed(other, "https://b.test".into(), OpenerPolicy::UnsafeNone);
+        assert!(windows.may_move(popup, other) && !windows.may_move(other, popup));
     }
 
     #[test]

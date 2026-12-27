@@ -1,0 +1,235 @@
+// What a popup gives back to the page that opened it (docs/tabs.md "팝업이
+// 결과를 돌려주는 길"), in a window: whose question comes of it, and what a
+// recording replays to. (`Window`.)
+
+use super::*;
+
+/// It sends its form to `/order` once its popup says so.
+const SHOP: &str = "<p id=p>Shop</p><button onclick=\"window.open('/pay', 'pay')\">Go</button>
+    <form id=f method=post action='/order'></form><script>
+    window.onmessage = e => { document.getElementById('p').textContent = e.data;
+        if (e.data == 'paid') document.getElementById('f').submit() }</script>";
+
+const ORDERED: (&str, &str) = ("/order", "<p>Ordered</p>");
+
+fn sent(asked: &Arc<Mutex<Vec<String>>>) -> usize {
+    let asked = asked.lock().unwrap();
+    asked.iter().filter(|path| *path == "/order").count()
+}
+
+fn popup(says: &'static str) -> Vec<(&'static str, &'static str)> {
+    vec![("/", SHOP), ("/pay", says), ORDERED]
+}
+
+#[test]
+fn what_a_popup_ends_in_is_asked_under_the_call_that_ended_it() {
+    const PAY: &str = "<button onclick=\"opener.postMessage('paid', location.origin);
+        window.close()\">Pay</button>";
+    let (base, asked) = serve(Box::leak(popup(PAY).into_boxed_slice()));
+    let mut window = Window::on(&base);
+    window.record("paid");
+    let mut rx = window.click("Go");
+    assert!(window.reply(&mut rx).contains("Pay"));
+    let mut rx = window.click("Pay");
+    window.frames(1_100);
+    assert_eq!((window.tab_count(), sent(&asked)), (1, 0));
+    let waiting = window.worker.waiting();
+    assert!(
+        matches!(waiting, Some(Waiting::Approval { action, .. }) if action.ends_with("/order"))
+    );
+    assert!(!window.worker.asks_alone());
+    window.worker.answer(Answer::Approve);
+    let said = window.reply(&mut rx);
+    assert!(said.starts_with("ok") && said.contains("Ordered"), "{said}");
+    assert_eq!(sent(&asked), 1);
+    // Pages say to each other in a replay what they said.
+    assert_eq!(window.replayed(), Ok(4));
+}
+
+#[test]
+fn what_a_popup_ends_in_by_itself_is_a_question_of_its_own() {
+    const PAY: &str = "<p>Paying</p><script>setTimeout(() => {
+        opener.postMessage('paid', '*'); window.close() }, 1500)</script>";
+    let (base, asked) = serve(Box::leak(popup(PAY).into_boxed_slice()));
+    let mut window = Window::on(&base);
+    let mut rx = window.click("Go");
+    assert!(window.reply(&mut rx).contains("Paying"));
+    let end = Instant::now() + Duration::from_secs(20);
+    while !window.worker.asks_alone() {
+        assert!(Instant::now() < end, "no card");
+        window.frames(10);
+    }
+    assert_eq!((window.tab_count(), sent(&asked)), (1, 0));
+    window.frames(1_100);
+    window.worker.answer(Answer::Approve);
+    window.frames(300);
+    assert_eq!(sent(&asked), 1);
+}
+
+#[test]
+fn a_popup_the_person_opens_on_the_agents_page_answers_that_page() {
+    const FIND: &str = "<button onclick=\"opener.postMessage('Seoul', '*');
+        window.close()\">Seoul</button>";
+    let (base, _) = serve(Box::leak(popup(FIND).into_boxed_slice()));
+    let mut window = Window::on(&base);
+    window.press("Go", false);
+    window.frames(200);
+    assert_eq!(window.agents_page(), "/pay");
+    window.press("Seoul", false);
+    window.frames(50);
+    assert_eq!((window.tab_count(), &*window.agents_page()), (1, "/"));
+    let mut rx = window.call(observe());
+    let said = window.reply(&mut rx);
+    assert!(said.contains("Seoul"), "{said}");
+}
+
+#[test]
+fn a_popup_from_before_the_recording_can_close_itself_in_the_replay() {
+    const DONE: &str = "<button onclick=\"window.close()\">Done</button>";
+    let (base, _) = serve(Box::leak(popup(DONE).into_boxed_slice()));
+    let mut window = Window::on(&base);
+    let mut rx = window.click("Go");
+    window.reply(&mut rx);
+    window.record("popup-before");
+    let mut rx = window.click("Done");
+    assert!(window.reply(&mut rx).starts_with("ok"));
+    assert_eq!(window.tab_count(), 1);
+    assert_eq!(window.replayed(), Ok(2));
+}
+
+#[test]
+fn a_last_tab_that_would_close_itself_is_who_it_was() {
+    let home = "<button onclick=\"window.open('/one')\">Go</button>";
+    let one = "<p id=p>One</p><button onclick=\"window.close()\">Close</button>
+        <button onclick=\"window.open('/two')\">Two</button>
+        <script>window.onmessage = e => document.getElementById('p').textContent += e.data +
+            (e.origin === location.origin)</script>";
+    let two = "<script>opener.postMessage('Heard ', location.origin); window.close()</script>";
+    let pages = [("/", home), ("/one", one), ("/two", two)];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let mut rx = window.click("Go");
+    window.reply(&mut rx);
+    window.key(TabKey::New);
+    window.key(TabKey::Nth(1));
+    window.key(TabKey::Close);
+    window.frames(50);
+    window.key(TabKey::Nth(1));
+    window.frames(50);
+    let mut rx = window.click("Close");
+    window.reply(&mut rx);
+    assert_eq!(window.agents_page(), "/one");
+    let mut rx = window.click("Two");
+    let said = window.reply(&mut rx);
+    assert!(said.contains("OneHeard true"), "{said}");
+}
+
+#[test]
+fn what_a_popup_said_between_calls_is_the_persons() {
+    // They press in the popup, which stays: only the page behind is another.
+    const PICK: &str = "<button onclick=\"opener.postMessage('Seoul', '*')\">Pick</button>";
+    let (base, _) = serve(Box::leak(popup(PICK).into_boxed_slice()));
+    let mut window = Window::on(&base);
+    window.record("said-between");
+    let mut rx = window.click("Go");
+    window.reply(&mut rx);
+    window.press("Pick", false);
+    window.frames(200);
+    let mut rx = window.call(Request::Tabs(TabsAction::Select { tab: 1 }));
+    let said = window.reply(&mut rx);
+    assert!(said.contains("Seoul"), "{said}");
+    let (code, said) = window.replayed().unwrap_err();
+    assert_eq!(code, 3, "{said}");
+}
+
+#[test]
+fn an_address_a_message_changes_is_not_called_the_persons() {
+    let home = "<a href='/two'>Two</a>";
+    let two = "<button onclick=\"window.open('/pay')\">Go</button>
+        <script>onmessage = () => history.pushState(0, '', '/told')</script>";
+    let pay = "<button onclick=\"opener.postMessage('x', '*')\">Done</button>";
+    let pages = [("/", home), ("/two", two), ("/pay", pay)];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    window.press("Two", false);
+    window.frames(200);
+    // (`click` looks first, which tells of that.)
+    for name in ["Go", "Done"] {
+        let mut rx = window.click(name);
+        window.reply(&mut rx);
+    }
+    let mut rx = window.call(Request::Tabs(TabsAction::Select { tab: 1 }));
+    let said = window.reply(&mut rx);
+    assert!(said.contains("/told"), "{said}");
+    assert!(!said.contains("the person used the window"), "{said}");
+}
+
+#[test]
+fn where_a_script_had_sent_a_tab_before_a_message_is_still_told() {
+    let home = "<button onclick=\"window.open('/pay');
+            setTimeout(() => document.getElementById('f').submit(), 1200)\">Go</button>
+        <form id=f action='/other'></form>";
+    for closes in ["", "window.close()"] {
+        let pay =
+            format!("<button onclick=\"opener.postMessage('x', '*');{closes}\">Done</button>");
+        let pages = [
+            ("/", home),
+            ("/pay", &*pay.leak()),
+            ("/other|2000", "<p>Other page</p>"),
+        ];
+        let (base, _) = serve(Box::leak(Box::new(pages)));
+        let mut window = Window::on(&base);
+        let mut rx = window.click("Go");
+        window.reply(&mut rx);
+        window.frames(2_400);
+        let mut rx = window.click("Done");
+        let mut said = window.reply(&mut rx);
+        window.frames(2_500);
+        let mut rx = window.call(Request::Tabs(TabsAction::Select { tab: 1 }));
+        said += &window.reply(&mut rx);
+        let word = "a script loaded a new page in this tab";
+        assert!(said.contains(word), "{closes}: {said}");
+    }
+}
+
+#[test]
+fn what_moved_a_tab_before_a_message_is_told_after_a_card_too() {
+    let home = "<a href='/other'>Other</a><button onclick=\"window.open('/pay');
+            setTimeout(() => document.getElementById('f').submit(), 600)\">Go</button>
+        <button onclick=\"window.open('/pay')\">Wait</button><form id=f action='/other'></form>";
+    let other = "<p>Other page</p><form id=g method=post action='/order'></form>
+        <script>onmessage = () => document.getElementById('g').submit()</script>";
+    for (first, closes) in [
+        ("Go", "window.close()"),
+        ("Go", ""),
+        ("Wait", "window.close()"),
+        ("Wait", ""),
+    ] {
+        let pay =
+            format!("<button onclick=\"opener.postMessage('x', '*');{closes}\">Done</button>");
+        let pages = [("/", home), ("/pay", &*pay.leak()), ("/other", other)];
+        let (base, _) = serve(Box::leak(Box::new(pages)));
+        let mut window = Window::on(&base);
+        let mut rx = window.click(first);
+        window.reply(&mut rx);
+        let word = if first == "Go" {
+            window.frames(1_500);
+            "a script loaded a new page in this tab"
+        } else {
+            window.key(TabKey::Nth(1));
+            window.press("Other", false);
+            window.frames(200);
+            window.key(TabKey::Nth(2));
+            "the person used the window"
+        };
+        let mut rx = window.click("Done");
+        window.frame();
+        window.key(TabKey::Nth(1));
+        window.frames(1_100);
+        window.worker.answer(Answer::Deny);
+        let said = window.reply(&mut rx);
+        assert!(said.starts_with("approval_denied"), "{said}");
+        assert!(said.contains("Other page"), "{said}");
+        assert!(said.contains(word), "{first} {closes}: {said}");
+    }
+}

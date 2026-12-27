@@ -17,6 +17,8 @@
 // person's beside them (docs/tabs.md "에이전트와 안전"). Without a window the
 // agent's are all there are, and the one it uses is the one in front.
 
+mod messages;
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -34,6 +36,8 @@ use crate::{
     tab_strip::{self, StripPart, TabLabel, TabMark, TabStrip},
     view::DocumentView,
 };
+
+pub use messages::MESSAGE_HOPS;
 
 /// The most tabs a person can have open.
 pub const MAX_TABS: usize = crate::js::windows::MAX_WINDOWS;
@@ -96,6 +100,7 @@ pub struct Tabs {
     closed: Vec<BrowserState>,
     /// The views rebuilds behind let go of.
     retired: Vec<Rc<DocumentView>>,
+    told: messages::Told,
     /// The window's clock at the last frame.
     clock_ms: u64,
     /// The strip that was last seen to lay out: the window's width and the
@@ -163,6 +168,8 @@ struct AgentSide {
     /// be asked about.)
     events: Vec<(u32, PolicyEvent)>,
     unasked: Vec<(u32, bool, String)>,
+    /// What their pages said by `alert` and `console` that nobody heard yet.
+    said: Vec<Said>,
     /// The tabs that are closed.
     gone: Vec<GoneTab>,
     /// The tab whose page is at work for the agent now.
@@ -200,6 +207,18 @@ pub struct ByPerson {
     pub went: bool,
 }
 
+/// What the page of a closed tab said last ([`Tabs::take_gone_said`]).
+#[derive(Debug)]
+pub struct Said {
+    /// The number of the tab.
+    pub tab: u32,
+    pub dialogs: Vec<crate::js::DialogRecord>,
+    pub console: Vec<crate::js::ConsoleMessage>,
+}
+
+/// So many closed tabs' words are kept.
+const MAX_SAID: usize = 16;
+
 /// A tab of an agent's that is closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GoneTab {
@@ -214,6 +233,8 @@ pub struct GoneTab {
     pub by_agent: bool,
     /// There was no page in it.
     pub empty: bool,
+    /// What its page may have said last is from there.
+    window: u32,
 }
 
 /// A tab of an agent's, as the agent knows it.
@@ -345,6 +366,7 @@ impl Tabs {
             hovered: None,
             closed: Vec::new(),
             retired: Vec::new(),
+            told: messages::Told::default(),
             clock_ms: 0,
             checked: (0, Vec::new()),
         }
@@ -380,6 +402,7 @@ impl Tabs {
             meant: first.id,
             looks: None,
             unasked: Vec::new(),
+            said: Vec::new(),
         });
         tabs
     }
@@ -499,8 +522,15 @@ impl Tabs {
         self.turned_away(index);
         self.unseen(|tabs| tabs.close(index, &mut WindowInput::default(), false));
         let gone = self.agent.iter_mut().flat_map(|agent| &mut agent.gone);
-        gone.filter(|gone| gone.id == id)
-            .for_each(|gone| gone.by_agent = true);
+        let mut number = None;
+        for gone in gone.filter(|gone| gone.id == id) {
+            gone.by_agent = true;
+            number = Some(gone.number);
+        }
+        if let Some(agent) = &mut self.agent {
+            // (It is done with that.)
+            agent.said.retain(|said| Some(said.tab) != number);
+        }
         true
     }
 
@@ -720,6 +750,12 @@ impl Tabs {
         all.into_iter().map(|(.., what)| what).collect()
     }
 
+    /// What the pages of the tabs that are closed said that nobody heard yet.
+    pub fn take_gone_said(&mut self) -> Vec<Said> {
+        let agent = self.agent.as_mut();
+        agent.map_or_else(Vec::new, |agent| std::mem::take(&mut agent.said))
+    }
+
     /// The person was asked about what tab `id` held when it closed.
     pub fn forget_gone_held(&mut self, id: u32) {
         if let Some(agent) = &mut self.agent {
@@ -922,10 +958,11 @@ impl Tabs {
         Some(self.tabs[self.agents_place(opener)?].number)
     }
 
-    /// Replay: tab `id` of the agent's was not opened from any that is there.
-    pub fn forget_agent_opener(&mut self, id: u32) {
+    /// Replay: tab `id` of the agent's was opened from `opener`, or none that is
+    /// there.
+    pub fn set_agent_opener(&mut self, id: u32, opener: Option<u32>) {
         if let Some(index) = self.agents_place(id) {
-            self.tabs[index].opener = None;
+            self.tabs[index].opener = opener;
         }
     }
 
@@ -964,6 +1001,19 @@ impl Tabs {
         });
         if let Some(index) = self.agents_place(id) {
             self.tabs[index].awaits = awaits;
+        }
+    }
+
+    /// Whether a page opened the agent's tab `id`, so that it may close itself.
+    pub fn is_agent_popup(&self, id: u32) -> bool {
+        let page = self.agents_page(id);
+        page.is_some_and(|page| page.windows().is_by_page(page.window))
+    }
+
+    /// Replay: make it one.
+    pub fn set_agent_popup(&mut self, id: u32) {
+        if let Some(page) = self.agents_page(id) {
+            page.windows().set_by_page(page.window);
         }
     }
 
@@ -1478,17 +1528,18 @@ impl Tabs {
                 delay
             })
         });
-        delays.min()
+        delays.chain(self.hears_in()).min()
     }
 
-    /// Run the tabs behind that have something to do. `(width, height)`: the
-    /// window's size. After a frame is shown, so that it is not theirs that
-    /// is waited for. Rings the wake hook if another frame is due for it.
+    /// Run the tabs behind that have something to do, and give all of them what
+    /// they said to each other. `(width, height)`: the window's size. After a
+    /// frame is shown, so that it is not theirs that is waited for. Rings the
+    /// wake hook if another frame is due for it.
     pub fn run_behind(&mut self, size: (usize, usize)) {
         let behind = self.behind().collect();
-        if self
-            .unseen(|tabs| tabs.run_these(behind, size, (Some(BEHIND_BUDGET), second_after), true))
-        {
+        let ran = self
+            .unseen(|tabs| tabs.run_these(behind, size, (Some(BEHIND_BUDGET), second_after), true));
+        if self.windows_hear(size) || ran {
             self.session.wake().call();
         }
     }
@@ -1701,12 +1752,31 @@ impl Tabs {
         self.close_what_scripts_did(Some(size)) || closed || asked
     }
 
+    /// Those that were there and a page opened by their name are popups of that
+    /// one now. (An empty one may have an address from it, too.)
+    fn note_reopened(&mut self) {
+        for owner in [TabOwner::Person, TabOwner::Agent] {
+            for (window, from) in self.session.windows(owner).take_reopened() {
+                let Some((tab, from)) = self.with_window(window).zip(self.with_window(from)) else {
+                    continue;
+                };
+                let id = self.tabs[from].id;
+                let document = self.tabs[from].page.document_generation();
+                self.tabs[tab].opener = Some(id);
+                if let Some(awaits) = &mut self.tabs[tab].awaits {
+                    awaits.also(id, document);
+                }
+            }
+        }
+    }
+
     fn do_what_it_asked(&mut self, id: u32, size: (usize, usize)) -> bool {
         let Some(index) = self.place(id) else {
             return false;
         };
         let requests = std::mem::take(&mut self.tabs[index].page.tab_requests);
         let asked = !requests.is_empty();
+        self.note_reopened();
         // Only the page in front brings another there: a person typing in one
         // tab stays in it, whatever goes on behind.
         let leads = index == self.front;
@@ -1732,6 +1802,7 @@ impl Tabs {
     /// since the last look.
     fn close_what_scripts_did(&mut self, size: Option<(usize, usize)>) -> bool {
         let mut any = false;
+        self.note_reopened();
         // (One that got a page in another way awaits none, whatever comes after.)
         let filled = self.tabs.iter_mut().filter(|tab| !tab.page.blank);
         filled.for_each(|tab| tab.awaits = None);
@@ -1867,7 +1938,8 @@ impl Tabs {
         let page = &mut self.tabs[index].page;
         page.windows().remove(page.window);
         page.have_tabs();
-        self.tabs[index].awaits = None;
+        // (The document is the same: others know it by its origin.)
+        page.tell_window();
     }
 
     /// The tab to bring to the front for `request` of tab `id`.
@@ -2065,6 +2137,16 @@ impl Tabs {
             agent.by_person.went |= closed.page.by_hand;
             agent.asks.take_if(|id| *id == closed.id);
             if agents {
+                let said = Said {
+                    tab: closed.number,
+                    dialogs: closed.page.js.take_dialogs(),
+                    console: closed.page.js.take_console_messages(),
+                };
+                if !said.dialogs.is_empty() || !said.console.is_empty() {
+                    let over = (agent.said.len() + 1).saturating_sub(MAX_SAID);
+                    agent.said.drain(..over);
+                    agent.said.push(said);
+                }
                 agent.by_person.closed |= by_person;
                 agent.gone.push(GoneTab {
                     id: closed.id,
@@ -2073,6 +2155,7 @@ impl Tabs {
                     was_sent,
                     by_agent: false,
                     empty: closed.page.is_empty_tab(),
+                    window: closed.page.window,
                 });
             }
         }

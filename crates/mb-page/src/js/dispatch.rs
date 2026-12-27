@@ -66,6 +66,40 @@ impl JsRuntime {
         self.own_window.set(id, windows);
     }
 
+    /// Another window's page told this one something: a `message` event. Not
+    /// the person's doing.
+    pub(crate) fn hear(&mut self, message: windows::Message) {
+        let windows::Message {
+            from, origin, data, ..
+        } = message;
+        // (A document with no address has none that others can go by.)
+        let origin = match origin.is_empty() {
+            true => "null".to_string(),
+            false => origin,
+        };
+        crate::profile::time_block_detail(
+            "js::dispatch_event",
+            || "window message".to_string(),
+            || {
+                self.context.with(|ctx| {
+                    if let Ok(fire) = ctx.globals().get::<_, Function<'_>>("__mb_window_message") {
+                        let _ = crate::js::survey_hooks::keep_stop(
+                            &ctx,
+                            fire.call::<_, ()>((from, origin, data)),
+                        );
+                    }
+                })
+            },
+        );
+        self.drain_pending_jobs();
+    }
+
+    /// A line of the engine's in the page's console.
+    pub(crate) fn warn(&self, text: String) {
+        page_log!("[console.warn] {text}");
+        console::push(&self.console, "warn", text);
+    }
+
     /// A button or key went down on the page, whoever pressed it: for a
     /// while scripts may open a tab.
     pub fn note_press(&self) {

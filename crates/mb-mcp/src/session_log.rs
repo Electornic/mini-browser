@@ -205,6 +205,9 @@ impl SessionLog {
                 if let Some(awaits) = &tab.awaits {
                     one["awaits"] = json!(awaits);
                 }
+                if tab.popup {
+                    one["popup"] = json!(true);
+                }
                 one
             };
             self.header["tabs"] = tabs.open.iter().map(one).collect();
