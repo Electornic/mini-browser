@@ -1411,3 +1411,27 @@ fn a_tab_that_crashes_behind_is_not_the_persons_doing() {
     let note = "the page of this tab crashed since your last result";
     assert!(said.contains(note), "{said}");
 }
+
+#[test]
+fn what_the_person_sent_on_is_told_though_it_came_during_a_call_that_left() {
+    let (base, _) = serve(&[
+        ("/", "<p>One</p>"),
+        (
+            "/two",
+            "<p>Two</p><script>setTimeout(() => fetch('/slow'), 1)</script>",
+        ),
+        ("/slow|1500", ""),
+        ("/mine|1600", "<p>Mine</p>"),
+    ]);
+    let mut window = Window::with(&base, |agent| {
+        agent.settle_timeout = Duration::from_millis(1_000);
+    });
+    window.enter(&format!("{base}/mine"));
+    let url = format!("{base}/two");
+    let mut rx = window.call(Request::Tabs(TabsAction::Open { url }));
+    let said = window.reply(&mut rx);
+    assert!(said.contains("Two") && !said.contains(THEIRS), "{said}");
+    window.frames(1_800);
+    let said = window.run(Request::Tabs(TabsAction::Select { tab: 1 }));
+    assert!(said.contains("Mine") && said.contains(THEIRS), "{said}");
+}

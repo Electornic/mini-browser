@@ -168,6 +168,8 @@ struct RunningCall {
     /// The documents the person had brought to those it starts in, which the
     /// agent was not told of.
     theirs: Vec<(u32, u64)>,
+    /// The documents in those as it began.
+    began: Vec<(u32, u64)>,
 }
 
 /// The page when a step was handed to the person, so the agent's result
@@ -548,8 +550,10 @@ impl AgentBrowser {
             let told = self.reported.get(start)? == &now;
             (by_person && !told).then_some((*start, now.0))
         });
+        let began = starts.iter().map(|start| (*start, self.key_of(*start).0));
         self.call = Some(RunningCall {
             theirs: theirs.collect(),
+            began: began.collect(),
             starts,
             went,
             sent: Vec::new(),
@@ -645,15 +649,30 @@ impl AgentBrowser {
         &self.dropped_in
     }
 
+    // What the running call made of the page in `tab`, one it started in, is
+    // nothing to tell the agent of. (What the person did there is.)
+    fn is_known(&mut self, tab: u32) {
+        let Some(call) = &self.call else {
+            return;
+        };
+        let now = self.key_of(tab);
+        let page = self.state.0.agents_page(tab);
+        let came = self.windowed && page.is_some_and(|page| page.came_by_hand);
+        let came = came && !call.began.contains(&(tab, now.0));
+        if call.starts.contains(&tab) && !came && !call.theirs.contains(&(tab, now.0)) {
+            self.reported.insert(tab, now);
+        }
+    }
+
     fn end_call(&mut self) {
         for tab in self.running().into_iter().skip(1) {
             // (Where it left that page was its own doing, not the person's:
             // what was theirs is told when the agent is there again.)
-            let now = self.key_of(tab);
-            let theirs = self.call.iter().flat_map(|call| &call.theirs);
-            if !theirs.into_iter().any(|theirs| *theirs == (tab, now.0)) {
-                self.reported.insert(tab, now);
-            }
+            self.is_known(tab);
+        }
+        if self.pending_approval.is_some() {
+            // (The answer is part of it, and what it did until now is, too.)
+            self.is_known(self.tab);
         }
         let went = self.call.as_ref().map(|call| call.went.clone());
         for tab in went.into_iter().flatten() {
@@ -2262,18 +2281,25 @@ impl AgentBrowser {
 
     // Where the call left the agent, if that is another tab.
     fn tab_note(&self, call: &Asking) -> Option<String> {
-        if self.tab == call.tab {
-            // (It may have been in another one meanwhile.)
-            let went = self.call.iter().flat_map(|call| &call.went);
-            let mut gone = went.filter_map(|tab| self.state.0.gone_agent_tab(*tab));
-            let gone = gone.next_back()?;
-            let (gone, by) = (gone.number, gone.by_person);
-            let closed = match by {
+        // (It may have been in another one meanwhile. Not one for a page that
+        // was refused: that says so itself.)
+        let went = self.call.iter().flat_map(|call| &call.went);
+        let went = went.filter(|tab| **tab != call.tab);
+        let gone = went.filter_map(|tab| self.state.0.gone_agent_tab(*tab));
+        let mut gone = gone.filter(|gone| gone.number <= call.last_tab || !gone.empty);
+        let gone = gone.next_back().map(|gone| {
+            let closed = match gone.by_person {
                 true => "was closed by the person",
                 false => "closed itself",
             };
-            let now = self.tab_number();
-            return Some(format!("tab t{gone} {closed}; you are in tab t{now} now"));
+            format!("tab t{} {closed}; ", gone.number)
+        });
+        if self.tab == call.tab {
+            return Some(format!(
+                "{}you are in tab t{} now",
+                gone?,
+                self.tab_number()
+            ));
         }
         let (from, now) = (self.number_of(call.tab)?, self.tab_number());
         let left = match self.state.0.gone_agent_tab(call.tab) {
@@ -2289,7 +2315,8 @@ impl AgentBrowser {
         Some(if now > call.last_tab {
             format!("this opened a new tab (t{now}), and you are in it now; t{from} {left}{told}")
         } else {
-            format!("you are in tab t{now} now; t{from} {left}{told}")
+            let gone = gone.unwrap_or_default();
+            format!("{gone}you are in tab t{now} now; t{from} {left}{told}")
         })
     }
 

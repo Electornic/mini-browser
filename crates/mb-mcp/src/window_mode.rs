@@ -1190,7 +1190,8 @@ fn compose(
             }
             // (Also when the pause has asked all along.)
             view.sheet.open |= here && !elsewhere && view.sheet.away && worker.waiting().is_some();
-            view.sheet.asked = asking;
+            // (In another tab of the agent's it is still open for that.)
+            view.sheet.asked = asking || (elsewhere && here && view.sheet.asked);
             view.sheet.away = !here;
             let bar = overlay::agent_bar(
                 &info,
@@ -2166,6 +2167,53 @@ mod tests {
         assert!(person.goes_first(&on_page(false, now), true));
         person.first = Some(now - PERSON_FIRST);
         assert!(!person.goes_first(&on_page(true, now), true));
+    }
+
+    #[test]
+    fn a_sheet_for_a_question_folds_on_the_way_to_their_own_tab() {
+        use mb_page::input::TabKey;
+        let base = crate::worker::tests::serve_page();
+        let (mut worker, _, link) =
+            crate::worker::tests::worker_on(&base, mb_agent::ApproveMode::Ask);
+        worker.browser().open_window();
+        let url = worker.browser().state().address().unwrap();
+        worker.browser().open_tab(&url).unwrap();
+        worker.browser().select_tab(1).unwrap();
+        let (reply, _rx) = tokio::sync::oneshot::channel();
+        worker.submit(Job {
+            request: worker::Request::Click { id: link },
+            reply,
+        });
+        assert!(worker.waiting().is_some());
+        let mut sheet = SheetState::default();
+        let mut look = |tab: TabKey| {
+            let mut input = WindowInput {
+                tab_key: Some(tab),
+                ..WindowInput::default()
+            };
+            worker.browser().route(&mut input);
+            worker.follow_tabs();
+            let mut view = View {
+                copied: false,
+                menu_open: false,
+                record_failed: false,
+                theme: overlay::ThemeChoice::Light,
+                hover: None,
+                sheet: &mut sheet,
+                viewer: None,
+                sites: None,
+                clock_ms: 0,
+            };
+            let composed = compose(&mut worker, &input, (480, 816), &mut view);
+            worker.after_frame();
+            (composed.card().is_some(), sheet.open)
+        };
+        assert_eq!(look(TabKey::New), (false, false));
+        assert_eq!(look(TabKey::Nth(1)), (true, true));
+        // By way of another tab of the agent's.
+        look(TabKey::Nth(2));
+        assert_eq!(look(TabKey::Nth(3)), (false, false));
+        assert_eq!(look(TabKey::Nth(1)), (true, true));
     }
 
     #[test]

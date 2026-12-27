@@ -620,7 +620,7 @@ impl BrowserState {
                 return;
             }
         };
-        let kind = pending.kind;
+        let (kind, by_hand) = (pending.kind, pending.by_hand);
         self.pending_navigation = None;
         // Redirect-hop decisions made on the worker join the session's
         // record; refusals also join its memory.
@@ -645,6 +645,7 @@ impl BrowserState {
         };
         let failed = result.is_err();
         self.moved_by = self.sent_by;
+        self.came_by_hand = by_hand;
         self.touched = false;
         match kind {
             PendingKind::Refresh => self.commit_refresh(result, &address),

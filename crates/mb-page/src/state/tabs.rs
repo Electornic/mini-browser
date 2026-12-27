@@ -179,6 +179,8 @@ pub struct GoneTab {
     pub number: u32,
     /// Not a script, or the agent.
     pub by_person: bool,
+    /// There was no page in it.
+    pub empty: bool,
 }
 
 /// A tab of an agent's, as the agent knows it.
@@ -1761,6 +1763,7 @@ impl Tabs {
                     id: closed.id,
                     number: closed.number,
                     by_person,
+                    empty: closed.page.is_empty_tab(),
                 });
             }
         }
