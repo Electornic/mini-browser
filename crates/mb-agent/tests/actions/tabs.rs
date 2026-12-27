@@ -1515,3 +1515,43 @@ fn a_page_that_closes_sends_its_empty_tab_first() {
         assert_eq!(tabs(&b.list_tabs()), "tabs: t1 / · t3 /x · t4 (this one)");
     }
 }
+
+#[test]
+fn a_replays_first_tab_sends_nothing_and_comes_from_nowhere() {
+    let pays = "<form id=f method=post action=/pay></form>
+        <script>document.getElementById('f').submit()</script>";
+    let pages = serve(&[("/", pays), ("/b", "<p>B</p>"), ("/pay", ""), TERMS]);
+    let tab = |number: u32, url: Option<&str>| mb_agent::StartTab {
+        number,
+        url: url.map(|url| format!("{}{url}", pages.base)),
+        failure: None,
+        site: None,
+        opener: None,
+        awaits: None,
+    };
+    let start = |first, approve, allow_origins| {
+        let mut b = AgentBrowser::new(AgentConfig {
+            approve,
+            allow_origins,
+            ..AgentConfig::default()
+        });
+        let was = mb_agent::StartTabs {
+            open: vec![tab(1, first), tab(2, Some("/b"))],
+            used: 1,
+            last: 2,
+            order: vec![2, 1],
+        };
+        b.open_start_tabs(&was);
+        assert_eq!(b.start_tabs(), was);
+        b
+    };
+    // What it asks for by itself, and a site that is off the list by then.
+    start(Some("/"), ApproveMode::Auto, Vec::new());
+    assert_eq!(pages.asked("POST"), 0);
+    let elsewhere = vec!["http://example.test".to_string()];
+    start(Some("/"), ApproveMode::Auto, elsewhere);
+    // No page was ever there: it leaves no site, whatever the other tab shows.
+    let mut b = start(None, ApproveMode::Deny, Vec::new());
+    let terms = pages.base.replace("127.0.0.1", "localhost") + "/terms";
+    b.navigate(&terms).unwrap();
+}

@@ -1270,9 +1270,9 @@ impl BrowserState {
     }
 
     /// Replay: have that.
-    pub fn restore_unseen_site(&mut self, (origin, shown): &(String, bool)) {
-        self.last_site = net::Url::parse(origin).ok();
-        self.had_shown = *shown;
+    pub fn restore_unseen_site(&mut self, site: Option<&(String, bool)>) {
+        self.last_site = site.and_then(|(origin, _)| net::Url::parse(origin).ok());
+        self.had_shown = site.is_some_and(|(_, shown)| *shown);
     }
 
     /// Take over from a browser whose `site_left` was `site` (rebuilt after

@@ -1569,6 +1569,9 @@ impl AgentBrowser {
     /// Replay: the tabs there were when the recording began.
     pub fn open_start_tabs(&mut self, tabs: &StartTabs) {
         let (approve, sites) = (self.config.approve, self.config.allow_origins.clone());
+        // (Each may open, and nothing it sends by itself goes out.)
+        self.set_approve_mode(ApproveMode::Ask);
+        self.set_allow_origins(Vec::new());
         if let Some(first) = tabs.open.iter().find(|tab| tab.number == 1) {
             match (&first.failure, &first.url) {
                 (Some(_), _) => self.show_failure(first),
@@ -1576,9 +1579,6 @@ impl AgentBrowser {
                 (None, None) => {}
             }
         }
-        // (Each may open, and nothing it sends by itself goes out.)
-        self.set_approve_mode(ApproveMode::Ask);
-        self.set_allow_origins(Vec::new());
         self.nobody_sees = true;
         for tab in tabs.open.iter().filter(|tab| tab.number > 1) {
             let _ = self.select_tab(tab.opener.unwrap_or(1));
@@ -1623,12 +1623,13 @@ impl AgentBrowser {
         }
         self.follow();
         let _ = self.select_tab(tabs.used);
-        // (Now: a tab in which no page loaded goes on from the one before it.)
-        for tab in &tabs.open {
+        // (Now: a tab in which no page loaded goes on from the one before it.
+        // Also that there was none.)
+        let pageless = |tab: &&StartTab| tab.url.is_none() || tab.failure.is_some();
+        for tab in tabs.open.iter().filter(pageless) {
             let page = self.tab_with(tab.number).ok();
-            let page = page.and_then(|id| self.state.0.agents_page_mut(id));
-            if let Some((page, site)) = page.zip(tab.site.as_ref()) {
-                page.restore_unseen_site(site);
+            if let Some(page) = page.and_then(|id| self.state.0.agents_page_mut(id)) {
+                page.restore_unseen_site(tab.site.as_ref());
             }
         }
         if !tabs.order.is_empty() {
