@@ -1029,6 +1029,8 @@ struct SheetState {
     /// Something needed the person last frame (to open on a new question
     /// once, not every frame).
     asked: bool,
+    /// When the last question went up ([`Worker::asked_at`]).
+    asked_at: Option<Instant>,
     /// It came up for a question in the tab they left for another one of the
     /// agent's.
     stays: bool,
@@ -1212,9 +1214,13 @@ fn compose(
             // A question (or the pause) opens the sheet by itself, once;
             // folding it keeps it folded until the next one.
             let asking = overlay::needs_person(&info);
-            if asking && !view.sheet.asked {
+            // (Also one that goes up over the step they have. Back at that,
+            // it is no new one.)
+            let asked_at = worker.asked_at().filter(|_| here && !elsewhere);
+            if asking && (!view.sheet.asked || asked_at > view.sheet.asked_at) {
                 view.sheet.open = true;
             }
+            view.sheet.asked_at = view.sheet.asked_at.max(asked_at);
             if !here && !view.sheet.away && (view.sheet.asked || view.sheet.stays) {
                 // It opened for a question of the agent's tab, and is back
                 // with it: over the person's own the bar says so, and opens
@@ -2204,6 +2210,68 @@ mod tests {
         assert!(person.goes_first(&on_page(false, now), true));
         person.first = Some(now - PERSON_FIRST);
         assert!(!person.goes_first(&on_page(true, now), true));
+    }
+
+    #[test]
+    fn a_question_over_the_step_they_folded_opens_the_sheet() {
+        let page = "<input type=password aria-label=Password>
+            <form id=f method=post action='/order'></form><script>
+            setTimeout(() => document.getElementById('f').submit(), 1500);</script>";
+        let (base, _) = worker::tests::tabs::serve(Box::leak(Box::new([("/", page)])));
+        let of = worker::tests::worker_on(&worker::tests::serve_page(), mb_agent::ApproveMode::Ask);
+        let mut options = of.0.options().clone();
+        options.agent.clock = mb_agent::ClockMode::System;
+        let mut worker = Worker::in_window(options);
+        let began = Instant::now();
+        let mut sheet = SheetState::default();
+        let mut look = |worker: &mut Worker, fold: bool| {
+            sheet.open &= !fold;
+            worker.follow_tabs();
+            let mut view = View {
+                copied: false,
+                menu_open: false,
+                record_failed: false,
+                theme: overlay::ThemeChoice::Light,
+                hover: None,
+                sheet: &mut sheet,
+                viewer: None,
+                sites: None,
+                clock_ms: began.elapsed().as_millis() as u64,
+            };
+            compose(worker, &WindowInput::default(), (480, 816), &mut view);
+            worker.after_frame();
+            worker.tick();
+            std::thread::sleep(Duration::from_millis(5));
+            sheet.open
+        };
+        let call = |worker: &mut Worker, request| {
+            let (reply, rx) = tokio::sync::oneshot::channel();
+            worker.submit(Job { request, reply });
+            rx
+        };
+        look(&mut worker, false);
+        let url = format!("{base}/");
+        call(&mut worker, worker::Request::Navigate { url });
+        look(&mut worker, false);
+        let boxes = worker.browser().element_boxes();
+        let field = boxes.iter().find(|e| e.name == "Password").unwrap().id;
+        let request = worker::Request::Type {
+            id: mb_agent::id_text(field),
+            text: "x".into(),
+            clear: false,
+            submit: false,
+        };
+        let _rx = call(&mut worker, request);
+        assert!(look(&mut worker, false) && worker.person_has_step());
+        assert!(!look(&mut worker, true));
+        while !worker.asks_alone() {
+            assert!(!look(&mut worker, false));
+        }
+        assert!(look(&mut worker, false));
+        // Folded again, it stays so, also back at the step.
+        assert!(!look(&mut worker, true) && !look(&mut worker, false));
+        worker.answer(worker::Answer::Deny);
+        assert!(worker.person_has_step() && !look(&mut worker, false));
     }
 
     #[test]

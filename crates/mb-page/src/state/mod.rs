@@ -1829,6 +1829,11 @@ impl BrowserState {
         self.policy_events.push(event);
     }
 
+    /// The last one alone: of the answer just given.
+    pub fn take_last_event(&mut self) -> Option<policy::PolicyEvent> {
+        self.policy_events.pop()
+    }
+
     /// Whether it was refused something while it was behind, of what
     /// [`Self::take_policy_events`] would give.
     pub fn was_refused_unseen(&self) -> bool {

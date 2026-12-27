@@ -1187,39 +1187,49 @@ fn a_crash_behind_with_a_card_of_its_own_leaves_the_tab_in_use_alone() {
 }
 
 #[test]
-fn what_a_page_was_refused_before_its_card_is_told_too() {
-    let two = "<p>Two</p><iframe name=a src='/in'></iframe><iframe name=b src='/in'></iframe>
-        <form id=x target=a method=post action='http://localhost:9/out'></form>
-        <form id=f target=b method=post action='/order'></form><script>
-        setTimeout(() => document.getElementById('x').submit(), 600);
-        setTimeout(() => document.getElementById('f').submit(), 1600);</script>";
-    let pages = [
-        ("/", "<p>Work</p>"),
-        ("/two", two),
-        ("/in", "<p>In</p>"),
-        ("/order", "<p>Ordered</p>"),
-    ];
-    let (base, asked) = serve(Box::leak(Box::new(pages)));
-    let mut window = Window::on(&base);
-    window.worker.set_allow_origins(vec![base.clone()]);
-    let url = format!("{base}/two");
-    let mut rx = window.call(Request::Tabs(TabsAction::Open { url }));
-    window.reply(&mut rx);
-    window.key(TabKey::Nth(1));
-    let mut rx = window.call(observe());
-    window.reply(&mut rx);
-    window.frames(3_500);
-    window.key(TabKey::Nth(2));
-    window.frames(1_100);
-    window.worker.answer(Answer::Approve);
-    window.frames(200);
-    let asked = asked.lock().unwrap().clone();
-    assert!(
-        asked.iter().any(|line| line.contains("/order")),
-        "{asked:?}"
-    );
-    window.key(TabKey::Nth(1));
-    let mut rx = window.call(press("Tab"));
-    let said = window.reply(&mut rx);
-    assert!(said.contains("was refused"), "{said}");
+fn what_a_page_was_refused_around_its_card_is_told_once() {
+    // Twice behind, or before their eyes: before the card, and under it.
+    for (out, order, looks) in [(600, 1600, false), (1500, 2200, true), (2200, 1500, true)] {
+        let two = format!(
+            "<p>Two</p><iframe name=a src='/in'></iframe><iframe name=b src='/in'></iframe>
+            <form id=x target=a method=post action='http://localhost:9/out'></form>
+            <form id=f target=b method=post action='/order'></form><script>
+            const sends = (id, at) =>
+                setTimeout(() => document.getElementById(id).submit(), at);
+            sends('x', {out}); sends('f', {order}); sends('x', 4500); sends('f', 5500);</script>"
+        );
+        let pages = [
+            ("/", "<p>Work</p>"),
+            ("/two", &*two.leak()),
+            ("/in", "<p>In</p>"),
+            DONE,
+        ];
+        let (base, asked) = serve(Box::leak(Box::new(pages)));
+        let mut window = Window::on(&base);
+        window.worker.set_allow_origins(vec![base.clone()]);
+        let url = format!("{base}/two");
+        let mut rx = window.call(Request::Tabs(TabsAction::Open { url }));
+        window.reply(&mut rx);
+        window.key(TabKey::Nth(1));
+        let mut rx = window.call(observe());
+        window.reply(&mut rx);
+        for times in 1..=if looks { 1 } else { 2 } {
+            if looks {
+                window.key(TabKey::Nth(2));
+            }
+            let end = Instant::now() + Duration::from_secs(15);
+            while window.worker.waiting().is_none() && Instant::now() < end {
+                window.frames(10);
+            }
+            window.key(TabKey::Nth(2));
+            window.frames(1_100);
+            window.worker.answer(Answer::Approve);
+            window.frames(200);
+            assert_eq!(sent(&asked), times);
+            window.key(TabKey::Nth(1));
+        }
+        let mut rx = window.call(press("Tab"));
+        let said = window.reply(&mut rx);
+        assert_eq!(said.matches("was refused").count(), 1, "{out}: {said}");
+    }
 }

@@ -2258,17 +2258,16 @@ impl AgentBrowser {
             return false;
         };
         self.back_to_step(&asked);
-        // (What its page was refused before is still to be told.)
-        self.drop_events();
         let between = std::mem::replace(&mut self.between_calls, false);
         self.begin_call(vec![self.tab, asked.tab]);
         if let Some(call) = &mut self.call {
             call.alone = true;
         }
-        self.on_page(asked.tab, |page| page.resolve_held(approve));
+        let own = self.on_page(asked.tab, |page| {
+            page.resolve_held(approve).then(|| page.take_last_event())
+        });
+        let events: Vec<PolicyEvent> = own.flatten().flatten().into_iter().collect();
         self.serve_tabs();
-        // (Nor is it the next call's.)
-        let events = self.state.0.take_agent_events(asked.tab);
         self.call = None;
         self.set_between_calls(between);
         let went = |event: &PolicyEvent| event.decision == PolicyDecision::Approved;

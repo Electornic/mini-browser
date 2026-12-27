@@ -30,7 +30,7 @@ const FORM: &str = "<form action='/sent'><input id=q name=q value=x><button>Send
 
 /// `pages`: what is at each path (`>/there`: sent on there); after a `|`, how
 /// many ms it takes. Every request is noted with its cookies.
-fn serve(pages: &'static [(&str, &str)]) -> (String, Arc<Mutex<Vec<String>>>) {
+pub(crate) fn serve(pages: &'static [(&str, &str)]) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));

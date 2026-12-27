@@ -2129,6 +2129,12 @@ impl Worker {
         alone.or(self.parked.as_ref().map(|p| p.since.max(p.asked)))
     }
 
+    /// When that question was put to the person first.
+    pub fn asked_at(&self) -> Option<std::time::Instant> {
+        let alone = self.alone.as_ref().map(|alone| alone.asked);
+        alone.or(self.parked.as_ref().map(|p| p.asked))
+    }
+
     // Before an action: what the session log needs to know about it.
     fn begin_step(&mut self, request: &Request) -> StepContext {
         if self.log.is_none() {
