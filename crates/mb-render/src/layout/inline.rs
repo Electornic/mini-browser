@@ -1049,6 +1049,10 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
     // are clamped the same way.
     let natural = match &node.node_type {
         _ if let Some(width) = super::min_content::auto_field_width(node) => width,
+        // (A player of a percentage is one that says no width here.)
+        _ if super::min_content::is_player(node) && super::has_percent(node, "width") => {
+            super::min_content::own_width_of_a_picture(node)
+        }
         // Comments never reach the styled tree (style_tree_inner skips them).
         NodeType::Comment(_) | NodeType::DocumentFragment => 0.0,
         // CSS-collapsed character count: runs of whitespace render as a
@@ -1715,9 +1719,17 @@ pub(super) fn width_at_its_height(
                 inline_block_shrink_to_fit_width(node, super::MAX_CONTENT_WIDTH)
             })
         };
-        let natural = match super::definite_height(node) {
-            Some(_) => natural(super::containing_block_height()),
-            None => natural(Some(height)),
+        let natural = match node.value("height") {
+            Some(Value::Length(share, Unit::Percent)) if *share > 0.0 => {
+                let edges = ["border", "padding"].map(|name| edge_sizes(node, name, 0.0));
+                let edges = edges.iter().map(|it| it.top + it.bottom).sum::<f32>();
+                let edges = match super::properties::is_border_box(node) {
+                    true => edges,
+                    false => 0.0,
+                };
+                natural(Some((height + edges) * 100.0 / share))
+            }
+            _ => natural(Some(height)),
         };
         with_containing_block_height(Some(height), || {
             width_by_shares(node, available_width, natural)
@@ -1729,6 +1741,7 @@ pub(super) fn width_at_its_height(
     let grows = super::flex::flex_grow(node) > 0.0;
     let starts_px =
         matches!(node.value("flex-basis"), Some(Value::Length(_, unit)) if *unit != Unit::Percent);
+    let starts_low = !matches!(node.value("flex-basis"), None | Some(Value::Keyword(_)));
     // (Where its column has none, one that grows is no wider than that: it may be
     // all that is in it.)
     let fits = |width: f32| {
@@ -1738,13 +1751,18 @@ pub(super) fn width_at_its_height(
         width + edges <= available_width + 0.01
     };
     if let Some(width) = super::properties::width_by_its_ratio(node, height, available_width) {
-        let counts = is_tall || starts_px || grows && fits(width);
+        // (One that is as tall as what is in it isn't as wide as that where it
+        // has no room for it.)
+        let is_flexed = grows || starts_low;
+        let counts = match is_tall {
+            true => is_flexed || fits(width),
+            false => starts_px || grows && fits(width),
+        };
         return counts.then(|| super::clamp_width(node, width, available_width));
     }
     // (One that is as tall as what is in it has no share for that.)
-    let starts_low = !matches!(node.value("flex-basis"), None | Some(Value::Keyword(_)));
     match grows || starts_low {
-        true => by_shares().filter(|width| is_tall || starts_px || grows && fits(*width)),
+        true => by_shares().filter(|_| is_tall || starts_px),
         false => None,
     }
 }
@@ -1793,7 +1811,7 @@ fn width_by_shares(node: &StyledNode, available_width: f32, natural: f32) -> Opt
 }
 
 /// Whether a percentage of its container's height makes `node` as wide as it is.
-fn is_wide_by_a_share(node: &StyledNode) -> bool {
+pub(super) fn is_wide_by_a_share(node: &StyledNode) -> bool {
     super::has_percent(node, "height")
         && super::aspect_ratio(node).is_some()
         && length_like(node, "width").is_none()

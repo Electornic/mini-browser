@@ -256,10 +256,15 @@ pub(super) fn layout_flex_children(
         }
     }
     // One is no lower than what is in it where that has no height to be a share of.
+    // (One that is as wide as its column or says a width is that wide anyway.)
     if direction == FlexDirection::Column && !in_intrinsic_probe() {
         for &(i, child) in &in_flow {
             if least_heights[i] > 0.0
                 && super::definite_height(child).is_none()
+                && length_like(child, "width").is_none()
+                && !super::fills_its_room_in(child, content_width)
+                && (!matches!(align_self(child, align), AlignItems::Stretch)
+                    || has_auto_cross_margin(child, direction))
                 && super::inline::is_wide_by_shares(child)
             {
                 let natural = super::with_containing_block_height(None, || {

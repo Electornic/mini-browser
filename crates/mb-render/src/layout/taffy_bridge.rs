@@ -756,6 +756,12 @@ struct NodeBoundary {
     fits_in_column: std::cell::Cell<bool>,
     /// Whether its column gives it a height to go by (css-flexbox §9.8).
     in_tall_column: std::cell::Cell<bool>,
+    /// Whether a percentage of its height is `auto`: its column is as tall as
+    /// what is in it.
+    is_no_share: std::cell::Cell<bool>,
+    /// Whether what is around it gets its width from how tall that is
+    /// ([`Wants::Height`]).
+    is_seen_share: std::cell::Cell<bool>,
     /// Whether taffy doesn't know its limits ([`leave_limits_to_the_leaf`]).
     limits_itself: std::cell::Cell<bool>,
     /// The px side padding and borders that taffy knows of and adds to its
@@ -816,6 +822,8 @@ impl NodeBoundary {
             in_fitted_row: std::cell::Cell::new(false),
             fits_in_column: std::cell::Cell::new(false),
             in_tall_column: std::cell::Cell::new(false),
+            is_no_share: std::cell::Cell::new(false),
+            is_seen_share: std::cell::Cell::new(false),
             limits_itself: std::cell::Cell::new(false),
             edges_beside: std::cell::Cell::new(0.0),
             in_grid: IN_GRID.get(),
@@ -960,6 +968,13 @@ impl NodeBoundary {
             return None;
         };
         if holds_a_player(node) {
+            return Some(room);
+        }
+        // (How wide a share of a height makes it isn't known here.)
+        if !self.fits_in_column.get()
+            && !self.is_seen_share.get()
+            && super::inline::is_wide_by_a_share(node)
+        {
             return Some(room);
         }
         // (As the legacy layout has it: `legacy_width`.)
@@ -1344,22 +1359,38 @@ pub(super) fn layout_via_taffy(
         while widen_to_content(&mut tree, &mut rooms, &[], &fitted, &mut nodes) {
             compute(&mut tree)?;
         }
+        fitted.rooms = inner_rooms.iter().map(|(id, _)| *id).collect();
+        let by_height: Vec<_> = wanted
+            .iter()
+            .filter_map(|(id, wants)| match wants {
+                Wants::Height(least, is_tall) => Some((*id, *least, *is_tall)),
+                _ => None,
+            })
+            .collect();
         loop {
-            let changed = hold_by_container(&mut tree, &mut held, &mut fitted, false)
+            let changed = hold_by_container(&mut tree, &mut held, &mut fitted, Hold::Shares)
                 || widen_to_content(&mut tree, &mut wanted, &held, &fitted, &mut nodes)
-                || hold_by_container(&mut tree, &mut held, &mut fitted, true);
+                || hold_by_container(&mut tree, &mut held, &mut fitted, Hold::Settled);
             if !changed {
                 break;
             }
             compute(&mut tree)?;
         }
         // (One may need holding once what is around it says its width.)
-        while hold_by_container(&mut tree, &mut held, &mut fitted, false)
-            || hold_by_container(&mut tree, &mut held, &mut fitted, true)
-            || fix_fitted_widths(&mut tree, &fitted, &inner_rooms)
-            || widen_to_content(&mut tree, &mut inner_rooms, &[], &fitted, &mut nodes)
-            || fix_fitted_widths(&mut tree, &fitted, &[])
-        {
+        loop {
+            let changed = hold_by_container(&mut tree, &mut held, &mut fitted, Hold::Shares)
+                || hold_by_container(&mut tree, &mut held, &mut fitted, Hold::Settled)
+                || fix_fitted_widths(&mut tree, &fitted, &inner_rooms)
+                || widen_to_content(&mut tree, &mut inner_rooms, &[], &fitted, &mut nodes)
+                || fix_fitted_widths(&mut tree, &fitted, &[])
+                || hold_by_container(&mut tree, &mut held, &mut fitted, Hold::All);
+            if !changed {
+                break;
+            }
+            fitted.rooms = inner_rooms.iter().map(|(id, _)| *id).collect();
+            compute(&mut tree)?;
+        }
+        if narrow_by_height(&mut tree, &by_height, &mut nodes) {
             compute(&mut tree)?;
         }
         Some(())
@@ -1411,6 +1442,10 @@ fn measure_boundary(
     let Some(boundary) = ctx else {
         return Size::ZERO;
     };
+    let containing = Size {
+        height: containing.height.filter(|_| !boundary.is_no_share.get()),
+        ..containing
+    };
     if let BoundaryContent::Natural(size, least) = &boundary.content {
         return Size {
             width: known.width.unwrap_or(match avail.width {
@@ -1420,15 +1455,30 @@ fn measure_boundary(
             height: known.height.unwrap_or(size.height),
         };
     }
-    // How wide does what is around the leaf get? As wide as its content. (A
-    // player of a percentage takes the room.)
+    // How wide does what is around the leaf get? As wide as its content, or its
+    // lines. (A player of a percentage takes the room.)
     // (Its own height may be so much of the one around it.)
     let answer = with_containing_block_height(containing.height, || {
         match (&boundary.content, avail.width) {
-            (BoundaryContent::InlineRun { children, .. }, AvailableSpace::Definite(room))
-                if fits =>
-            {
-                children.iter().any(is_or_holds_a_player).then_some(room)
+            (
+                BoundaryContent::InlineRun {
+                    children, indent, ..
+                },
+                AvailableSpace::Definite(room),
+            ) if fits => {
+                // (As how wide a share of a height makes it isn't known here.)
+                let takes_all = |child: &StyledNode| {
+                    is_or_holds_a_player(child) || super::inline::is_wide_by_a_share(child)
+                };
+                Some(match children.iter().any(takes_all) {
+                    true => room,
+                    false => {
+                        let indent = indent_px(indent, room);
+                        let widest = max_content_width_of_lines(children, indent);
+                        let least = super::min_content::lines_min(children, indent, 0.0);
+                        widest.min(room).max(least)
+                    }
+                })
             }
             (BoundaryContent::Node(node), AvailableSpace::Definite(room))
                 if fits
@@ -1816,6 +1866,8 @@ struct Fitted {
     /// Those with a part that is so much of their width, and how wide they
     /// are where they have room for that ([`widen_to_content`]).
     wanted: Vec<(NodeId, Wants)>,
+    /// Those that are yet to fill their room ([`Wants::Room`]).
+    rooms: std::collections::HashSet<NodeId>,
 }
 
 /// How wide the border box of one of [`Fitted::wanted`] is where it has room.
@@ -2042,13 +2094,10 @@ fn widen_to_content(
                 let Some(node) = nodes.get(tree, id) else {
                     continue;
                 };
-                let (padding, border) = (own.padding, own.border);
-                let vertical = padding.top + padding.bottom + border.top + border.bottom;
-                let height = own.size.height - vertical;
-                let width = with_containing_block_height(Some(height), || {
-                    super::inline::width_at_its_height(node, container, height, is_tall)
-                });
-                let width = width.map_or(0.0, |width| width + side_edges(own) - edges);
+                let width = width_by_height(node, own, container, is_tall);
+                // (All the room, where nothing says how tall it is.)
+                let width =
+                    width.map_or(container - beside, |width| width + side_edges(own) - edges);
                 // (That has its limits in it.)
                 if max.tag() == taffy::CompactLength::LENGTH_TAG && width > max.value() {
                     style.max_size.width = LengthPercentageAuto::length(width);
@@ -2247,6 +2296,51 @@ fn keep_shares(
     }
 }
 
+/// The content width of `node`, laid out as `own`, that a share of its height
+/// makes ([`Wants::Height`]).
+fn width_by_height(
+    node: &StyledNode,
+    own: &taffy::Layout,
+    container: f32,
+    is_tall: bool,
+) -> Option<f32> {
+    let (padding, border) = (own.padding, own.border);
+    let vertical = padding.top + padding.bottom + border.top + border.bottom;
+    let height = own.size.height - vertical;
+    with_containing_block_height(Some(height), || {
+        super::inline::width_at_its_height(node, container, height, is_tall)
+    })
+}
+
+/// Makes those that got their width from their height narrower where they are
+/// lower now: something beside them got more lines. `false` where none is.
+fn narrow_by_height(
+    tree: &mut TaffyTree<NodeBoundary>,
+    by_height: &[(NodeId, f32, bool)],
+    nodes: &mut StyledNodes,
+) -> bool {
+    let mut changed = false;
+    for &(id, least, is_tall) in by_height {
+        let (Ok(own), Ok(mut style)) = (tree.layout(id), tree.style(id).cloned()) else {
+            continue;
+        };
+        let (Some(node), Some(container)) = (nodes.get(tree, id), container_width(tree, id)) else {
+            continue;
+        };
+        let width = width_by_height(node, own, container, is_tall);
+        let edges = match style.box_sizing {
+            BoxSizing::BorderBox => side_edges(own),
+            BoxSizing::ContentBox => 0.0,
+        };
+        let width = width.map(|width| (width + edges).max(least));
+        if let Some(width) = width.filter(|width| *width + 0.5 < width_of(&style, own)) {
+            style.size.width = Dimension::length(width);
+            changed |= tree.set_style(id, style).is_ok();
+        }
+    }
+    changed
+}
+
 /// The width of `layout` as `style` says one.
 fn width_of(style: &Style, layout: &taffy::Layout) -> f32 {
     match style.box_sizing {
@@ -2355,6 +2449,16 @@ fn too_wide(tree: &TaffyTree<NodeBoundary>, held: &[Held]) -> Vec<NodeId> {
         .collect()
 }
 
+/// What of those that need less room [`hold_by_container`] holds.
+#[derive(Clone, Copy, PartialEq)]
+enum Hold {
+    /// Those that a percentage holds.
+    Shares,
+    /// Those too that get so many px, where what is around them has its width.
+    Settled,
+    All,
+}
+
 /// Gives the outermost of `held` that need more than their container is wide
 /// just that. `false` where none does.
 /// Those that say a percentage for that are added to those of `fitted`.
@@ -2362,10 +2466,25 @@ fn hold_by_container(
     tree: &mut TaffyTree<NodeBoundary>,
     held: &mut Vec<Held>,
     fitted: &mut Fitted,
-    in_px_too: bool,
+    which: Hold,
 ) -> bool {
     use std::collections::{HashMap, HashSet};
-    let too_wide = too_wide(tree, held);
+    let mut too_wide = too_wide(tree, held);
+    if which == Hold::Settled {
+        // (Those in one that is yet to fill its room, or is so much of what its
+        // container was before, have less than it seems.)
+        let is_settled = |id: NodeId| {
+            let is_share = tree.style(id).is_ok_and(|style| {
+                style.size.width.into_raw().tag() == taffy::CompactLength::PERCENT_TAG
+            });
+            let own = tree.layout(id).map_or(0.0, |own| own.size.width);
+            !fitted.rooms.contains(&id)
+                && !(is_share && container_width(tree, id).is_some_and(|room| own > room + 0.5))
+        };
+        too_wide.retain(|id| {
+            std::iter::successors(tree.parent(*id), |above| tree.parent(*above)).all(is_settled)
+        });
+    }
     let ids: HashSet<NodeId> = too_wide.iter().copied().collect();
     let mut items = HashMap::new();
     for item in held.iter() {
@@ -2447,7 +2566,7 @@ fn hold_by_container(
         }
         done.insert(*id);
     }
-    if changed || !in_px_too {
+    if changed || which == Hold::Shares {
         held.retain(|item| !done.contains(&item.id));
         return changed;
     }
@@ -2469,20 +2588,33 @@ thread_local! {
     /// Whether the node that [`build_taffy_node`] is at is as wide as its
     /// content, up to the room there is ([`fits_its_content`]).
     static IS_FITTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether one around that node is.
+    static IN_FITTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether its container gives that node a height to go by, too
     /// ([`gets_its_height`]).
-    static IS_TALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static IS_TALL: std::cell::Cell<Tall> = const { std::cell::Cell::new(Tall::No) };
 }
 
-/// Puts [`IN_GRID`], [`IS_FITTED`] and [`IS_TALL`] back, also where the tree is
-/// given up.
-struct RestoreInGrid(bool, bool, bool);
+/// Whether a box has a height for what is in it to go by.
+#[derive(Clone, Copy, PartialEq)]
+enum Tall {
+    No,
+    /// Only for what is a share of it: that of a row or a grid, which what is in
+    /// it can make higher.
+    ForShares,
+    Yes,
+}
+
+/// Puts [`IN_GRID`], [`IS_FITTED`], [`IS_TALL`] and [`IN_FITTED`] back, also where
+/// the tree is given up.
+struct RestoreInGrid(bool, bool, Tall, bool);
 
 impl Drop for RestoreInGrid {
     fn drop(&mut self) {
         IN_GRID.set(self.0);
         IS_FITTED.set(self.1);
         IS_TALL.set(self.2);
+        IN_FITTED.set(self.3);
     }
 }
 
@@ -2497,14 +2629,19 @@ fn gets_its_height(node: &StyledNode, child: &StyledNode) -> bool {
     if super::flex::is_column_flex(node) {
         return true;
     }
-    let is_row = super::flex::is_flex_container(node) && !super::flex::wraps(node);
     let align = align_self_value(child).or_else(|| align_items_value(node));
-    (is_row || super::grid::is_grid_container(node))
+    (super::flex::is_flex_container(node) || super::grid::is_grid_container(node))
         && align.is_none_or(AlignItems::is_stretch_or_normal)
         && !says_a_length(child, "height")
         && ["margin-top", "margin-bottom"]
             .iter()
             .all(|name| keyword(child.value(name)) != Some("auto"))
+}
+
+/// Whether the box of `node` is taller than the `height` it says.
+fn has_a_taller_box(node: &StyledNode) -> bool {
+    let edges = ["padding", "border"].map(|name| edge_sizes(node, name, 1.0));
+    !super::properties::is_border_box(node) && edges.iter().any(|it| it.top + it.bottom > 0.0)
 }
 
 /// Whether an item of a column is as wide as that, whatever is in it (and its
@@ -2515,6 +2652,10 @@ fn is_stretched(column: &StyledNode, child: &StyledNode) -> bool {
     align.is_none_or(AlignItems::is_stretch_or_normal)
         && !is_auto("margin-left")
         && !is_auto("margin-right")
+}
+
+fn says_a_px_width(node: &StyledNode) -> bool {
+    length_like(node, "width").is_some_and(|width| !width.has_percent())
 }
 
 fn says_a_length(node: &StyledNode, name: &str) -> bool {
@@ -2575,7 +2716,32 @@ fn is_tall_by_its_width(node: &StyledNode) -> bool {
     NAMES.iter().any(|name| has_percent(node, name))
         || matches!(node.value("aspect-ratio"), Some(Value::Number(_)))
             && !says_a_length(node, "width")
+        || has_float(node)
+        || has_lines_of_boxes(node)
         || node.children.iter().any(is_tall_by_its_width)
+}
+
+/// Whether how many of its items are beside each other is up to its width.
+fn has_lines_of_boxes(node: &StyledNode) -> bool {
+    super::flex::is_flex_container(node) && super::flex::wraps(node)
+        || super::grid::is_grid_container(node)
+            && matches!(node.value("grid-template-columns"),
+                Some(Value::TrackList(list)) if list.auto_repeat.is_some())
+}
+
+/// [`is_tall_by_its_width`] of a box that taffy lays out, without what is in it
+/// and what taffy's style says ([`says_a_percentage`]).
+fn is_box_tall_by_its_width(node: &StyledNode) -> bool {
+    let edges = [
+        "margin-top",
+        "margin-bottom",
+        "padding-top",
+        "padding-bottom",
+    ];
+    edges.iter().any(|name| has_percent(node, name))
+        || matches!(node.value("aspect-ratio"), Some(Value::Number(_)))
+            && !says_a_length(node, "width")
+        || has_lines_of_boxes(node)
 }
 
 fn has_a_percent_width_in(node: &StyledNode) -> bool {
@@ -2675,6 +2841,7 @@ fn fit_item(
                 HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
             }
         }
+        want_shares_of_its_height(tree, child, id);
         return Some(());
     }
     let is_row = !in_grid && super::flex::is_flex_container(child) && is_row_flex(child);
@@ -2731,24 +2898,7 @@ fn fit_item(
             FITTED.with_borrow_mut(|fitted| fitted.wanted.push((id, wants)));
         }
     }
-    if is_native_block(child)
-        && display_value(child) != Display::Grid
-        && !has_percent(child, "max-width")
-        && super::inline::is_wide_by_shares(child)
-    {
-        let is_tall = IS_TALL.get() || says_a_length(child, "height");
-        FITTED.with_borrow_mut(|fitted| {
-            let known = fitted.wanted.last_mut().filter(|(it, _)| *it == id);
-            match known {
-                Some((_, wants)) => {
-                    if let Wants::Px(least) = *wants {
-                        *wants = Wants::Height(least, is_tall);
-                    }
-                }
-                None => fitted.wanted.push((id, Wants::Height(0.0, is_tall))),
-            }
-        });
-    }
+    want_shares_of_its_height(tree, child, id);
     // (How wide its room is isn't known here.)
     let share = match child.value("max-width") {
         Some(Value::Length(share, Unit::Percent)) => Some(share / 100.0),
@@ -2770,6 +2920,34 @@ fn fit_item(
         HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
     }
     Some(())
+}
+
+/// Has `child`, an item that fits its content, get as wide as what is a share
+/// of its height in it, once that is known.
+fn want_shares_of_its_height(tree: &TaffyTree<NodeBoundary>, child: &StyledNode, id: NodeId) {
+    if !is_native_block(child)
+        || display_value(child) == Display::Grid
+        || !super::inline::is_wide_by_shares(child)
+    {
+        return;
+    }
+    for inside in tree.children(id).into_iter().flatten() {
+        if let Some(leaf) = tree.get_node_context(inside) {
+            leaf.is_seen_share.set(true);
+        }
+    }
+    let is_tall = IS_TALL.get() != Tall::No || says_a_length(child, "height");
+    FITTED.with_borrow_mut(|fitted| {
+        let known = fitted.wanted.last_mut().filter(|(it, _)| *it == id);
+        match known {
+            Some((_, wants)) => {
+                if let Wants::Px(least) = *wants {
+                    *wants = Wants::Height(least, is_tall);
+                }
+            }
+            None => fitted.wanted.push((id, Wants::Height(0.0, is_tall))),
+        }
+    });
 }
 
 /// Whether a minimum of `child` would be all that it gets: how wide does a
@@ -3006,7 +3184,10 @@ fn build_taffy_node(
         // What is in these is no child of theirs: a page, a label.
         // (A field of a percentage is as wide as one that says no width where
         // its container is as wide as what is in it, CSS Sizing 3 §5.2.1.)
-        let field = has_percent(node, "width")
+        let is_auto = has_percent(node, "width")
+            || matches!(node.value("width"), Some(Value::Keyword(_)))
+                && keyword(node.value("width")) != Some("max-content");
+        let field = is_auto
             .then(|| super::min_content::auto_field_width(node))
             .flatten()
             .or_else(|| {
@@ -3017,7 +3198,7 @@ fn build_taffy_node(
                             && child.children.is_empty()
                 };
                 (super::min_content::is_player(node)
-                    && has_percent(node, "width")
+                    && is_auto
                     && node.children.iter().all(is_empty))
                 .then(|| super::min_content::own_width_of_a_picture(node))
             });
@@ -3040,8 +3221,12 @@ fn build_taffy_node(
         let in_grid = IN_GRID.get();
         IN_GRID.set(in_grid || display_value(node) == Display::Grid);
         let is_fitted = IS_FITTED.get();
-        let _restore = RestoreInGrid(in_grid, is_fitted, IS_TALL.get());
-        let is_tall = children_height.is_some() || IS_TALL.get();
+        let in_fitted = IN_FITTED.get();
+        let _restore = RestoreInGrid(in_grid, is_fitted, IS_TALL.get(), in_fitted);
+        let tall = match children_height {
+            Some(_) => Tall::Yes,
+            None => IS_TALL.get(),
+        };
         let in_auto_columns = if super::grid::is_grid_container(node) {
             super::grid::items_in_auto_columns(node)
         } else {
@@ -3053,13 +3238,27 @@ fn build_taffy_node(
                 BlockChild::Single(i) => {
                     let child = &node.children[i];
                     IS_FITTED.set(fits_its_content(node, child, is_fitted));
-                    IS_TALL.set((is_tall || says_its_rows(node)) && gets_its_height(node, child));
+                    IN_FITTED.set(IS_FITTED.get() || in_fitted && !says_a_px_width(child));
+                    IS_TALL.set(match tall {
+                        _ if !gets_its_height(node, child) => Tall::No,
+                        // (Of a row that wraps it is a line's height.)
+                        _ if is_row_flex(node) && super::flex::wraps(node) => Tall::ForShares,
+                        _ if says_its_rows(node) => Tall::Yes,
+                        // (What is stretched in a row or a grid has a height in
+                        // the end, css-flexbox §9.4, step 11.)
+                        Tall::No if !super::flex::is_column_flex(node) => Tall::ForShares,
+                        tall => tall,
+                    });
                     let id = with_containing_block_height(children_height, || {
                         super::reuse::below(node, || build_taffy_node(tree, child, block_flow))
                     })?;
                     let is_fitted_child = IS_FITTED.get() && is_native_block(child);
-                    let is_as_tall_as_wide =
-                        IS_FITTED.get() && !is_fitted_child && is_tall_by_its_width(child);
+                    let is_as_tall_as_wide = (IS_FITTED.get()
+                        || in_fitted && !says_a_px_width(child))
+                        && match is_native_block(child) {
+                            true => is_box_tall_by_its_width(child),
+                            false => is_tall_by_its_width(child),
+                        };
                     fit_item(tree, node, child, id, children_height)?;
                     // What a percentage makes narrower holds no column wide.
                     if super::grid::is_grid_container(node)
@@ -3083,13 +3282,25 @@ fn build_taffy_node(
                         let fills = with_containing_block_height(children_height, || {
                             fills_a_block(boundary)
                         });
-                        boundary.fits_in_column.set(fits && fills);
-                        boundary.in_tall_column.set(is_tall);
+                        let is_table = super::table::is_table_container(child)
+                            && matches!(child.value("width"), None | Some(Value::Keyword(_)));
+                        boundary.fits_in_column.set(fits && (fills || is_table));
+                        boundary.in_tall_column.set(tall == Tall::Yes);
+                        let is_share = is_column && super::inline::is_wide_by_a_share(child);
+                        let is_no_share = is_share && fits && tall == Tall::No;
+                        boundary
+                            .is_no_share
+                            .set(is_no_share && !super::inline::is_replaced(child));
                         // (Else it starts as tall as what is in it, and the next
                         // one with it.)
+                        // (A picture may be no share: its own size counts, too.)
                         if is_column
                             && fits
+                            && tall != Tall::No
                             && aspect_ratio(child).is_some()
+                            && !super::inline::is_replaced(child)
+                            && !says_a_length(child, "max-height")
+                            && !has_a_taller_box(child)
                             && matches!(child.value("flex-basis"), None | Some(Value::Keyword(_)))
                             && let Some(Value::Length(share, Unit::Percent)) = child.value("height")
                             && let Ok(mut style) = tree.style(id).cloned()

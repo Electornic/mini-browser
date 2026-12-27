@@ -5956,6 +5956,92 @@ fn a_cut_off_column_squeezes_only_what_scrolls() {
             assert!(close(b.y, height), "{item}: {b:?}");
         }
     }
+    // So it does where the item has a limit that is a percentage or fits its
+    // content, and one that is lower for what is beside it is narrower.
+    for (item, below, size) in [
+        (
+            "flex: 1; max-width: 100%",
+            "<p id=b style=\"height: 20px\"></p>",
+            180.0,
+        ),
+        (
+            "flex: 1; max-width: 90%; min-height: 0",
+            "<p id=b style=\"height: 20px\"></p>",
+            180.0,
+        ),
+        (
+            "flex: 1; min-height: 0; width: fit-content",
+            "<p id=b style=\"height: 20px\"></p>",
+            180.0,
+        ),
+        (
+            "flex: 1; min-height: 0",
+            "<div id=b><p style=\"width: 50%\"><i class=s></i> <i class=s></i> <i class=s></i></p></div>",
+            140.0,
+        ),
+    ] {
+        let html = format!(
+            "<div style=\"display: flex; flex-direction: column; align-items: center; width: 300px; height: 200px\"><div id=t style=\"{item}\">{square}</div>{below}</div>"
+        );
+        let css = "* { margin: 0 } .s { display: inline-block; vertical-align: top; width: 100px; height: 20px }";
+        let layout = lay_out(&html, css);
+        let [t, a, b] = ["t", "a", "b"].map(|id| rects(&layout, id)[0]);
+        assert!(
+            close(t.width, size) && close(a.width, size),
+            "{item}: {t:?} {a:?}"
+        );
+        assert!(close(b.y, size), "{item}: {b:?}");
+    }
+    // One that is deeper in the item keeps the room there is, as nothing would
+    // be left of it else.
+    let html = "<div style=\"display: flex; flex-direction: column; align-items: center; width: 300px; height: 200px\"><div id=t style=\"flex: 1\"><div style=\"height: 100%\"><i id=a style=\"display: block; height: 100%; aspect-ratio: 1\"></i></div></div></div>";
+    assert!(rects(&lay_out(html, "* { margin: 0 }"), "a")[0].width >= 200.0);
+    // Or from what is beside it. In a column that is as tall as what is in it a
+    // box is no share of that.
+    let tall = "<p style=\"width: 20px; height: 200px\"></p>";
+    for (row, beside, size) in [
+        ("display: flex", tall, 100.0),
+        ("display: flex; flex-wrap: wrap", tall, 100.0),
+        ("display: block; max-height: 200px", "", 10.0),
+    ] {
+        let html = format!(
+            "<div style=\"{row}; width: 300px\">{beside}<div style=\"display: flex; flex-direction: column; align-items: center\"><div id=t style=\"height: 50%; aspect-ratio: 1\"><p style=\"width: 10px; height: 10px\"></p></div><p id=b style=\"height: 20px; width: 10px\"></p></div></div>"
+        );
+        let layout = lay_out(&html, "* { margin: 0 }");
+        let (t, b) = (rects(&layout, "t")[0], rects(&layout, "b")[0]);
+        assert!(
+            close(t.width, size) && close(b.y, size),
+            "{row}: {t:?} {b:?}"
+        );
+    }
+    // A `max-height` holds a box that is a share of the column, and a picture in
+    // a column with no height of its own is no share of it.
+    for (column, item, height) in [
+        (
+            "height: 200px",
+            "<div id=a style=\"height: 80%; max-height: 50px; aspect-ratio: 1\"></div>",
+            50.0,
+        ),
+        (
+            "",
+            "<canvas id=a width=40 height=40 style=\"display: block; height: 100%\"></canvas>",
+            40.0,
+        ),
+    ] {
+        let html = format!(
+            "<div style=\"display: flex\"><div style=\"display: flex; flex-direction: column; align-items: center; {column}\">{item}<p id=b style=\"width: 10px; height: 10px\"></p></div></div>"
+        );
+        let b = rects(&lay_out(&html, "* { margin: 0 }"), "b")[0];
+        assert!(close(b.y, height), "{item}: {b:?}");
+    }
+    // Where only a `max-height` holds the column, an item that is as wide as that
+    // is as tall as its square, whatever its content would be by itself.
+    let html = format!(
+        "<div style=\"display: flex; flex-direction: column; width: 300px; max-height: 200px; overflow: auto\"><div style=\"flex: 1\">{square}</div><p id=b style=\"height: 20px\"></p></div>"
+    );
+    for layout in both_ways(&html, "* { margin: 0 }") {
+        assert!(close(rects(&layout, "b")[0].y, 300.0));
+    }
     // The column may have its height from its own, or from a row.
     for (row, column) in [
         (
@@ -5964,6 +6050,7 @@ fn a_cut_off_column_squeezes_only_what_scrolls() {
         ),
         ("display: flex; height: 200px", "flex: 1"),
         ("display: flex; min-height: 200px", "flex: 1"),
+        ("display: grid; grid-template-rows: 200px", ""),
     ] {
         let html = format!(
             "<div style=\"{row}; width: 300px\"><div style=\"{column}; display: flex; flex-direction: column; align-items: center\"><div id=t style=\"height: 80%; aspect-ratio: 1\"></div><p id=b style=\"height: 20px; width: 10px\"></p></div></div>"
@@ -7720,5 +7807,78 @@ fn padded_percent_columns_are_beside_each_other() {
             close(a.width, theirs.0.width) && close(b.x, theirs.1.x),
             "{html}: {ours:?} {theirs:?}"
         );
+    }
+}
+
+#[test]
+fn a_box_with_lines_and_blocks_is_as_wide_as_they_are() {
+    let css = "* { margin: 0; box-sizing: border-box; font-size: 10px } .s { display: inline-block; width: 60px; height: 20px } p { width: 40px; height: 10px } td { padding: 0 } table { border-spacing: 0 }";
+    let s = "<i class=s></i>";
+    for (content, width) in [
+        (format!("{s}<p></p>"), 60.0),
+        (format!("<p></p>{s}{s}"), 120.0),
+        (format!("{s}<br>{s}{s}<p></p>"), 120.0),
+        // Up to the room there is.
+        (format!("{}<p></p>", s.repeat(6)), 300.0),
+        ("<p></p><input style=\"width: 100%\">".to_string(), 160.0),
+        ("<p></p><input style=\"width: auto\">".to_string(), 160.0),
+        (
+            "<p></p><video style=\"width: 100%; height: 20px\"></video>".to_string(),
+            300.0,
+        ),
+    ] {
+        for around in [
+            "<div style=\"display: flex; flex-direction: column; align-items: center; width: 300px\"><div id=t>",
+            "<div style=\"display: flex; flex-direction: column; width: 300px\"><div id=t style=\"margin: 0 auto\">",
+        ] {
+            let html = format!("{around}{content}</div></div>");
+            for layout in both_ways(&html, css) {
+                let t = rects(&layout, "t")[0];
+                let fits = close(t.width, width) && close(t.x, (300.0 - width) / 2.0);
+                assert!(fits, "{html}: {t:?}");
+            }
+        }
+    }
+    // So is a table, and it is in its place.
+    let html = "<div style=\"display: grid; width: 300px\"><div id=t style=\"display: flex; flex-direction: column; align-items: center; margin: 0 auto; max-width: 200px\"><table><tr><td id=a><i class=s></i></td></tr></table><p></p></div></div>";
+    let layout = lay_out(html, css);
+    let (t, a) = (rects(&layout, "t")[0], rects(&layout, "a")[0]);
+    assert!(close(t.x, 120.0) && close(t.width, 60.0), "{t:?}");
+    assert!(close(a.x, 120.0), "{a:?}");
+}
+
+#[test]
+fn a_fitted_box_is_as_tall_as_its_last_width_makes_it() {
+    let css = "* { margin: 0; box-sizing: border-box } h2 { width: 100px; height: 20px } .c { height: 10px }";
+    let cells = "<div class=c></div>".repeat(4);
+    let square = "<div style=\"aspect-ratio: 1\"></div>";
+    for (content, height) in [
+        (
+            format!(
+                "<div style=\"display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr))\">{cells}</div>"
+            ),
+            60.0,
+        ),
+        (
+            format!(
+                "<div style=\"display: grid; grid-template-columns: 1fr 1fr\">{square}{square}</div>"
+            ),
+            70.0,
+        ),
+        (
+            "<div><div style=\"padding-top: 50%\"></div></div>".to_string(),
+            70.0,
+        ),
+    ] {
+        let html = format!(
+            "<div style=\"display: flex; flex-direction: column; align-items: center; width: 1000px\"><section id=t style=\"display: flex; flex-direction: column\"><h2></h2>{content}</section><p id=b></p></div>"
+        );
+        let layout = lay_out(&html, css);
+        let (t, b) = (rects(&layout, "t")[0], rects(&layout, "b")[0]);
+        assert!(
+            close(t.width, 100.0) && close(t.height, height),
+            "{html}: {t:?}"
+        );
+        assert!(close(b.y, height), "{html}: {b:?}");
     }
 }
