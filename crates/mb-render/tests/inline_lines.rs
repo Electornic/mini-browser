@@ -8804,11 +8804,11 @@ fn what_is_in_a_flex_link_or_button_is_where_it_is_in_its_box() {
         ),
         // Up and down, too, whatever is in the item.
         (
-            format!("<a style=\"display: grid\"><img height=100 width=300 style=\"grid-area: 1/1\"><div id=t style=\"grid-area: 1/1; place-self: center\"><p>Name</p></div></a>"),
+            "<a style=\"display: grid\"><img height=100 width=300 style=\"grid-area: 1/1\"><div id=t style=\"grid-area: 1/1; place-self: center\"><p>Name</p></div></a>".into(),
             [(300.0 - name) / 2.0, 40.0, name, 20.0],
         ),
         (
-            format!("<a style=\"display: grid; align-items: end; justify-items: right\"><img height=100 width=300 style=\"grid-area: 1/1\"><div id=t style=\"grid-area: 1/1\">Name</div></a>"),
+            "<a style=\"display: grid; align-items: end; justify-items: right\"><img height=100 width=300 style=\"grid-area: 1/1\"><div id=t style=\"grid-area: 1/1\">Name</div></a>".into(),
             [300.0 - name, 80.0, name, 20.0],
         ),
         // A `<video>` gets no wider than the room there is.
