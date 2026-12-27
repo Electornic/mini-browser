@@ -3747,8 +3747,8 @@ fn a_grid_column_has_room_for_what_its_items_say() {
             "<div style=\"display: flex\"><p style=\"flex: 1\">Text</p><div id=g style=\"display: grid; grid-auto-flow: column; {style}\">{links}</div></div>"
         );
         for layout in both_ways(&html, "") {
-            let links = texts(&layout).split_off(1);
-            let widths = links.iter().map(|(_, r)| r.width);
+            let texts = texts(&layout);
+            let widths = texts[1..4].iter().map(|(_, r)| r.width);
             let width = if is_a_row {
                 widths.sum::<f32>()
             } else {
