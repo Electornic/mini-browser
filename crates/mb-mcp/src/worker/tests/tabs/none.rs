@@ -470,3 +470,73 @@ fn what_they_sent_under_a_wait_is_told_with_the_last_tab_gone() {
         assert!(report.hint.contains(word), "{}", report.hint);
     }
 }
+
+/// The person has a password step, and the call that led there got an answer.
+fn step_that_waits(window: &mut Window) -> Request {
+    let id = window.id("Password");
+    let request = Request::Type {
+        id,
+        text: "x".into(),
+        clear: false,
+        submit: false,
+    };
+    let mut step = window.call(request.clone());
+    window.frame();
+    window.worker.park_reply_after = Duration::ZERO;
+    window.reply(&mut step);
+    window.worker.park_reply_after = Duration::from_secs(45);
+    request
+}
+
+#[test]
+fn a_call_that_comes_back_hears_of_the_tab_it_got_since() {
+    let page = "<input type=password aria-label=Password>";
+    let (base, _) = serve(Box::leak(Box::new([("/", page), ("/n", "<p>New</p>")])));
+    let mut window = Window::on(&base);
+    let again = step_that_waits(&mut window);
+    window.key(TabKey::New);
+    window.enter(&format!("{base}/n"));
+    window.key(TabKey::Nth(1));
+    window.key(TabKey::Close);
+    window.frame();
+    assert!(!window.worker.has_tab() && window.hand_over());
+    window.frames(100);
+    let mut rx = window.call(again);
+    window.frame();
+    let Ok(Reply::Error(report)) = rx.try_recv() else {
+        panic!("no error");
+    };
+    assert_eq!(report.code, "tab_closed");
+    assert!(!report.message.contains("none"), "{}", report.message);
+    assert!(
+        report.hint.starts_with("Your call did run"),
+        "{}",
+        report.hint
+    );
+    assert!(report.hint.contains("`observe`"), "{}", report.hint);
+}
+
+#[test]
+fn what_ended_as_another_call_came_is_not_kept_for_later() {
+    let sends = "<input type=password aria-label=Password><form id=f method=post
+        action='/order'></form><script>
+        setTimeout(() => document.getElementById('f').submit(), 1500);</script>";
+    let page = "<input type=password aria-label=Password>";
+    let (base, _) = serve(Box::leak(Box::new([("/", sends), ("/n", page)])));
+    let mut window = Window::on(&base);
+    window.key(TabKey::New);
+    window.key(TabKey::Nth(1));
+    let again = step_that_waits(&mut window);
+    while !window.worker.asks_alone() {
+        window.frame();
+    }
+    close_in_the_frame(&mut window);
+    let url = format!("{base}/n");
+    let mut rx = window.call(Request::Tabs(TabsAction::Open { url }));
+    window.key(TabKey::Nth(2));
+    assert!(window.reply(&mut rx).starts_with("ok"));
+    // The same box there: that is a new step.
+    let _rx = window.call(again);
+    window.frame();
+    assert!(window.worker.waiting().is_some());
+}

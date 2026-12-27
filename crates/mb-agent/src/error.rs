@@ -364,9 +364,7 @@ impl AgentError {
             } => {
                 "They may want you to leave that page alone: if you still need it, ask them before you open it again."
             }
-            AgentError::NoTab { .. } => {
-                "They may want you to stop: ask them. If you have to go on, `tabs` with `open` and the address asks for a new tab, which waits until they come to it."
-            }
+            AgentError::NoTab { .. } => NO_TAB_HINT,
             AgentError::OtherTab { .. } => {
                 "Read the observation (earlier ids are invalid) and go on from it; `tabs` with `select` goes back to a tab that is still open."
             }
@@ -452,6 +450,9 @@ pub enum CallWas {
     /// It ran, and the person was doing something for it themselves.
     Theirs,
 }
+
+/// What to do with no tab ([`AgentError::NoTab`]).
+pub const NO_TAB_HINT: &str = "They may want you to stop: ask them. If you have to go on, `tabs` with `open` and the address asks for a new tab, which waits until they come to it.";
 
 impl CallWas {
     fn told(self) -> &'static str {

@@ -9,8 +9,8 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use mb_agent::{
-    AgentBrowser, AgentError, ApproveMode, CallWas, Observation, ObserveOptions, PendingWait,
-    QuestionGone, Scope, Screenshot, TabCrash, TabPage, WaitCondition, without_query,
+    AgentBrowser, AgentError, ApproveMode, CallWas, NO_TAB_HINT, Observation, ObserveOptions,
+    PendingWait, QuestionGone, Scope, Screenshot, TabCrash, TabPage, WaitCondition, without_query,
 };
 use mb_page::dom::NodeId;
 use mb_page::net::Url;
@@ -855,21 +855,9 @@ impl Worker {
             self.crashed = None;
             self.notice_closed_question();
         }
-        // The person answered while the agent was away: this call gets it
-        // if it repeats the request; any other call means it moved on.
-        if let Some(kept) = self.unclaimed.take() {
-            if kept.request == job.request {
-                self.crashed.take_if(|_| kept.reply.is_crash());
-                let of = (kept.document, kept.tab);
-                self.deliver_of(of, kept.tabs, &kept.request, job.reply, kept.reply);
-                return;
-            }
-            let told = |note: &str| tells(&kept.reply, note);
-            let refusals = self.browser.told_refusals(told);
-            self.browser.tell_again(refusals);
-            let alone = self.told_alone(&kept.reply);
-            self.tell_alone_again(alone);
-        }
+        let Some(job) = self.claim(job) else {
+            return;
+        };
         let job = match self.reattach(job) {
             Some(job) => job,
             None => return,
@@ -881,7 +869,7 @@ impl Worker {
             self.notice_closed_question();
             self.notice_no_tab();
         }
-        let Some(job) = self.if_it_has_a_tab(job) else {
+        let Some(job) = self.claim(job).and_then(|job| self.if_it_has_a_tab(job)) else {
             return;
         };
         let missed = self.alone_missed.contains(&job.request);
@@ -895,6 +883,35 @@ impl Worker {
             return;
         }
         self.run_now(job, None);
+    }
+
+    // The person answered while the agent was away: `job` gets what came of
+    // that if it repeats the request; any other call means it moved on.
+    fn claim(&mut self, job: Job) -> Option<Job> {
+        let Some(mut kept) = self.unclaimed.take() else {
+            return Some(job);
+        };
+        if kept.request == job.request {
+            self.crashed.take_if(|_| kept.reply.is_crash());
+            if let Reply::Error(report) = &mut kept.reply
+                && self.browser.has_tab()
+                && report.hint.contains(NO_TAB_HINT)
+            {
+                // (It got one since.)
+                report.message = "The person closed the tabs you had then.".into();
+                let now = "You have one again since: `observe` shows it.";
+                report.hint = report.hint.replace(NO_TAB_HINT, now);
+            }
+            let of = (kept.document, kept.tab);
+            self.deliver_of(of, kept.tabs, &kept.request, job.reply, kept.reply);
+            return None;
+        }
+        let told = |note: &str| tells(&kept.reply, note);
+        let refusals = self.browser.told_refusals(told);
+        self.browser.tell_again(refusals);
+        let alone = self.told_alone(&kept.reply);
+        self.tell_alone_again(alone);
+        Some(job)
     }
 
     // `request` waited under a page's own card, which is gone: whether it is not

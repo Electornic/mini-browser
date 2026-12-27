@@ -29,7 +29,9 @@ pub use browser::{
     AgentBrowser, AgentConfig, ClockMode, PendingWait, QuestionGone, SUPPORTED_KEYS, Screenshot,
     TabCrash, WaitCondition, is_local_dev_host, without_query,
 };
-pub use error::{AgentError, CallWas, ClipHint, Interceptor, NotInteractableReason, PageLink};
+pub use error::{
+    AgentError, CallWas, ClipHint, Interceptor, NO_TAB_HINT, NotInteractableReason, PageLink,
+};
 pub use frames::{FrameObservation, id_text, parse_id};
 pub use mb_page::state::policy::ApproveMode;
 pub use observation::{

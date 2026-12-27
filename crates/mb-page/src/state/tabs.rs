@@ -1397,13 +1397,8 @@ impl Tabs {
             self.close_what_scripts_did(None);
             if self.tabs[self.front].id != front {
                 // (Typed and pressed in the page that went.)
-                self.held_elsewhere |= input.left_mouse_held;
-                *input = WindowInput {
-                    mouse_position: input.mouse_position,
-                    left_mouse_held: input.left_mouse_held,
-                    came: input.came,
-                    ..WindowInput::default()
-                };
+                input.tab_key = None;
+                self.keep_from_pages(input);
             }
         }
         self.hovered = self.part_under(input, window_width);
@@ -1449,6 +1444,23 @@ impl Tabs {
             _ => other_tabs || other_front,
         };
         input.tab_key.take_if(|_| meant);
+        // (A tab of the agent's went from under their hands. In one of its own
+        // the window looks at what is for the page.)
+        if other_front && self.agent.is_some() && !self.is_agents(self.front) {
+            self.keep_from_pages(input);
+        }
+    }
+
+    /// `input` does nothing in the page in front: it was meant for another.
+    fn keep_from_pages(&mut self, input: &mut WindowInput) {
+        self.held_elsewhere |= input.left_mouse_held;
+        *input = WindowInput {
+            mouse_position: input.mouse_position,
+            left_mouse_held: input.left_mouse_held,
+            tab_key: input.tab_key.take(),
+            came: input.came,
+            ..WindowInput::default()
+        };
     }
 
     /// When a tab behind next has something to do, for a window that calls

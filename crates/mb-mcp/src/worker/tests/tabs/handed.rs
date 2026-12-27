@@ -602,12 +602,22 @@ fn keys_meant_for_a_refused_tab_do_nothing_in_the_persons() {
     // (They type on while the window stands still.)
     let _rx = window.call(observe());
     assert!(!window.worker.away_now());
+    let came = Some(Instant::now());
+    std::thread::sleep(Duration::from_millis(5));
     window.input(WindowInput {
         typed: "secret".into(),
         enter_pressed: true,
+        came,
         ..WindowInput::default()
     });
     assert!(window.worker.away_now());
+    // (More of it came before the window showed the other.)
+    window.input(WindowInput {
+        typed: "ret".into(),
+        enter_pressed: true,
+        came,
+        ..WindowInput::default()
+    });
     window.frames(300);
     let asked = asked.lock().unwrap();
     assert!(
