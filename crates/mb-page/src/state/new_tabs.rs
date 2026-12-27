@@ -577,7 +577,9 @@ impl BrowserState {
             self.windows().set_awaits(window, false);
             return None;
         }
-        match self.tab_requests.remove(at) {
+        let taken = self.tab_requests.remove(at);
+        self.expect(&taken, false);
+        match taken {
             TabRequest::Open { window, front, .. } => Some((window, front)),
             _ => None,
         }
@@ -697,6 +699,9 @@ impl BrowserState {
                 }
             }
             WindowAction::Focus(window) if front => {
+                if window != self.window && self.windows().is_open(window) {
+                    self.note_hand();
+                }
                 self.tab_requests.push(TabRequest::Focus(window));
             }
             WindowAction::Focus(_) => {}

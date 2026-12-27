@@ -286,6 +286,48 @@ fn a_tab_that_waits_for_a_later_one_replays() {
 }
 
 #[test]
+fn a_window_the_person_focuses_during_a_wait_is_their_doing() {
+    const HOME: &str = "<p>One</p><button onclick=\"window.w = window.open('/two')\">Go</button>
+        <button onclick=\"w.focus()\">Help</button>";
+    let (base, _) = serve(&[("/", HOME), ("/two", "<p>Two</p>")]);
+    let mut window = Window::on(&base);
+    let mut rx = window.click("Go");
+    assert!(window.reply(&mut rx).starts_with("ok"));
+    window.select(1);
+    let dir = window.record("help-window");
+    let mut wait = window.call(wait_for("Never"));
+    window.frames(100);
+    window.press("Help", false);
+    window.frames(100);
+    let said = window.reply(&mut wait);
+    assert!(said.starts_with("tab_switched"), "{said}");
+    assert_needs_person(window.replayed());
+    window.recorded(&dir);
+}
+
+#[test]
+fn forward_to_nowhere_is_nothing_the_person_did() {
+    let (base, _) = serve(&[("/", "<p>One</p>")]);
+    let mut window = Window::on(&base);
+    let dir = window.record("nowhere");
+    let mut wait = window.call(Request::WaitFor {
+        text: Some("Never".into()),
+        id: None,
+        timeout_ms: 1_000,
+    });
+    window.frames(100);
+    window.input(WindowInput {
+        forward_pressed: true,
+        ..WindowInput::default()
+    });
+    window.frames(1_500);
+    let said = window.reply(&mut wait);
+    assert!(said.starts_with("wait_timeout"), "{said}");
+    assert_eq!(window.replayed(), Ok(1));
+    window.recorded(&dir);
+}
+
+#[test]
 fn where_the_person_goes_during_a_wait_is_theirs() {
     const HOME: &str = "<p>One</p><button onclick=\"window.open('/two')\">Go</button>
         <a href='/three'>Three</a>";

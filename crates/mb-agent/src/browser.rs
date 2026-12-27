@@ -717,8 +717,12 @@ impl AgentBrowser {
             own.any(|tab| *tab == self.tab)
         });
         if by_script && !own && self.left(self.reported.get(&self.tab)) {
-            let note = "a script loaded a new page in this tab since your last result";
-            observation.notes.push(note.into());
+            let did = match self.state.is_empty_tab() {
+                true => "emptied this tab",
+                false => "loaded a new page in this tab",
+            };
+            let note = format!("a script {did} since your last result");
+            observation.notes.push(note);
         }
         if self.state.0.agent_tabs().len() > 1 {
             observation.tabs = self.tab_lines();
@@ -1613,10 +1617,11 @@ impl AgentBrowser {
             }
         }
         // (Also one that waits for a later tab.)
-        for tab in tabs.open.iter().filter(|tab| tab.awaits.is_some()) {
-            let from = tab.awaits.map(|(from, front)| (self.tab_with(from), front));
-            if let (Ok(id), Some((Ok(from), front))) = (self.tab_with(tab.number), from) {
-                self.state.0.set_agent_awaits(id, Some((from, front)));
+        for tab in &tabs.open {
+            if let (Ok(id), Some((from, front))) = (self.tab_with(tab.number), &tab.awaits) {
+                let from = from.iter().filter_map(|number| self.tab_with(*number).ok());
+                let awaits = Some((from.collect(), *front));
+                self.state.0.set_agent_awaits(id, awaits);
             }
         }
         self.state

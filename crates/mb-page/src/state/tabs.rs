@@ -201,15 +201,20 @@ struct Tab {
     awaits: Option<Awaits>,
 }
 
-/// An empty tab of the agent's that a page of its opened, or emptied, for an
+/// An empty tab of the agent's that pages of its opened, or emptied, for an
 /// address to come.
-#[derive(Clone, Copy)]
 struct Awaits {
-    /// The tab of that page, and which document it was.
-    from: u32,
-    document: u64,
+    /// The tab of each, and which document it was.
+    from: Vec<(u32, u64)>,
     /// The tab is shown once it has the address.
     front: bool,
+}
+
+impl Awaits {
+    fn also(&mut self, tab: u32, document: u64) {
+        self.from.retain(|(id, _)| *id != tab);
+        self.from.push((tab, document));
+    }
 }
 
 /// The time a tab behind keeps.
@@ -735,24 +740,37 @@ impl Tabs {
         }
     }
 
-    /// The number of the tab whose page is to send the agent's empty tab `id`
-    /// somewhere, if any is, and whether that comes up then.
-    pub fn agent_awaits(&self, id: u32) -> Option<(u32, bool)> {
+    /// The numbers of the tabs whose pages may still send the agent's empty tab
+    /// `id` somewhere, if it is for that, and whether that comes up then.
+    pub fn agent_awaits(&self, id: u32) -> Option<(Vec<u32>, bool)> {
         let tab = &self.tabs[self.agents_place(id)?];
-        let awaits = tab.awaits.filter(|_| tab.page.blank)?;
-        let from = self.agents_place(awaits.from)?;
-        Some((self.tabs[from].number, awaits.front))
+        let awaits = tab.awaits.as_ref().filter(|_| tab.page.blank)?;
+        let there = self.still_there(awaits);
+        let mut from: Vec<u32> = there.map(|index| self.tabs[index].number).collect();
+        from.sort_unstable();
+        Some((from, awaits.front))
     }
 
-    /// Replay: make that so, for the tab with the id `awaits` has.
-    pub fn set_agent_awaits(&mut self, id: u32, awaits: Option<(u32, bool)>) {
-        let awaits = awaits.and_then(|(from, front)| {
-            let document = self.agents_page(from)?.document_generation();
-            Some(Awaits {
-                from,
-                document,
+    // The places of the tabs whose documents `awaits` is for.
+    fn still_there(&self, awaits: &Awaits) -> impl Iterator<Item = usize> {
+        awaits.from.iter().filter_map(|(id, document)| {
+            let index = self.agents_place(*id)?;
+            let now = self.tabs[index].page.document_generation();
+            (now == *document).then_some(index)
+        })
+    }
+
+    /// Replay: make that so, for the tabs with the ids `awaits` has.
+    pub fn set_agent_awaits(&mut self, id: u32, awaits: Option<(Vec<u32>, bool)>) {
+        let awaits = awaits.map(|(from, front)| {
+            let from = from.into_iter().filter_map(|id| {
+                let page = self.agents_page(id)?;
+                Some((id, page.document_generation()))
+            });
+            Awaits {
+                from: from.collect(),
                 front,
-            })
+            }
         });
         if let Some(index) = self.agents_place(id) {
             self.tabs[index].awaits = awaits;
@@ -1514,10 +1532,8 @@ impl Tabs {
             let window = tab.page.window;
             let windows = tab.page.windows();
             let gone = || {
-                tab.awaits.is_some_and(|awaits| {
-                    let page = self.agents_page(awaits.from);
-                    page.is_none_or(|page| page.document_generation() != awaits.document)
-                })
+                let awaits = tab.awaits.as_ref();
+                awaits.is_some_and(|awaits| self.still_there(awaits).next().is_none())
             };
             let idle = tab.page.blank && windows.is_idle(window);
             // (Any page may have something for it that waits for a yes.)
@@ -1558,8 +1574,7 @@ impl Tabs {
                 // the page that will say what runs on as the one in front.
                 let awaits = agent.filter(|_| load.is_none());
                 let awaits = awaits.map(|_| Awaits {
-                    from: id,
-                    document,
+                    from: vec![(id, document)],
                     front,
                 });
                 let front = front && awaits.is_none();
@@ -1599,7 +1614,7 @@ impl Tabs {
                 let empties = load.is_none();
                 // (Not what a page it has got in another way took the place of.)
                 let awaited = self.tabs[to].awaits.take().filter(|_| blank);
-                let front = front || awaited.is_some_and(|awaited| awaited.front);
+                let front = front || awaited.as_ref().is_some_and(|awaited| awaited.front);
                 self.note_sent(to);
                 let went = self.on(to, |page| match load {
                     Some(load) => page.go_for_another(load, size),
@@ -1610,11 +1625,10 @@ impl Tabs {
                 } else if empties && self.is_agents(to) && self.tabs[to].id != id {
                     // Like one opened empty.
                     let document = self.agents_page(id)?.document_generation();
-                    self.tabs[to].awaits = Some(Awaits {
-                        from: id,
-                        document,
-                        front,
-                    });
+                    let from = awaited.map_or_else(Vec::new, |awaited| awaited.from);
+                    let mut awaits = Awaits { from, front };
+                    awaits.also(id, document);
+                    self.tabs[to].awaits = Some(awaits);
                     return None;
                 }
                 front.then_some(to)
@@ -1673,6 +1687,10 @@ impl Tabs {
         let agents = self.is_agents(index);
         let was_used = self.agent_index() == Some(index);
         let mut closed = self.tabs.remove(index);
+        // (Nothing it asked for comes any more.)
+        for request in std::mem::take(&mut closed.page.tab_requests) {
+            closed.page.expect(&request, false);
+        }
         closed.page.windows().remove(closed.page.window);
         let next = match agents {
             true => self.agents_after(index, &closed),

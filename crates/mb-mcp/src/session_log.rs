@@ -192,8 +192,8 @@ impl SessionLog {
                 if let Some(site) = &tab.site {
                     one["site"] = json!(site);
                 }
-                // (An empty one that the page in another is to send somewhere.)
-                if let Some(awaits) = tab.awaits {
+                // (An empty one that a page in others is to send somewhere.)
+                if let Some(awaits) = &tab.awaits {
                     one["awaits"] = json!(awaits);
                 }
                 one

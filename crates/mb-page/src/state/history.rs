@@ -88,12 +88,13 @@ impl BrowserState {
     // (pushState, fragment links) first, like a browser's joint session
     // history; only past them do they swap documents.
     pub fn go_back(&mut self) {
-        self.note_hand();
         if self.js.traverse_history(-1) {
+            self.note_hand();
             self.arrive_in_history();
             return;
         }
         if let Some(previous) = self.back_stack.pop() {
+            self.note_hand();
             self.forward_stack.push(self.snapshot());
             self.restore_entry(previous);
             self.take_address_bar();
@@ -101,12 +102,13 @@ impl BrowserState {
     }
 
     pub fn go_forward(&mut self) {
-        self.note_hand();
         if self.js.traverse_history(1) {
+            self.note_hand();
             self.arrive_in_history();
             return;
         }
         if let Some(next) = self.forward_stack.pop() {
+            self.note_hand();
             self.back_stack.push(self.snapshot());
             self.restore_entry(next);
             self.take_address_bar();

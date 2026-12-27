@@ -1604,7 +1604,7 @@ fn an_emptied_tab_waits_for_the_page_that_emptied_it() {
         b.click(find(&three, Role::Button, "Pay")).unwrap();
         // (As it was when a recording began, too.)
         let was = b.start_tabs();
-        assert_eq!(was.open[1].awaits, Some((3, true)));
+        assert_eq!(was.open[1].awaits, Some((vec![3], true)));
         assert_eq!(was.open[1].opener, Some(1));
         let mut again = AgentBrowser::new(AgentConfig {
             approve: ApproveMode::Auto,
@@ -1640,4 +1640,90 @@ fn a_tab_that_had_a_page_awaits_none_when_that_goes() {
     let two = b.select_tab(2).unwrap();
     let cleared = b.click(find(&two, Role::Button, "Clear")).unwrap();
     assert_eq!(tabs(&cleared), "tabs: t1 /x · t2 (this one)");
+}
+
+#[test]
+fn what_empties_a_tab_is_told_as_what_it_is() {
+    let home = "<button onclick=\"window.w = window.open('/two', 'pay')\">Go</button>
+        <button onclick=\"w.location = 'about:blank'\">Clear</button>
+        <button onclick=\"setTimeout(() => w.location = 'about:blank', 5000)\">Later</button>";
+    let pages = serve(&[("/", home), ("/two", "<p>Two</p>")]);
+    for (press, note) in [
+        ("Clear", None),
+        ("Later", Some("a script emptied this tab")),
+    ] {
+        let (mut b, seen) = pages.open(ApproveMode::Auto);
+        b.click(button(&seen)).unwrap();
+        let home = b.select_tab(1).unwrap();
+        b.click(find(&home, Role::Button, press)).unwrap();
+        let never = WaitCondition::Text("never".into());
+        b.wait_for(never, Duration::from_secs(6)).unwrap_err();
+        let there = b.select_tab(2).unwrap();
+        assert!(!notes(&there).contains("loaded"), "{}", notes(&there));
+        match note {
+            Some(note) => assert!(notes(&there).contains(note), "{}", notes(&there)),
+            None => assert!(!notes(&there).contains("a script"), "{}", notes(&there)),
+        }
+    }
+}
+
+#[test]
+fn a_form_taken_back_from_an_empty_tab_leaves_it_to_close() {
+    let home = "<button onclick=\"window.open('', 'pay')\">Go</button>
+        <form id=f method=post action='/card'>
+        <button onclick=\"f.target = 'pay'; f.submit(); f.target = ''\">Pay</button></form>
+        <script>var f = document.getElementById('f')</script>";
+    let pages = serve(&[("/", home), ("/card", "<p>Card</p>")]);
+    let (mut b, seen) = pages.open(ApproveMode::Auto);
+    let seen = b.click(button(&seen)).unwrap();
+    let paid = b.click(find(&seen, Role::Button, "Pay")).unwrap();
+    assert_eq!(paid.text, ["Card"]);
+    assert_eq!(pages.asked("POST /card"), 1);
+    assert_eq!(tabs(&paid), "one tab");
+}
+
+#[test]
+fn a_closed_tab_leaves_no_empty_one_that_waits_for_it() {
+    let three = "<button onclick=\"window.w = window.open('', 'pay');
+        setTimeout(() => { w.location = '/card' }, 1000)\">Pay</button>";
+    let home = "<button onclick=\"window.open('/three', 'three')\">Go</button>";
+    let pages = serve(&[("/", home), ("/three", three), ("/card", "Card")]);
+    let mut b = AgentBrowser::new(AgentConfig {
+        approve: ApproveMode::Auto,
+        clock: mb_agent::ClockMode::System,
+        ..AgentConfig::default()
+    });
+    let seen = b.navigate(&format!("{}/", pages.base)).unwrap();
+    let three = b.click(button(&seen)).unwrap();
+    b.click(find(&three, Role::Button, "Pay")).unwrap();
+    thread::sleep(Duration::from_millis(1100));
+    // (Its timer runs, and nothing serves what it asks for.)
+    b.screenshot();
+    assert_eq!(tabs(&b.close_tab(2).unwrap()), "one tab");
+}
+
+#[test]
+fn an_empty_tab_two_pages_have_waits_for_both() {
+    let home = "<button onclick=\"window.open('/two', 'two')\">Two</button>
+        <button onclick=\"window.w = window.open('', 'pay');
+            setTimeout(() => { w.location = '/card' }, 4000)\">Go</button>";
+    let two = "<button onclick=\"window.open('about:blank', 'pay')\">Take</button>
+        <a href='/x'>Leave</a>";
+    let pages = serve(&[
+        ("/", home),
+        ("/two", two),
+        ("/card", "<p>Card</p>"),
+        ("/x", "<p>X</p>"),
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Auto);
+    b.click(find(&seen, Role::Button, "Two")).unwrap();
+    let home = b.select_tab(1).unwrap();
+    b.click(button(&home)).unwrap();
+    let two = b.select_tab(2).unwrap();
+    b.click(find(&two, Role::Button, "Take")).unwrap();
+    assert_eq!(b.start_tabs().open[2].awaits, Some((vec![1, 2], true)));
+    let left = b.click(find(&two, Role::Link, "Leave")).unwrap();
+    assert_eq!(tabs(&left), "tabs: t1 / · t2 (this one) · t3 (empty)");
+    let _ = b.wait_for(WaitCondition::Text("Card".into()), Duration::from_secs(8));
+    assert_eq!(pages.asked("GET /card"), 1);
 }

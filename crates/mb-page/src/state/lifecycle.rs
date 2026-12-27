@@ -491,8 +491,9 @@ impl BrowserState {
     }
 
     /// A call that did something to this page is over: what it waits for came
-    /// of that.
+    /// of that. So did what emptied it.
     pub fn note_call(&mut self) {
+        self.moved_by_call |= self.blank && self.moved_unseen;
         if let Some(pending) = &mut self.pending_navigation {
             pending.by_call = !pending.by_hand;
         }

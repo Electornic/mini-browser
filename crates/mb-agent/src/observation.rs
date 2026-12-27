@@ -206,9 +206,9 @@ pub struct StartTab {
     pub site: Option<(String, bool)>,
     /// The tab it was opened from, if that is still there.
     pub opener: Option<u32>,
-    /// It is empty, and waits for the page in the tab with this number to send
+    /// It is empty, and waits for a page in the tabs with these numbers to send
     /// it somewhere. True: it comes up then.
-    pub awaits: Option<(u32, bool)>,
+    pub awaits: Option<(Vec<u32>, bool)>,
 }
 
 /// A tab of the agent's, for the trusted block: no words of its page's (a
