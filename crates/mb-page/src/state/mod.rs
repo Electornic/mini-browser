@@ -33,7 +33,8 @@ mod typed_address;
 pub use ime::ImeRequest;
 pub use session::Session;
 pub use tabs::{
-    AgentTabInfo, ByPerson, CRASHED, GoneTab, MAX_TABS, Routed, Shown, TabOwner, Tabs, discard,
+    AgentTabInfo, ByPerson, CRASHED, GoneTab, HandOver, MAX_TABS, Routed, Shown, TabOwner, Tabs,
+    discard,
 };
 
 use std::{cell::RefCell, collections::HashMap, env, rc::Rc, sync::Arc, sync::mpsc};
@@ -336,6 +337,9 @@ pub struct BrowserState {
     // holds is what the person's card shows, so nothing replaces it once
     // the card is up (`can_ask` is off): a second one is dropped (`unasked`).
     held_navigation: Option<HeldNavigation>,
+    // The one on the card, once its page is gone and it can't go out any more.
+    // (What the next page tries is a question of its own.)
+    left_held: Option<HeldNavigation>,
     // The frame the navigation of the page being started was meant for.
     for_a_frame: Option<frames::FrameAddress>,
     /// The window of the tab that is for, if there is one yet.
@@ -358,6 +362,19 @@ pub struct BrowserState {
     /// turns it off while no call of the agent's is running: nobody would
     /// get the answer, and the navigation would stay held with no card.
     pub can_ask: bool,
+    /// What is held now is no call's to answer for: it gets a card of its own.
+    pub asks_alone: bool,
+    /// The card that is up is about what this page holds: the page after it may
+    /// ask on its own.
+    pub has_card: bool,
+    // What it is on its way to is an address the person gave the agent: no
+    // doing of the agent's, whatever becomes of it.
+    handed: bool,
+    // The page that was to be there first was one, and a redirect led out of the
+    // allowed sites.
+    turned_away: bool,
+    // While what the person approved starts: where to (`HopGuard::approved`).
+    approved: Option<net::Url>,
     /// Replay: only these become questions (`policy::loggable`), the rest is
     /// dropped as if nobody could be asked. `None`: any.
     pub asks_only: Option<Vec<String>>,
@@ -457,6 +474,8 @@ struct HeldNavigation {
     /// Under its card its window went elsewhere: it can't be sent any more.
     /// `Some(true)`: just there, so it was sent.
     overtaken: Option<bool>,
+    /// `BrowserState::asks_alone` when it was held.
+    alone: bool,
 }
 
 impl HeldNavigation {
@@ -755,6 +774,7 @@ impl BrowserState {
             js_options,
             script_viewport,
             held_navigation: None,
+            left_held: None,
             for_a_frame: None,
             for_window: None,
             replaced: None,
@@ -763,6 +783,11 @@ impl BrowserState {
             queued: Vec::new(),
             waiting_form: None,
             can_ask: true,
+            asks_alone: false,
+            has_card: false,
+            approved: None,
+            handed: false,
+            turned_away: false,
             asks_only: None,
             sent_by: MovedBy::default(),
             moved_by: MovedBy::default(),
@@ -826,6 +851,7 @@ impl BrowserState {
         *self.parsed_document.borrow_mut() = html::parse(&document_html).unwrap_or_default();
         self.apply_default_language();
         self.document_generation = self.session.number_document();
+        self.leave_question();
         // The sheet list is rebuilt on the first build of the new document
         // (forced by clearing the revision memo below).
         self.parsed_stylesheets = Vec::new();
@@ -1312,6 +1338,8 @@ impl BrowserState {
         error_title: &'static str,
         frame: Option<frames::FrameAddress>,
     ) -> bool {
+        // (The frame that was for may have gone.)
+        self.leave_question();
         let method = request.method.as_str();
         let action = policy::GatedAction {
             kind,
@@ -1347,6 +1375,18 @@ impl BrowserState {
             // its default action run too — is that question.)
             held.order = held.order.max(self.order);
             return false;
+        }
+        // (The person did it on the page under its card: an answer sends it no
+        // second time.)
+        if allowed
+            && !self.can_ask
+            && let Some(held) = &mut self.held_navigation
+            && held.action == action
+            && held.request == *request
+            && held.frame == frame
+            && held.goes_where(for_tab, self.for_window, self.opening.form)
+        {
+            held.overtaken = Some(true);
         }
         // As long as the call runs no card shows what is held, and as in any
         // browser the later one goes: an autosave, then the submit or the
@@ -1449,6 +1489,7 @@ impl BrowserState {
                     form: self.opening.form,
                     tab: None,
                     overtaken: None,
+                    alone: self.asks_alone,
                 });
             }
             if allowed {
@@ -1496,11 +1537,58 @@ impl BrowserState {
     /// The question for the held action goes away without an answer (its
     /// call ended some other way): dropped, not refused.
     pub fn drop_held(&mut self) {
-        if let Some(held) = self.held_navigation.take() {
+        if let Some(held) = self.take_question() {
             if held.overtaken != Some(true) {
                 self.drop_unasked(&held.action, false);
             }
             self.drop_tab(held.tab);
+        }
+    }
+
+    /// The same for what a call was to answer for. (What is no call's is still to
+    /// be asked.)
+    pub fn drop_calls_held(&mut self) {
+        if self.left_held.as_ref().is_some_and(|left| !left.alone) {
+            self.drop_held();
+        }
+        if self.left_held.is_none() && !self.holds_alone() {
+            self.drop_held();
+        }
+    }
+
+    /// The one on the card, if one is up.
+    fn question(&self) -> Option<&HeldNavigation> {
+        self.left_held.as_ref().or(self.held_navigation.as_ref())
+    }
+
+    fn take_question(&mut self) -> Option<HeldNavigation> {
+        self.left_held
+            .take()
+            .or_else(|| self.held_navigation.take())
+    }
+
+    /// `old`, whose place this page takes, crashed. The card is still to say what
+    /// became of its question.
+    fn keep_question(&mut self, old: &mut Self) {
+        self.has_card = old.has_card;
+        if let Some(mut held) = old.take_question().filter(|_| old.has_card) {
+            held.overtaken.get_or_insert(false);
+            // (The new tab it was for is never made.)
+            held.tab = None;
+            self.left_held = Some(held);
+        }
+    }
+
+    /// The card is up for a page (or frame) that is gone: it is in nobody's way,
+    /// and what the next one tries gets one after it.
+    fn leave_question(&mut self) {
+        if !self.has_card || self.left_held.is_some() || !self.is_lost() {
+            return;
+        }
+        if let Some(mut held) = self.held_navigation.take() {
+            held.overtaken.get_or_insert(false);
+            self.left_held = Some(held);
+            (self.can_ask, self.asks_alone) = (true, true);
         }
     }
 
@@ -1526,14 +1614,37 @@ impl BrowserState {
     /// The same when it can't go out any more: the page it is of left, or
     /// its frame did. For before its card is put up.
     pub fn drop_stale_held(&mut self) {
-        let Some(held) = self.held_navigation.as_ref().filter(|held| !held.for_tab) else {
-            return;
-        };
-        let (document, aside) = (held.document, held.aside.clone());
-        let gone = document != self.document_generation || self.pending_navigation.is_some();
-        if gone || aside.is_some_and(|frame| !self.takes_navigations(&frame)) {
+        let here = self.held_navigation.as_ref();
+        let leaves = here.is_some_and(|held| !held.for_tab) && self.pending_navigation.is_some();
+        if leaves || self.is_lost() {
             self.drop_held();
         }
+    }
+
+    /// The page that held it is gone, or the frame it was for. (What is for
+    /// another tab can go still.)
+    pub fn held_is_lost(&mut self) -> bool {
+        self.left_held.is_some() || self.is_lost()
+    }
+
+    /// An answer sends it no more: that, or what it was to load or to replace
+    /// went out without one.
+    pub fn held_is_over(&self) -> bool {
+        self.question().is_some_and(|held| held.overtaken.is_some())
+    }
+
+    /// The card is about a page before this one.
+    pub fn asked_before(&self) -> bool {
+        self.left_held.is_some()
+    }
+
+    fn is_lost(&mut self) -> bool {
+        let Some(held) = self.held_navigation.as_ref().filter(|held| !held.for_tab) else {
+            return false;
+        };
+        let (document, aside) = (held.document, held.aside.clone());
+        document != self.document_generation
+            || aside.is_some_and(|frame| !self.takes_navigations(&frame))
     }
 
     // A navigation that goes nowhere — the page is on its way elsewhere, or
@@ -1571,14 +1682,25 @@ impl BrowserState {
 
     /// The agent action waiting for a person's answer (Ask mode), if any.
     pub fn held_action(&self) -> Option<&policy::GatedAction> {
-        self.held_navigation.as_ref().map(|held| &held.action)
+        self.question().map(|held| &held.action)
+    }
+
+    /// It was held while no call ran that could answer for it.
+    pub fn holds_alone(&self) -> bool {
+        let held = self.held_navigation.as_ref();
+        held.is_some_and(|held| held.alone)
+    }
+
+    /// The same request went out meanwhile, without an answer: the person sent
+    /// it on the page.
+    pub fn held_was_sent(&self) -> bool {
+        self.question()
+            .is_some_and(|held| held.overtaken == Some(true))
     }
 
     /// That is to open or to go to another tab.
     pub fn holds_for_a_tab(&self) -> bool {
-        self.held_navigation
-            .as_ref()
-            .is_some_and(|held| held.for_tab)
+        self.question().is_some_and(|held| held.for_tab)
     }
 
     /// Answer the held action. Approved: the parked request starts now
@@ -1586,7 +1708,7 @@ impl BrowserState {
     /// Refused: it's dropped and remembered for the session. Either way a
     /// policy event records the answer. Returns false if nothing was held.
     pub fn resolve_held(&mut self, approve: bool) -> bool {
-        let Some(held) = self.held_navigation.take() else {
+        let Some(held) = self.take_question() else {
             return false;
         };
         if approve {
@@ -1609,7 +1731,7 @@ impl BrowserState {
                 });
                 return true;
             }
-            if let Some(tab) = held.tab {
+            if let Some(mut tab) = held.tab {
                 if !self.has_window(&tab) {
                     // It was closed meanwhile: nothing goes out.
                     self.policy_events.push(policy::PolicyEvent {
@@ -1621,6 +1743,7 @@ impl BrowserState {
                 // (Whatever this page is doing.)
                 self.forget_unasked(&held.action);
                 self.expect(&tab, true);
+                tab.approve();
                 self.tab_requests.push(tab);
                 self.policy_events.push(policy::PolicyEvent {
                     action: held.action,
@@ -1640,6 +1763,7 @@ impl BrowserState {
             self.forget_unasked(&held.action);
             let previous = self.input_from_agent;
             self.input_from_agent = true;
+            self.approved = Some(held.action.target.clone());
             let started = if let Some(frame) = &held.frame {
                 self.renew_frame_patience();
                 self.load_in_frame(frame, held.request)
@@ -1651,6 +1775,7 @@ impl BrowserState {
                 true
             };
             self.input_from_agent = previous;
+            self.approved = None;
             self.policy_events.push(policy::PolicyEvent {
                 action: held.action,
                 decision: if started {
@@ -1671,12 +1796,20 @@ impl BrowserState {
         true
     }
 
+    /// The person does the held step themselves: it isn't sent, and nobody
+    /// refused it. What it was; `None` if nothing was held.
+    pub fn take_held(&mut self) -> Option<policy::GatedAction> {
+        let held = self.take_question()?;
+        self.drop_tab(held.tab);
+        Some(held.action)
+    }
+
     /// The person changed the allowed sites while an action was held and
     /// its target is outside them now: drop it as the gate would have
     /// (`Blocked` — not a refusal, so nothing is remembered). Returns false
     /// if nothing was held.
     pub fn block_held(&mut self) -> bool {
-        let Some(held) = self.held_navigation.take() else {
+        let Some(held) = self.take_question() else {
             return false;
         };
         self.drop_tab(held.tab);
@@ -1694,6 +1827,11 @@ impl BrowserState {
         );
         self.refused_unseen |= refused && self.is_hidden();
         self.policy_events.push(event);
+    }
+
+    /// The last one alone: of the answer just given.
+    pub fn take_last_event(&mut self) -> Option<policy::PolicyEvent> {
+        self.policy_events.pop()
     }
 
     /// Whether it was refused something while it was behind, of what

@@ -97,6 +97,8 @@ pub fn resolved_by(outcome: &str) -> Option<&'static str> {
         "declined" => "person_declined",
         // The person changed the allowed sites while the card was up.
         crate::worker::SITE_REMOVED => "person_changed_sites",
+        // The page that asked went, and the card with it.
+        crate::worker::PAGE_LEFT => "page_left",
         // The tab it was about went, by the person's hand or its page's.
         crate::worker::TAB_CLOSED => "tab_closed",
         _ => return None,
@@ -181,7 +183,7 @@ impl SessionLog {
     }
 
     /// A recording started mid-session (⋮ menu): replay must open the
-    /// page it started on, not `--start-url`.
+    /// page it started on, not `--start-url`: none if the agent has none.
     pub fn starting_at(mut self, url: Option<String>) -> Self {
         self.header["start_url"] = json!(url);
         self

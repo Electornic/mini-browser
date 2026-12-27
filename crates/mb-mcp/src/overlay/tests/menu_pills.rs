@@ -22,6 +22,7 @@ fn attach_section_shows_the_url_masked_token_and_copy_button() {
             allow_origins: &[],
             timeline: &[],
             waiting: Some(&waiting),
+            alone: false,
             card_ready: true,
             waited: Duration::ZERO,
             page_wait: Some((
@@ -32,6 +33,8 @@ fn attach_section_shows_the_url_masked_token_and_copy_button() {
             attach: Some(&attach),
             copied: false,
             refusal: None,
+            status: "",
+            no_tab: false,
             recording: None,
         },
         900.0,
@@ -118,6 +121,7 @@ fn the_menu_offers_pause_the_three_approval_modes_record_and_view() {
             recording: None,
             record_failed: false,
             theme: ThemeChoice::System,
+            hand_over: None,
             hover: None,
         },
         900.0,
@@ -198,6 +202,7 @@ fn the_selected_mode_is_bold_and_a_paused_menu_offers_resume() {
             recording: None,
             record_failed: false,
             theme: ThemeChoice::System,
+            hand_over: None,
             hover: None,
         },
         900.0,
@@ -212,6 +217,39 @@ fn the_selected_mode_is_bold_and_a_paused_menu_offers_resume() {
 }
 
 #[test]
+fn the_menu_gives_the_agent_an_address_from_a_tab_of_the_persons() {
+    let with = |hand_over| {
+        menu(
+            &MenuInfo {
+                paused: false,
+                approve: ApproveMode::Ask,
+                allow_origins: &[],
+                recording: None,
+                record_failed: false,
+                theme: ThemeChoice::System,
+                hand_over,
+                hover: None,
+            },
+            900.0,
+        )
+    };
+    let can = with(Some(Ok(())));
+    assert!(controls(&can).contains(&Control::HandOver));
+    let label = "Open this address in an agent tab".to_string();
+    assert!(badge_texts(&can.commands).contains(&label));
+    let cannot = with(Some(Err("not an allowed site")));
+    assert!(!controls(&cannot).contains(&Control::HandOver));
+    assert!(badge_texts(&cannot.commands).contains(&"not an allowed site".to_string()));
+    // In a tab of the agent's there is nothing to give.
+    let none = with(None);
+    assert!(
+        !badge_texts(&none.commands)
+            .iter()
+            .any(|t| t.contains("agent tab"))
+    );
+}
+
+#[test]
 fn a_narrow_page_keeps_the_menu_on_screen() {
     let menu = menu(
         &MenuInfo {
@@ -221,6 +259,7 @@ fn a_narrow_page_keeps_the_menu_on_screen() {
             recording: None,
             record_failed: false,
             theme: ThemeChoice::System,
+            hand_over: None,
             hover: None,
         },
         250.0,
@@ -238,12 +277,15 @@ fn paused_panel_shows_the_held_call_and_resume() {
         allow_origins: &[],
         timeline: &[],
         waiting: None,
+        alone: false,
         card_ready: true,
         waited: Duration::ZERO,
         page_wait: None,
         attach: None,
         copied: false,
         refusal: None,
+        status: "",
+        no_tab: false,
         recording: None,
     };
     let (commands, buttons) = panel(&info(Some(Some("click e26".into()))), 900.0, 300.0, 700.0);
@@ -393,12 +435,15 @@ fn http_panel_says_no_agent_until_the_first_call() {
         allow_origins: &[],
         timeline,
         waiting: None,
+        alone: false,
         card_ready: true,
         waited: Duration::ZERO,
         page_wait: None,
         attach: Some(&attach),
         copied: false,
         refusal: None,
+        status: "",
+        no_tab: false,
         recording: None,
     };
     let before = badge_texts(&panel(&info(&[]), 900.0, 340.0, 700.0).0);
@@ -423,6 +468,7 @@ fn a_recording_menu_offers_stop_with_the_clock_and_a_failure_says_so() {
         recording,
         record_failed,
         theme: ThemeChoice::System,
+        hand_over: None,
         hover: None,
     };
     let on = menu(&info(Some(Duration::from_secs(161)), false), 900.0);
@@ -470,12 +516,15 @@ fn the_recording_card_shows_the_file_steps_and_stop() {
         allow_origins: &[],
         timeline: &[],
         waiting: None,
+        alone: false,
         card_ready: true,
         waited: Duration::ZERO,
         page_wait: None,
         attach: None,
         copied: false,
         refusal: None,
+        status: "",
+        no_tab: false,
         recording: Some(RecordingCard {
             file: file.into(),
             created,

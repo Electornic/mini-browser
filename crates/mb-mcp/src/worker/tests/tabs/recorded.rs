@@ -8,7 +8,7 @@ const NEEDS_PERSON: u8 = 3;
 
 impl Window {
     /// How a replay of what was recorded ends: the steps, or why it stopped.
-    fn replayed(&self) -> Result<usize, (u8, String)> {
+    pub(super) fn replayed(&self) -> Result<usize, (u8, String)> {
         let options = ReplayOptions {
             file: self.worker.recording().unwrap().file.unwrap(),
             secrets: vec![("Password".into(), "pw".into())],
@@ -670,6 +670,32 @@ fn what_a_call_from_before_the_recording_does_is_not_in_it() {
 }
 
 #[test]
+fn a_recording_from_after_the_first_tab_was_closed_replays() {
+    let pages = [
+        ("/", "<p>Work</p>"),
+        ("/two", "<p>Two</p>"),
+        ("/three", "<p>Three</p>"),
+    ];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    for more in [false, true] {
+        let mut window = Window::on(&base);
+        window.open(format!("{base}/two"));
+        if more {
+            window.open(format!("{base}/three"));
+        }
+        window.key(TabKey::Nth(1));
+        window.key(TabKey::Close);
+        window.frame();
+        window.run(observe());
+        let dir = window.record("first-closed");
+        window.run(observe());
+        window.run(press("Tab"));
+        assert_eq!(window.replayed(), Ok(2));
+        window.recorded(&dir);
+    }
+}
+
+#[test]
 fn a_password_for_another_page_is_not_in_the_log() {
     let home =
         "<p>Home</p><input aria-label=Search><button onclick=\"window.open('/login')\">Go</button>
@@ -701,6 +727,33 @@ fn a_password_for_another_page_is_not_in_the_log() {
 }
 
 #[test]
+fn a_recording_that_begins_while_a_call_waits_for_a_tab_replays_as_before_it() {
+    // (The person came there for it: a replay asks for them. It is no
+    // regression.)
+    for early in [true, false] {
+        let (base, _) = serve(&[("/", "<p>Work</p>"), ("/two", "<p>Two</p>")]);
+        let mut window = Window::on(&base);
+        window.key(TabKey::New);
+        window.key(TabKey::Nth(1));
+        window.key(TabKey::Close);
+        window.frame();
+        let mut dir = early.then(|| window.record("waits"));
+        let url = format!("{base}/two");
+        let mut rx = window.call(Request::Tabs(TabsAction::Open { url }));
+        window.frames(30);
+        let dir = dir.take().unwrap_or_else(|| window.record("waits"));
+        window.key(TabKey::Nth(2));
+        assert!(window.reply(&mut rx).starts_with("ok"));
+        window.run(observe());
+        assert_needs_person(window.replayed());
+        let log = window.recorded(&dir);
+        let start = log.lines().next().unwrap();
+        assert!(start.contains(r#""start_url":null"#), "{early} {log}");
+        assert!(!start.contains(r#""tabs""#), "{early} {log}");
+    }
+}
+
+#[test]
 fn the_log_has_the_whole_address_of_a_tab_behind() {
     let home = "<button onclick=\"window.open('/two?del=1')\">Go</button>";
     let two = "<p>Two</p>";
@@ -721,6 +774,23 @@ fn the_log_has_the_whole_address_of_a_tab_behind() {
     let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
     let behind = last["result"]["tabs"][1].as_str().unwrap();
     assert!(behind.ends_with("/two?del=1"), "{behind}");
+}
+
+#[test]
+fn an_answer_from_before_the_recording_is_not_in_it() {
+    let home = "<p>Home</p><form id=f method=post action='/order'></form>
+        <script>setTimeout(() => document.getElementById('f').submit(), 500)</script>";
+    let (base, _) = serve(Box::leak(Box::new([("/", home)])));
+    let mut window = Window::on(&base);
+    window.run(observe());
+    window.frames(2_000);
+    assert!(window.worker.asks_alone());
+    window.worker.answer(Answer::Deny);
+    let dir = window.record("answered-before");
+    window.run(observe());
+    window.run(press("Tab"));
+    assert_eq!(window.replayed(), Ok(2));
+    window.recorded(&dir);
 }
 
 #[test]

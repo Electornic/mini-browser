@@ -31,6 +31,10 @@ pub(super) struct Load {
     /// The agent's doing, and the site it leaves: what redirects are judged
     /// by.
     pub(super) from_agent: Option<Option<Url>>,
+    /// The person approved it.
+    pub(super) approved: bool,
+    /// The person gave the agent this address.
+    pub(super) handed: bool,
 }
 
 impl Load {
@@ -79,6 +83,15 @@ impl TabRequest {
             Self::Open { window, .. } => Some(window.id()),
             Self::Go { window, .. } => Some(*window),
             Self::Focus { .. } | Self::Take(_) => None,
+        }
+    }
+
+    /// The person said yes to it.
+    pub(super) fn approve(&mut self) {
+        if let Self::Open { load, .. } | Self::Go { load, .. } = self
+            && let Some(load) = load
+        {
+            load.approved = true;
         }
     }
 
@@ -355,6 +368,37 @@ impl BrowserState {
         self.ask_once_let(gate, request);
     }
 
+    fn handed(&self, url: Url) -> Load {
+        Load {
+            kind: GatedKind::Navigate,
+            request: NavigationRequest::get(url.to_string()),
+            url,
+            error_title: "navigation failed",
+            form: None,
+            from_agent: Some(self.site_left()),
+            approved: false,
+            handed: true,
+        }
+    }
+
+    /// The person gives the agent `url`, in this tab of its, which is empty.
+    pub(super) fn go_to_handed(&mut self, url: Url, size: (usize, usize)) {
+        self.go_for_another(self.handed(url), size);
+    }
+
+    /// The same in a tab more, from this one.
+    pub(super) fn open_handed_tab(&mut self, url: Url) {
+        let load = self.handed(url);
+        let request = TabRequest::Open {
+            owner: self.owner,
+            window: Promised::new(self.windows(), None, ""),
+            load: Some(load),
+            front: false,
+        };
+        self.expect(&request, true);
+        self.tab_requests.push(request);
+    }
+
     /// The agent opens `url` in a tab more, from this one. False: it has as
     /// many as it can.
     pub fn open_agent_tab(&mut self, url: Url) -> bool {
@@ -370,6 +414,8 @@ impl BrowserState {
             error_title: "navigation failed",
             form: None,
             from_agent: None,
+            approved: false,
+            handed: false,
         };
         let gate = self.gate_for_tab(&load, None);
         if gate != Gate::Shut {
@@ -781,6 +827,8 @@ impl BrowserState {
             error_title,
             form: None,
             from_agent: None,
+            approved: false,
+            handed: false,
         };
         let gate = self.gate_for_tab(&load, Some(goal));
         (gate != Gate::Shut).then_some((load, gate))
@@ -848,7 +896,7 @@ impl BrowserState {
     /// "loading" until its page knows the address. `size`: the window's.
     pub(super) fn go_for_another(&mut self, load: Load, size: (usize, usize)) {
         let agents = load.from_agent.is_some();
-        let by = match agents {
+        let by = match agents && !load.handed {
             true => MovedBy::Script,
             false => MovedBy::Person,
         };
@@ -870,9 +918,18 @@ impl BrowserState {
             self.address_bar_focused = false;
             let guard = HopGuard {
                 origin_page: load.from_agent.unwrap_or_else(|| self.site_left()),
+                approved: load.approved.then_some(load.url),
                 ..self.hop_guard()
             };
+            let guard = match load.handed {
+                true => HopGuard {
+                    policy: guard.policy.for_handed(),
+                    ..guard
+                },
+                false => guard,
+            };
             self.spawn_guarded(load.request, load.error_title, guard);
+            self.handed = load.handed;
             self.sent_by = by;
         }
         self.input_from_agent = previous;

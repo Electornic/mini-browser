@@ -15,12 +15,15 @@ fn approval_card_offers_three_answers_with_hit_boxes() {
             allow_origins: &[],
             timeline: &[],
             waiting: Some(&waiting),
+            alone: false,
             card_ready: true,
             waited: Duration::from_secs(38),
             page_wait: None,
             attach: None,
             copied: false,
             refusal: None,
+            status: "",
+            no_tab: false,
             recording: None,
         },
         900.0,
@@ -72,12 +75,15 @@ fn handoff_card_offers_done_and_cancel() {
             allow_origins: &[],
             timeline: &[],
             waiting: Some(&waiting),
+            alone: false,
             card_ready: true,
             waited: Duration::from_secs(38),
             page_wait: None,
             attach: None,
             copied: false,
             refusal: None,
+            status: "",
+            no_tab: false,
             recording: None,
         },
         900.0,
@@ -101,6 +107,7 @@ fn panel_with(waiting: Option<&Waiting>, refusal: Option<&Refusal>) -> (Vec<Stri
             allow_origins: &[],
             timeline: &[],
             waiting,
+            alone: false,
             card_ready: true,
             waited: Duration::from_secs(5),
             page_wait: None,
@@ -108,6 +115,8 @@ fn panel_with(waiting: Option<&Waiting>, refusal: Option<&Refusal>) -> (Vec<Stri
             copied: false,
             recording: None,
             refusal,
+            status: "",
+            no_tab: false,
         },
         900.0,
         340.0,
@@ -137,6 +146,43 @@ fn the_your_turn_card_hands_back_or_declines() {
         [Answer::HandBack, Answer::WontDo].map(PanelAction::Answer)
     );
     assert!(buttons[0].rect.y + buttons[0].rect.height <= buttons[1].rect.y);
+}
+
+#[test]
+fn a_pages_own_question_takes_only_yes_or_no() {
+    let waiting = Waiting::Approval {
+        action: "POST http://127.0.0.1:8765/order".into(),
+        follow_up: false,
+    };
+    for alone in [true, false] {
+        let info = PanelInfo {
+            alone,
+            ..super::views::narrow_info(&[], Some(&waiting))
+        };
+        let (commands, buttons) = panel(&info, 900.0, 340.0, 900.0);
+        let texts = badge_texts(&commands).join(" ");
+        assert_eq!(texts.contains("not the agent"), alone, "{texts}");
+        let answers: Vec<PanelAction> = buttons.iter().map(|b| b.action).collect();
+        let take_over = PanelAction::Answer(Answer::TakeOver);
+        assert!(answers.contains(&PanelAction::Answer(Answer::Approve)));
+        assert_eq!(answers.contains(&take_over), !alone, "{answers:?}");
+    }
+}
+
+#[test]
+fn a_tab_of_the_persons_leads_to_the_agents_if_there_is_one() {
+    for no_tab in [false, true] {
+        let info = PanelInfo {
+            away: Some(None),
+            no_tab,
+            ..super::views::narrow_info(&[], None)
+        };
+        let (commands, buttons) = panel(&info, 900.0, 340.0, 900.0);
+        let texts = badge_texts(&commands).join(" ");
+        assert_eq!(texts.contains("It has no tab"), no_tab, "{texts}");
+        let to_it = PanelAction::Window(WindowAction::ShowAgentTab);
+        assert_eq!(buttons.iter().any(|b| b.action == to_it), !no_tab);
+    }
 }
 
 #[test]
@@ -206,12 +252,15 @@ fn a_question_of_another_tab_is_answered_there() {
             allow_origins: &[],
             timeline: &[],
             waiting: Some(&waiting),
+            alone: false,
             card_ready: true,
             waited: Duration::ZERO,
             page_wait: None,
             attach: None,
             copied: false,
             refusal: None,
+            status: "",
+            no_tab: false,
             recording: None,
         };
         let (_, buttons) = panel(&info, 900.0, 300.0, 700.0);
@@ -250,12 +299,15 @@ fn a_card_greys_its_buttons_while_they_rest() {
                 allow_origins: &[],
                 timeline: &[],
                 waiting: Some(waiting),
+                alone: false,
                 card_ready,
                 waited: Duration::ZERO,
                 page_wait: None,
                 attach: None,
                 copied: false,
                 refusal: None,
+                status: "",
+                no_tab: false,
                 recording: None,
             },
             900.0,

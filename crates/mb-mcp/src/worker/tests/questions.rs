@@ -909,9 +909,9 @@ fn an_approval_ends_a_wait() {
 
 #[test]
 fn a_wait_met_under_its_card_is_ok_whatever_becomes_of_the_question() {
-    // The page is on to `Done` when the person answers, and what it asked to
-    // send can't go out any more, is refused on its way, or is outside the
-    // allowed sites now.
+    // The page is on to `Done`, and what it asked to send can't go out any
+    // more (the card goes), is refused on its way when the person approves it,
+    // or is outside the allowed sites now.
     for (how, target) in [
         ("no frame", "/signup"),
         ("refused", "/away"),
@@ -939,6 +939,7 @@ fn a_wait_met_under_its_card_is_ok_whatever_becomes_of_the_question() {
         assert!(said.starts_with("ok"), "{how}: {said}");
         let note = match how {
             "site removed" => "what the page tried to send did not go out",
+            "no frame" => "waited for their approval was not sent",
             _ => " did not go through",
         };
         assert!(said.contains(note), "{how}: {said}");

@@ -79,6 +79,11 @@ fn bar_text(
             }
         }
     };
+    // (What needs the person matters more, and a page that is there says so
+    // itself.)
+    if dot != person.2 && !matches!(info.status, "" | "loaded") {
+        rest = info.status.to_string();
+    }
     if let Some(elapsed) = recording {
         if !rest.is_empty() {
             rest.push_str(" · ");

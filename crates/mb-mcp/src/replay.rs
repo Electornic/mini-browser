@@ -480,6 +480,15 @@ fn replay_step(
         *text = secret(&target)?;
     }
 
+    if resolved_by == Some("page_left") {
+        return Err(stop(
+            NEEDS_PERSON,
+            format!(
+                "✗ {label}: the page changed under the approval card — when isn't in the log, so it can't be replayed"
+            ),
+        ));
+    }
+
     if resolved_by == Some("tab_closed") {
         return Err(stop(
             NEEDS_PERSON,
