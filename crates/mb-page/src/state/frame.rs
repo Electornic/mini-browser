@@ -716,7 +716,8 @@ fn collect_layout_rects(
     if node.is_some_and(|n| n.is_generated()) {
         return;
     }
-    if let Some(node_id) = node.map(|n| n.node_id) {
+    let own = node.filter(|n| !n.is_around_a_text());
+    if let Some(node_id) = own.map(|n| n.node_id) {
         let d = &layout_box.dimensions;
         // Where the border box paints (compat round 7 1d — the box
         // transform table): `getBoundingClientRect` reads this, the

@@ -2995,6 +2995,20 @@ fn range_rects_come_from_the_layout() {
          out.join()",
     );
     assert_eq!(got, "\"1,0,true,true,true,0,0,300,40,300,60,0,0\"");
+    // A text right in a flex or grid box is where its lines are, not where the
+    // item around it is.
+    for display in ["flex", "grid", "flex;flex-direction:column"] {
+        let mut b = page(&format!(
+            "<html><body style='margin:0'><a id=a style='display:{display}'>News</a></body></html>"
+        ));
+        frame(&mut b, 800, 600);
+        let got = run(
+            &mut b,
+            "var r = document.createRange(); r.selectNodeContents(document.getElementById('a').firstChild);\
+             var q = r.getBoundingClientRect(); [r.getClientRects().length, q.width > 0, q.width < 100].join()",
+        );
+        assert_eq!(got, "\"1,true,true\"", "{display}");
+    }
 }
 
 #[test]

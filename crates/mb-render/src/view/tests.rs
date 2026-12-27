@@ -1878,6 +1878,19 @@ fn a_width_that_gives_way_to_its_content_holds_no_boundary() {
         partial_view(&item("News"), &item("Seoul to Busan express train"), css);
         partial_view(&item("Seoul to Busan express train"), &item("News"), css);
     }
+    // So is what is in a tag that is as wide as what is in it.
+    let css = "a { display: flex; overflow: hidden; height: 30px }";
+    for display in ["table-cell", "list-item", "flow-root", "table-caption"] {
+        for tag in ["span", "button"] {
+            let item = |text: &str| {
+                format!(
+                    r#"<html><body><{tag} style="display: {display}"><a>{text}</a></{tag}></body></html>"#
+                )
+            };
+            partial_view(&item("News"), &item("Seoul to Busan"), css);
+            partial_view(&item("Seoul to Busan"), &item("News"), css);
+        }
+    }
     // Neither a `<br>` that comes nor one that shows changes how wide a link is.
     let css = "a { display: flex; overflow: hidden; height: 60px } .h br { display: none }";
     let link = |class: &str, text: &str| {

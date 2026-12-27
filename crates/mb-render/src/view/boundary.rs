@@ -265,10 +265,13 @@ fn stretches_over_its_columns(node: &style::StyledNode, grid: &style::StyledNode
     );
     // (An `auto` margin takes the room beside an item as wide as its content.)
     (is_share || !is_auto("margin-left") && !is_auto("margin-right"))
-        && keyword(node, "justify-self")
-            .is_none_or(|j| matches!(j.as_str(), "auto" | "normal" | "stretch"))
-        && keyword(grid, "justify-items")
-            .is_none_or(|j| matches!(j.as_str(), "normal" | "stretch" | "legacy"))
+        && ["justify-self", "place-self"].iter().all(|name| {
+            keyword(node, name).is_none_or(|j| matches!(j.as_str(), "auto" | "normal" | "stretch"))
+        })
+        && ["justify-items", "place-items"].iter().all(|name| {
+            keyword(grid, name)
+                .is_none_or(|j| matches!(j.as_str(), "normal" | "stretch" | "legacy"))
+        })
 }
 
 /// Whether `node`'s own style lets its box be a layout boundary: it clips
@@ -389,10 +392,11 @@ fn is_as_wide_as_its_text(node: &style::StyledNode) -> bool {
     layout::is_splittable_inline(node) && !layout::is_out_of_flow(node)
 }
 
-/// Whether `block`, the node of a box that is laid out as a block, is a flex or
-/// grid box on a line, as wide as what is in it: a `<button>`.
+/// Whether `block`, the node of a box that is laid out as a block, is on a line,
+/// as wide as what is in it: a `<button>` that is a flex or grid box, a `<span>`
+/// that is a cell.
 fn is_on_a_line(block: &style::StyledNode) -> bool {
-    layout::is_flex_or_grid_container(block)
+    layout::is_flex_or_grid_container(block) || layout::is_inline_level(block)
 }
 
 /// Why what is in `layout_box` can change its width all the same, though

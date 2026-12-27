@@ -8589,3 +8589,56 @@ fn flex_boxes_in_a_flex_button_are_beside_each_other() {
         }
     }
 }
+
+/// `align-self` and `justify-self`, or what the grid says of its items, put an
+/// item somewhere in its area instead of stretching it over what is there.
+#[test]
+fn an_item_of_a_grid_link_is_where_it_says() {
+    let css = "* { margin: 0 } body { line-height: 20px } .b { width: 300px }";
+    let picture = "<img style=\"grid-area: 1/1; width: 300px; height: 100px\">";
+    let new = width_of("NEW");
+    for (grid, item, [x, y, width, height]) in [
+        ("", "align-self: end", [0.0, 80.0, 300.0, 20.0]),
+        ("align-items: center", "", [0.0, 40.0, 300.0, 20.0]),
+        (
+            "place-items: center",
+            "",
+            [(300.0 - new) / 2.0, 40.0, new, 20.0],
+        ),
+        ("", "place-self: start", [0.0, 0.0, new, 20.0]),
+        ("justify-items: end", "", [300.0 - new, 0.0, new, 100.0]),
+        (
+            "justify-items: end",
+            "justify-self: stretch",
+            [0.0, 0.0, 300.0, 100.0],
+        ),
+        (
+            "",
+            "align-self: end; height: 30px",
+            [0.0, 70.0, 300.0, 30.0],
+        ),
+        ("", "", [0.0, 0.0, 300.0, 100.0]),
+    ] {
+        for tag in ["a", "div"] {
+            let html = format!(
+                "<div class=b><{tag} style=\"display: grid; {grid}\">{picture}\
+                 <span id=t style=\"grid-area: 1/1; {item}\">NEW</span></{tag}></div>"
+            );
+            for layout in both_ways(&html, css) {
+                let t = rects(&layout, "t")[0];
+                assert!(
+                    close(t.x, x)
+                        && close(t.y, y)
+                        && close(t.width, width)
+                        && close(t.height, height),
+                    "{html}: {t:?}"
+                );
+            }
+        }
+    }
+    let html = "<div class=b style=\"text-align: center\"><a style=\"display: grid; place-items: center\">\
+                <img id=t width=40 height=30></a></div>";
+    for layout in both_ways(html, css) {
+        assert!(close(rects(&layout, "t")[0].x, 130.0));
+    }
+}

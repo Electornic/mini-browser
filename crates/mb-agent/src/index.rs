@@ -171,7 +171,7 @@ impl<'a> DomIndex<'a> {
             | BoxType::TableNode(node) => Some(node),
             BoxType::AnonymousBlock => None,
         };
-        if let Some(node) = styled {
+        if let Some(node) = styled.filter(|node| !node.is_around_a_text()) {
             let d = &layout_box.dimensions;
             let rect = Rect {
                 x: d.content.x - d.padding.left - d.border.left,

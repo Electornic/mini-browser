@@ -179,7 +179,13 @@ impl StyledNode {
     /// rects) skips it; paint, hits and links take it as the host's. (Nor the
     /// box around a text in a flex container: that is where the text is.)
     pub fn is_generated(&self) -> bool {
-        self.pseudo.is_some_and(|part| part.pseudo != Pseudo::Text)
+        self.pseudo.is_some() && !self.is_around_a_text()
+    }
+
+    /// The anonymous box around a text in a flex or grid container: it has the
+    /// text's id, but where a script finds the text is the text's own box.
+    pub fn is_around_a_text(&self) -> bool {
+        self.pseudo.is_some_and(|part| part.pseudo == Pseudo::Text)
     }
 
     /// What an anonymous box around this node has of its values: those that

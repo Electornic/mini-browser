@@ -70,8 +70,10 @@
 - 자식이 모두 인라인 태그인 flex·grid 상자는 옛 경로가 통째로 놓는다(`uses_inline_flow`). flex 링크와 익명 블록도 거기서는
   인라인으로 센다: 새 경로의 잎은 늘어난 높이를 못 받아서, 넘어가면 메뉴 링크의 배경과 카드의 테두리가 내용 높이로 줄어든다
   (`<div>` 아이템은 이미 그렇다).
-- 격자의 `justify-items`·`place-items`·`justify-self` 는 아직 읽지 않는다(아이템이 늘 열을 채운다). 격자 링크가 내용만큼 넓던
-  때에는 바깥의 `text-align: center` 로 가운데에 놓이던 그림이 지금은 `<div>` 격자처럼 왼쪽에 놓인다.
+- 격자 아이템의 `align-self`·`justify-self`(없으면 `place-self`, 상자의 `*-items`, `place-items` 차례)는 옛 경로가 읽는다
+  (`place_in_its_area`): 안 읽으면 그림 위에 겹친 배지와 캡션이 칸 전체로 늘어나 그림을 덮는다. 새 경로(자식에 `<div>` 같은
+  블록이 있는 격자)는 아직 `align-*` 만 읽고, 두 낱말로 쓴 `place-items: center start` 는 버려진다. 높이를 적은 격자의
+  `auto` 행은 늘어나지 않아, 한 줄짜리는 위에 놓인다.
 - 이렇게 줄 위에 놓는 flex·grid 상자 안의 인라인은 항목이라 쓴 폭을 지킨다(`box_tree.rs` 7. 그 태그가 항목·float 이면 이미 flex 상자라 뺀다. 자라거나 `flex-basis` 가 있는 항목의 `width: 0`·`1%`·`60px` 는 시작 크기일 뿐이라 인라인으로 두고, `33%` 같은 행의 몫과 `flex-basis` 와 같은 폭은 블록으로 한다). 흐름 밖 상자와 float 의 폭도 그대로다:
   화면 낭독기용 이름이 든 아이콘 버튼이 이름만큼 넓어졌었다(`outer_min_on_line`).
 - `fr` 열이 든 여러 열에 걸친 항목은 `fr` 열에만 자리를 묻는다(css-grid §12.5).

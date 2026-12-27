@@ -272,14 +272,19 @@ pub(super) fn layout_grid_children<'a>(
         let measured = boxes[box_idx]
             .take()
             .filter(|measured| outer_rect(measured).width <= span_width + 0.5);
-        let item = match measured {
-            Some(_) => {
-                let mut item = layout_inline_block_node(child, content_x, content_y, content_width);
-                let dx = target_outer_x - outer_rect(&item).x;
+        let place = place_in_its_area(child, container, Across::Columns);
+        let item = match (measured, place) {
+            (None, None) => layout_grid_item(child, target_outer_x, content_y, span_width),
+            // (Where it wasn't measured its room is its columns.)
+            (measured, _) => {
+                let room = measured.map_or(span_width, |_| content_width);
+                let mut item = layout_inline_block_node(child, content_x, content_y, room);
+                let free = (span_width - outer_rect(&item).width).max(0.0);
+                let dx = target_outer_x + place.unwrap_or(0.0) * free - outer_rect(&item).x;
                 if dx != 0.0 {
                     shift_layout_subtree(&mut item, dx, 0.0);
                 }
-                if length_like(child, "width").is_none() {
+                if place.is_none() && length_like(child, "width").is_none() {
                     let edges = outer_rect(&item).width - item.dimensions.content.width;
                     let target = clamp_width(child, (span_width - edges).max(0.0), span_width);
                     if item.dimensions.content.width < target {
@@ -288,7 +293,6 @@ pub(super) fn layout_grid_children<'a>(
                 }
                 item
             }
-            None => layout_grid_item(child, target_outer_x, content_y, span_width),
         };
         boxes[box_idx] = Some(item);
     }
@@ -512,15 +516,20 @@ pub(super) fn layout_grid_children<'a>(
         // its own height takes the row's resolved height (or the sum across
         // a multi-row span). Items with explicit height keep their declared
         // size — this matches the column-track post-hoc fill on the main
-        // axis.
-        if length_like(child, "height").is_none() {
-            let span_height = span_size(
-                &row_heights,
-                row_gap,
-                &no_collapse,
-                area.row_start,
-                area.row_end,
-            );
+        // axis. One that `align-self` puts somewhere in them isn't stretched.
+        let span_height = span_size(
+            &row_heights,
+            row_gap,
+            &no_collapse,
+            area.row_start,
+            area.row_end,
+        );
+        if let Some(place) = place_in_its_area(child, container, Across::Rows) {
+            let free = span_height - outer_rect(item).height;
+            if place > 0.0 && free > 0.0 {
+                shift_layout_subtree(item, 0.0, place * free);
+            }
+        } else if length_like(child, "height").is_none() {
             let edges = outer_rect(item).height - item.dimensions.content.height;
             let target = (span_height - edges).max(0.0);
             if item.dimensions.content.height < target {
@@ -539,6 +548,36 @@ pub(super) fn layout_grid_children<'a>(
 
     let auto_content_height: f32 = row_heights.iter().sum::<f32>() + row_gaps;
     (boxes.into_iter().flatten().collect(), auto_content_height)
+}
+
+#[derive(Clone, Copy)]
+enum Across {
+    Columns,
+    Rows,
+}
+
+/// How much of the room beside `item` in its columns or rows of `grid` goes
+/// before it (css-grid §10.3, §10.4). `None`: it is stretched over them.
+/// (`place-self` and `place-items` count where the longhand isn't said.)
+fn place_in_its_area(item: &StyledNode, grid: &StyledNode, axis: Across) -> Option<f32> {
+    let (own, all) = match axis {
+        Across::Columns => ("justify-self", "justify-items"),
+        Across::Rows => ("align-self", "align-items"),
+    };
+    let says = |node: &StyledNode, name: &str| match node.value(name) {
+        Some(Value::Keyword(keyword)) if keyword != "auto" => Some(keyword.clone()),
+        _ => None,
+    };
+    let keyword = says(item, own)
+        .or_else(|| says(item, "place-self"))
+        .or_else(|| says(grid, all))
+        .or_else(|| says(grid, "place-items"))?;
+    match keyword.as_str() {
+        "start" | "self-start" | "flex-start" | "left" | "baseline" => Some(0.0),
+        "center" => Some(0.5),
+        "end" | "self-end" | "flex-end" | "right" => Some(1.0),
+        _ => None,
+    }
 }
 
 /// Makes the `auto` columns (and `minmax()` ones that go up to their content,

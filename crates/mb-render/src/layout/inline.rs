@@ -514,16 +514,9 @@ pub(super) fn uses_inline_flow(node: &StyledNode) -> bool {
     let holds_items = super::is_flex_or_grid_container(node);
     let is_inline_item = |child: &StyledNode| {
         is_inline_node(child)
-            || holds_items && (is_link_like_flex_box(child) || is_text_item(child))
+            || holds_items && (is_link_like_flex_box(child) || child.is_around_a_text())
     };
     visible.peek().is_some() && visible.all(is_inline_item)
-}
-
-/// The anonymous block around a text in a flex or grid container
-/// (`box_tree.rs` 8).
-fn is_text_item(node: &StyledNode) -> bool {
-    node.pseudo
-        .is_some_and(|part| part.pseudo == crate::style::Pseudo::Text)
 }
 
 /// One in-flow slot of a block-flow parent: either a child laid out on its
