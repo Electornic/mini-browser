@@ -347,6 +347,19 @@ pub(crate) fn width_by_its_ratio(node: &StyledNode, height: f32, base: f32) -> O
     Some(width.clamp(0.0, MAX_CSS_LENGTH))
 }
 
+/// The content width that the height limits of a box give it through its ratio
+/// where it would be `width` wide. `None` where they are no limit to that.
+pub(crate) fn width_by_height_limits(node: &StyledNode, width: f32) -> Option<f32> {
+    let ratio = aspect_ratio(node)?;
+    let height = if ratio_holds_for_border_box(node) {
+        ((width + horizontal_edges(node, 0.0)) / ratio - vertical_edges(node, 0.0)).max(0.0)
+    } else {
+        width / ratio
+    };
+    let limited = super::clamp_height(node, height);
+    ((limited - height).abs() > 0.01).then(|| width_by_its_ratio(node, limited, 0.0))?
+}
+
 /// The used content height of a box sized by its ratio (`ratio_height`)
 /// whose content laid out `content` tall: the automatic minimum
 /// (`min-height: auto`, a box that isn't a scroll container) lets content
@@ -610,27 +623,9 @@ pub(crate) fn svg_intrinsic_size(node: &StyledNode, element: &ElementData) -> (f
     // The used CSS size when there is one (hints included), else the
     // attribute itself — Blink's intrinsic size reads the attribute even
     // when CSS says `width: auto`.
-    let font_size = match node.value("font-size") {
-        Some(Value::Length(v, Unit::Px)) if v.is_finite() => *v,
-        _ => 16.0,
-    };
-    let attribute = |name: &str| {
-        let raw = element.attributes.get(name)?.trim().to_ascii_lowercase();
-        let (number, scale) = if let Some(n) = raw.strip_suffix("px") {
-            (n, 1.0)
-        } else if let Some(n) = raw.strip_suffix("rem") {
-            (n, 16.0)
-        } else if let Some(n) = raw.strip_suffix("em") {
-            (n, font_size)
-        } else {
-            (raw.as_str(), 1.0)
-        };
-        let v = number.trim().parse::<f32>().ok()? * scale;
-        (v.is_finite() && (0.0..=MAX_CSS_LENGTH).contains(&v)).then_some(v)
-    };
     let px = |name: &str| match node.value(name) {
         Some(Value::Length(v, Unit::Px)) if v.is_finite() && *v >= 0.0 => Some(*v),
-        _ => attribute(name),
+        _ => svg_attribute(node, element, name),
     };
     // viewBox = "min-x min-y width height" (commas allowed); width/height
     // must be positive for a ratio.
@@ -642,6 +637,50 @@ pub(crate) fn svg_intrinsic_size(node: &StyledNode, element: &ElementData) -> (f
         (None, Some(h)) => (ratio.and_then(|r| bounded(h * r)).unwrap_or(DEFAULT.0), h),
         (None, None) => DEFAULT,
     }
+}
+
+/// How wide an `<svg>` is by itself, whatever width CSS gives it: its `width`,
+/// or what its height, or a limit of that, and its ratio make. `None` where it
+/// says no width.
+pub(crate) fn svg_width_by_itself(node: &StyledNode, element: &ElementData) -> Option<f32> {
+    let [width, height] = ["width", "height"].map(|name| svg_attribute(node, element, name));
+    let by_itself = width.unwrap_or(300.0);
+    let by_height = if aspect_ratio(node).is_some() {
+        ratio_content_width(node, 0.0).or_else(|| width_by_height_limits(node, by_itself))
+    } else {
+        let ratio = match (width, height) {
+            (Some(width), Some(height)) if width > 0.0 && height > 0.0 => Some(width / height),
+            _ => svg_view_box_ratio(element),
+        };
+        ratio.and_then(|ratio| {
+            let tall = by_itself / ratio;
+            let limited = definite_height(node).unwrap_or_else(|| clamp_height(node, tall));
+            ((limited - tall).abs() > 0.01).then_some(limited * ratio)
+        })
+    };
+    by_height
+        .or(width)
+        .filter(|width| (0.0..=MAX_CSS_LENGTH).contains(width))
+}
+
+/// The px that the attribute `name` of an `<svg>` says.
+fn svg_attribute(node: &StyledNode, element: &ElementData, name: &str) -> Option<f32> {
+    let font_size = match node.value("font-size") {
+        Some(Value::Length(v, Unit::Px)) if v.is_finite() => *v,
+        _ => 16.0,
+    };
+    let raw = element.attributes.get(name)?.trim().to_ascii_lowercase();
+    let (number, scale) = if let Some(n) = raw.strip_suffix("px") {
+        (n, 1.0)
+    } else if let Some(n) = raw.strip_suffix("rem") {
+        (n, 16.0)
+    } else if let Some(n) = raw.strip_suffix("em") {
+        (n, font_size)
+    } else {
+        (raw.as_str(), 1.0)
+    };
+    let v = number.trim().parse::<f32>().ok()? * scale;
+    (v.is_finite() && (0.0..=MAX_CSS_LENGTH).contains(&v)).then_some(v)
 }
 
 pub(crate) fn attribute_length(element: &ElementData, name: &str) -> Option<f32> {

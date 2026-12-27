@@ -59,7 +59,12 @@ pub(super) fn automatic_min_width_of(
     }
     let declared = content_width_value(node, "width", containing_width);
     let width = if is_player(node) {
-        declared.unwrap_or(0.0).min(PLAYER_WIDTH)
+        let own = width_of_a_player(node);
+        let by_itself = own.filter(|_| says_no_width(node)).unwrap_or(0.0);
+        declared.map_or(by_itself, |width| {
+            // (That share of a height is `auto` in most rows.)
+            width.min(own.unwrap_or(PLAYER_WIDTH))
+        })
     } else if is_replaced(node) && has_percent(node, "width") {
         // The percentage doesn't make it keep more than its own width.
         natural.unwrap_or(0.0).min(declared.unwrap_or(0.0))
@@ -136,7 +141,7 @@ pub(super) fn automatic_border_min(item: &StyledNode) -> Option<f32> {
     let content = if has_percent(item, "width") {
         limited(item, content_min(item))
     } else {
-        automatic_min_width(item, 0.0)
+        min_width_in_taffy(item)
     };
     let inside = ["padding", "border"].map(|name| edge_sizes(item, name, 0.0));
     Some(
@@ -146,6 +151,26 @@ pub(super) fn automatic_border_min(item: &StyledNode) -> Option<f32> {
                 .map(|edge| edge.left + edge.right)
                 .sum::<f32>(),
     )
+}
+
+/// Whether a padding beside what is in `node` is a percentage, of a width that
+/// isn't known here.
+pub(super) fn pads_by_a_share(node: &StyledNode) -> bool {
+    ["padding-left", "padding-right"]
+        .iter()
+        .any(|name| has_percent(node, name))
+}
+
+/// [`automatic_min_width`] in a row whose width isn't known. (An `<svg>` that
+/// is a border box keeps the width it says where its padding is a percentage:
+/// that would come out of the picture.)
+pub(super) fn min_width_in_taffy(item: &StyledNode) -> f32 {
+    let is_svg = matches!(&item.node_type, NodeType::Element(e) if e.tag_name == "svg");
+    if is_svg && super::properties::is_border_box(item) && pads_by_a_share(item) {
+        automatic_min_width_of(item, 0.0, natural_width(item))
+    } else {
+        automatic_min_width(item, 0.0)
+    }
 }
 
 /// Whether an item of a row needs just its px `flex-basis`: it doesn't grow
@@ -205,6 +230,10 @@ pub(super) fn automatic_outer_min(node: &StyledNode, containing_width: f32) -> f
         return outer_min(node);
     }
     let (left, right) = edges(node);
+    // (A `<video>` that says no width is as wide as its column.)
+    if says_no_width(node) {
+        return (left + limited(node, 0.0) + right).max(0.0);
+    }
     // (Its own `min-width` is that least width.)
     let least = limited(node, automatic_min_width(node, containing_width));
     (left + least + right).max(0.0)
@@ -221,12 +250,30 @@ pub(super) fn natural_width(node: &StyledNode) -> Option<f32> {
 }
 
 /// How wide a `<video>` is that hasn't said.
-const PLAYER_WIDTH: f32 = 300.0;
+pub(super) const PLAYER_WIDTH: f32 = 300.0;
 
-/// Whether `node` is replaced, but laid out as a box with nothing in it.
+/// How wide the player `node` is by itself: its height, or a limit of that, and
+/// its ratio say another width. `None` where that is so much of a height that
+/// isn't known here.
+pub(super) fn width_of_a_player(node: &StyledNode) -> Option<f32> {
+    let has_share = ["height", "min-height", "max-height"]
+        .iter()
+        .any(|name| has_percent(node, name));
+    if has_share && super::aspect_ratio(node).is_some() {
+        return None;
+    }
+    super::ratio_content_width(node, 0.0)
+        .or_else(|| super::properties::width_by_height_limits(node, PLAYER_WIDTH))
+        .or(Some(PLAYER_WIDTH))
+}
+
+/// Whether `node` is replaced, but laid out as a box with nothing in it. (An
+/// `<object>` with no `data`, or an empty one, is a box of what is in it.)
 pub(super) fn is_player(node: &StyledNode) -> bool {
-    matches!(&node.node_type, NodeType::Element(element)
-        if matches!(element.tag_name.as_str(), "video" | "object" | "embed"))
+    matches!(&node.node_type, NodeType::Element(element) if match element.tag_name.as_str() {
+        "object" => element.attributes.get("data").is_some_and(|data| !data.is_empty()),
+        tag => matches!(tag, "video" | "embed"),
+    })
 }
 
 /// Whether there is something in the player `node` for one that can't show it: a
@@ -251,9 +298,15 @@ pub(super) fn own_width_of_a_picture(node: &StyledNode) -> f32 {
 /// overrides an `<img>`'s `width` attribute, so what counts is the picture
 /// itself. `None` until it has loaded.
 fn width_of_the_picture(node: &StyledNode) -> Option<f32> {
+    let own = match &node.node_type {
+        NodeType::Element(svg) if svg.tag_name == "svg" => {
+            super::properties::svg_width_by_itself(node, svg)
+        }
+        _ => None,
+    };
     let is_img = matches!(&node.node_type, NodeType::Element(e) if e.tag_name == "img");
     if !is_img {
-        return natural_width(node);
+        return natural_width(node).map(|width| own.unwrap_or(width));
     }
     let width = super::images::natural_size(node)?.0;
     natural_width(node)?;
@@ -445,14 +498,21 @@ fn field_width(element: &ElementData) -> f32 {
 /// min-content width here, §9.2 step 3C, even where it doesn't shrink: WPT
 /// `css-flexbox/intrinsic-size/row-001`).
 fn row_item_min(item: &StyledNode) -> f32 {
-    let mut width = outer_min_of(item, content_min);
+    let mut width = outer_min_of_item(item);
     if gives_way(item) {
         return width;
     }
     if let Some(basis) = super::flex::outer_px_basis(item, 0.0) {
         if super::flex::flex_grow(item) <= 0.0 {
             let (left, right) = edges(item);
-            width = width.min(basis.max(left + automatic_min_width(item, 0.0) + right));
+            // (As in `outer_min_of_item`.)
+            let gives = says_no_width(item) && has_percent(item, "max-width");
+            let least = if gives {
+                0.0
+            } else {
+                automatic_min_width(item, 0.0)
+            };
+            width = width.min(basis.max(left + least + right));
         }
         if super::flex::flex_shrink(item) <= 0.0 {
             width = width.max(basis);
@@ -464,7 +524,37 @@ fn row_item_min(item: &StyledNode) -> f32 {
 
 /// [`outer_min_of`] an item of a row that wraps: it can be alone on a line.
 fn wrapped_item_min(item: &StyledNode) -> f32 {
-    field_at_its_own(item, outer_min_of(item, content_min))
+    field_at_its_own(item, outer_min_of_item(item))
+}
+
+/// [`outer_min_of`] an item of a row: a `<video>` that says no width is as wide
+/// as it is by itself there.
+fn outer_min_of_item(item: &StyledNode) -> f32 {
+    let width = outer_min_of(item, content_min);
+    // (A percentage makes it as narrow as nothing here, as in [`gives_way`].)
+    if !says_no_width(item) || has_percent(item, "max-width") {
+        return width;
+    }
+    let (left, right) = edges(item);
+    let own = width_of_a_player(item).unwrap_or(0.0);
+    width.max(left + limited(item, own) + right)
+}
+
+/// Whether `node` is a [player](is_player) that says no width. (One [of its
+/// room](is_player_of_its_room) does.)
+pub(super) fn says_no_width(node: &StyledNode) -> bool {
+    is_player_of_no_length(node) && !is_player_of_its_room(node)
+}
+
+/// Whether `node` is a [player](is_player) that says no length, but is as wide
+/// as its room or no wider: that may be narrower than it is by itself.
+pub(super) fn is_player_of_its_room(node: &StyledNode) -> bool {
+    is_player_of_no_length(node)
+        && (super::fills_its_room(node) || super::is_stretch(node, "max-width"))
+}
+
+fn is_player_of_no_length(node: &StyledNode) -> bool {
+    is_player(node) && matches!(node.value("width"), None | Some(Value::Keyword(_)))
 }
 
 /// `width` of an item of a row, less what a field is wider here by default
