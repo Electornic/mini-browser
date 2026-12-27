@@ -276,9 +276,15 @@ pub(super) fn own_width_of_a_picture(node: &StyledNode) -> f32 {
 /// overrides an `<img>`'s `width` attribute, so what counts is the picture
 /// itself. `None` until it has loaded.
 fn width_of_the_picture(node: &StyledNode) -> Option<f32> {
+    let own = match &node.node_type {
+        NodeType::Element(svg) if svg.tag_name == "svg" => {
+            super::properties::svg_width_by_itself(node, svg)
+        }
+        _ => None,
+    };
     let is_img = matches!(&node.node_type, NodeType::Element(e) if e.tag_name == "img");
     if !is_img {
-        return natural_width(node);
+        return natural_width(node).map(|width| own.unwrap_or(width));
     }
     let width = super::images::natural_size(node)?.0;
     natural_width(node)?;

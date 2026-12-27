@@ -3153,7 +3153,7 @@ fn size_picture_of_a_share(
     is_fitted: bool,
 ) -> Option<()> {
     if !is_row_flex(node)
-        || is_fitted
+        || is_fitted && !super::min_content::says_no_width(child)
         || !(super::inline::is_replaced(child) || super::min_content::is_player(child))
         || says_a_length(child, "min-width")
         || super::min_content::clips(child)

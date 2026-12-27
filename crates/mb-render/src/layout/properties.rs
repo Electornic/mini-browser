@@ -623,27 +623,9 @@ pub(crate) fn svg_intrinsic_size(node: &StyledNode, element: &ElementData) -> (f
     // The used CSS size when there is one (hints included), else the
     // attribute itself — Blink's intrinsic size reads the attribute even
     // when CSS says `width: auto`.
-    let font_size = match node.value("font-size") {
-        Some(Value::Length(v, Unit::Px)) if v.is_finite() => *v,
-        _ => 16.0,
-    };
-    let attribute = |name: &str| {
-        let raw = element.attributes.get(name)?.trim().to_ascii_lowercase();
-        let (number, scale) = if let Some(n) = raw.strip_suffix("px") {
-            (n, 1.0)
-        } else if let Some(n) = raw.strip_suffix("rem") {
-            (n, 16.0)
-        } else if let Some(n) = raw.strip_suffix("em") {
-            (n, font_size)
-        } else {
-            (raw.as_str(), 1.0)
-        };
-        let v = number.trim().parse::<f32>().ok()? * scale;
-        (v.is_finite() && (0.0..=MAX_CSS_LENGTH).contains(&v)).then_some(v)
-    };
     let px = |name: &str| match node.value(name) {
         Some(Value::Length(v, Unit::Px)) if v.is_finite() && *v >= 0.0 => Some(*v),
-        _ => attribute(name),
+        _ => svg_attribute(node, element, name),
     };
     // viewBox = "min-x min-y width height" (commas allowed); width/height
     // must be positive for a ratio.
@@ -655,6 +637,41 @@ pub(crate) fn svg_intrinsic_size(node: &StyledNode, element: &ElementData) -> (f
         (None, Some(h)) => (ratio.and_then(|r| bounded(h * r)).unwrap_or(DEFAULT.0), h),
         (None, None) => DEFAULT,
     }
+}
+
+/// How wide an `<svg>` is by itself, whatever width CSS gives it: its `width`,
+/// or what its height and its ratio make. `None` where it says no width.
+pub(crate) fn svg_width_by_itself(node: &StyledNode, element: &ElementData) -> Option<f32> {
+    let [width, height] = ["width", "height"].map(|name| svg_attribute(node, element, name));
+    let ratio = match (width, height) {
+        (Some(width), Some(height)) if width > 0.0 && height > 0.0 => Some(width / height),
+        _ => svg_view_box_ratio(element),
+    };
+    match (node.value("height"), ratio) {
+        (Some(Value::Length(height, Unit::Px)), Some(ratio)) => Some(height * ratio),
+        _ => width,
+    }
+    .filter(|width| (0.0..=MAX_CSS_LENGTH).contains(width))
+}
+
+/// The px that the attribute `name` of an `<svg>` says.
+fn svg_attribute(node: &StyledNode, element: &ElementData, name: &str) -> Option<f32> {
+    let font_size = match node.value("font-size") {
+        Some(Value::Length(v, Unit::Px)) if v.is_finite() => *v,
+        _ => 16.0,
+    };
+    let raw = element.attributes.get(name)?.trim().to_ascii_lowercase();
+    let (number, scale) = if let Some(n) = raw.strip_suffix("px") {
+        (n, 1.0)
+    } else if let Some(n) = raw.strip_suffix("rem") {
+        (n, 16.0)
+    } else if let Some(n) = raw.strip_suffix("em") {
+        (n, font_size)
+    } else {
+        (raw.as_str(), 1.0)
+    };
+    let v = number.trim().parse::<f32>().ok()? * scale;
+    (v.is_finite() && (0.0..=MAX_CSS_LENGTH).contains(&v)).then_some(v)
 }
 
 pub(crate) fn attribute_length(element: &ElementData, name: &str) -> Option<f32> {

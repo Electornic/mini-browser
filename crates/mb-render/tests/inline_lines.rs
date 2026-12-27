@@ -7415,6 +7415,27 @@ fn a_picture_of_a_share_keeps_it_in_a_row() {
             "<video id=t style=\"flex: 1; height: 90px; aspect-ratio: 16/9\"></video>",
             160.0,
         ),
+        (
+            "<video id=t style=\"flex: 1; max-height: 90px; aspect-ratio: 16/9; padding: 0 12px; box-sizing: border-box\"></video>",
+            136.0,
+        ),
+        (
+            "<video id=t style=\"width: fit-content; max-width: 100%\"></video>",
+            300.0,
+        ),
+        (
+            "<video id=t style=\"width: fit-content; max-width: 40%\"></video>",
+            160.0,
+        ),
+        // One drawn larger than it is shrinks to that.
+        (
+            "<svg id=t viewBox=\"0 0 120 40\" width=120 height=40 style=\"width: 160px; max-width: 50%\"></svg>",
+            120.0,
+        ),
+        (
+            "<svg id=t viewBox=\"0 0 24 24\" width=24 height=24 style=\"width: 64px; height: 64px; max-width: 50%\"></svg>",
+            64.0,
+        ),
         // A percentage limits one of so many px.
         (
             "<img id=t width=300 height=90 style=\"max-width: 40%\">",
@@ -7524,6 +7545,24 @@ fn a_player_is_no_wider_than_it_says_in_a_row() {
         (
             r#"<div class=r style="width: 800px"><div><video style="height: 90px; flex: 1; margin: 0 -16px"></video><p style="width: 40px">Hi</p></div><p id=t>Hi</p></div>"#,
             308.0,
+        ),
+        // It is a border box in a row with room.
+        (
+            r#"<div class=r style="width: 800px"><canvas width=50 height=50 style="width: 200px; max-width: 50%; padding: 0 12px"></canvas><p id=t>Hi</p></div>"#,
+            224.0,
+        ),
+        (
+            r#"<div class=r style="width: 375px"><div><object data=a.svg style="flex-basis: 120px; height: 90px; aspect-ratio: 16/9; max-width: 100%"></object></div><p id=t style="flex: none; width: 300px">Hi</p></div>"#,
+            120.0,
+        ),
+        // How wide the row in the middle is comes from what is in it, or not.
+        (
+            r#"<div class=r style="width: 600px; flex-direction: column; align-items: center"><div id=t><video style="height: 200px; aspect-ratio: 2; max-width: 50%"></video></div></div>"#,
+            100.0,
+        ),
+        (
+            r#"<div class=r style="width: 800px; flex-direction: column; align-items: center"><main style="display: block"><section style="width: 400px"><div><svg viewBox="0 0 400 100" width=400 height=100 style="max-width: 40%"></svg><p id=t style="white-space: nowrap">The council approved a new budget for the harbour works</p></div></section></main></div>"#,
+            360.0,
         ),
         // It starts from a basis narrower than itself.
         (
