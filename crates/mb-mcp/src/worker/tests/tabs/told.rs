@@ -1435,3 +1435,129 @@ fn what_the_person_sent_on_is_told_though_it_came_during_a_call_that_left() {
     let said = window.run(Request::Tabs(TabsAction::Select { tab: 1 }));
     assert!(said.contains("Mine") && said.contains(THEIRS), "{said}");
 }
+
+#[test]
+fn a_tab_that_closes_itself_in_a_call_is_told_once_however_that_ends() {
+    const HOME: &str =
+        "<p>One</p><button onclick=\"window.w = window.open('/two', 'pay')\">Go</button>
+        <button onclick=\"use(() => {})\">Nothing</button>
+        <button onclick=\"use(() => document.forms[0].submit())\">Card</button>
+        <button onclick=\"use(() => window.open('/three'))\">New</button>
+        <form method=post action='/order'></form>
+        <script>const use = (then) => { w = window.open('/bye', 'pay');
+            setTimeout(() => w.close(), 60); setTimeout(then, 120) }</script>";
+    let ends = [
+        "nothing", "new", "approved", "denied", "sites", "handed", "headless",
+    ];
+    for how in ends {
+        let (base, _) = serve(&[
+            ("/", HOME),
+            ("/two", "<p>Two</p>"),
+            ("/bye", "<p>Bye</p>"),
+            ("/three", "<p>Three</p>"),
+            ("/order", "<p>Ordered</p>"),
+        ]);
+        let mut window = Window::on(&base);
+        let press = match how {
+            "nothing" | "headless" => "Nothing",
+            "new" => "New",
+            _ => "Card",
+        };
+        let said = |window: &mut Window, request| match how {
+            "headless" => format!("{:?}", window.worker.process(&request)),
+            _ => window.run(request),
+        };
+        let go = window.id("Go");
+        said(&mut window, Request::Click { id: go });
+        said(&mut window, Request::Tabs(TabsAction::Select { tab: 1 }));
+        let id = window.id(press);
+        let told = match press {
+            "Card" => {
+                let mut rx = window.call(Request::Click { id });
+                window.frames(1_300);
+                assert!(window.worker.waiting().is_some(), "{how}");
+                match how {
+                    "approved" => window.worker.answer(Answer::Approve),
+                    "denied" => window.worker.answer(Answer::Deny),
+                    "sites" => window
+                        .worker
+                        .set_allow_origins(vec!["http://x.test".into()]),
+                    _ => {
+                        window.worker.answer(Answer::TakeOver);
+                        window.frames(1_200);
+                        window.worker.answer(Answer::HandBack);
+                    }
+                }
+                window.reply(&mut rx)
+            }
+            _ => said(&mut window, Request::Click { id }),
+        };
+        assert_eq!(
+            told.matches("your tab t2 closed itself").count(),
+            1,
+            "{how}: {told}"
+        );
+        let next = said(&mut window, observe());
+        assert!(!next.contains("closed itself"), "{how}: {next}");
+    }
+}
+
+#[test]
+fn an_empty_tab_the_agent_knew_is_told_when_it_goes() {
+    let other = other_site("/x");
+    let home = format!(
+        "<p>One</p><button onclick=\"window.w = window.open('', 'x')\">Open</button>
+        <button onclick=\"w.location = '/away'\">Redirects</button>
+        <button onclick=\"w.location = '{other}/x'\">Direct</button>
+        <button onclick=\"window.open('/away')\">Fresh</button>"
+    );
+    let away = format!(">{other}/x");
+    for press in ["Redirects", "Direct", "Fresh"] {
+        let pages = [
+            ("/", &*home.clone().leak()),
+            ("/away", &*away.clone().leak()),
+        ];
+        let (base, _) = serve(Box::leak(Box::new(pages)));
+        let mut window = Window::with(&base, |agent| agent.approve = ApproveMode::Deny);
+        let mut rx = window.click("Open");
+        assert!(window.reply(&mut rx).contains("t2 (empty)"));
+        let mut rx = window.click(press);
+        let said = window.reply(&mut rx);
+        assert!(said.starts_with("approval_denied"), "{press}: {said}");
+        assert!(!said.contains("closed itself"), "{press}: {said}");
+        let closed = said.contains("your tab t2 is closed: it was empty");
+        assert_eq!(closed, press != "Fresh", "{press}: {said}");
+        assert!(!said.contains("t3"), "{press}: {said}");
+    }
+}
+
+#[test]
+fn a_step_whose_page_crashed_behind_is_not_called_submitted() {
+    let one = format!(
+        "<p id=p>One</p><input type=password name=pw aria-label=Secret><script>
+            setTimeout(() => document.getElementById('p').textContent = '{}', 2500)</script>",
+        crashing_text()
+    );
+    let (base, _) = serve(Box::leak(Box::new([
+        ("/", "<p>Zero</p>"),
+        ("/one", &*one.leak()),
+    ])));
+    let mut window = Window::with_fonts(&base, true);
+    let url = format!("{base}/one");
+    window.run(Request::Tabs(TabsAction::Open { url }));
+    let id = window.id("Secret");
+    let mut rx = window.call(Request::Type {
+        id,
+        text: "x".into(),
+        clear: false,
+        submit: false,
+    });
+    window.key(TabKey::Nth(1));
+    window.frames(4_500);
+    window.key(TabKey::Nth(2));
+    window.frames(1_100);
+    window.worker.answer(Answer::HandoffDone);
+    let said = window.reply(&mut rx);
+    assert!(!said.contains("submitted the form"), "{said}");
+    assert!(said.contains("the page they were on crashed"), "{said}");
+}

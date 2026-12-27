@@ -179,6 +179,8 @@ pub struct GoneTab {
     pub number: u32,
     /// Not a script, or the agent.
     pub by_person: bool,
+    /// Which of these it was if not: a call of the agent's.
+    pub by_agent: bool,
     /// There was no page in it.
     pub empty: bool,
 }
@@ -449,6 +451,9 @@ impl Tabs {
             return false;
         };
         self.unseen(|tabs| tabs.close(index, &mut WindowInput::default(), false));
+        let gone = self.agent.iter_mut().flat_map(|agent| &mut agent.gone);
+        gone.filter(|gone| gone.id == id)
+            .for_each(|gone| gone.by_agent = true);
         true
     }
 
@@ -1763,6 +1768,7 @@ impl Tabs {
                     id: closed.id,
                     number: closed.number,
                     by_person,
+                    by_agent: false,
                     empty: closed.page.is_empty_tab(),
                 });
             }

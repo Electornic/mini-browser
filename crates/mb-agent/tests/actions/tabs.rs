@@ -1971,22 +1971,6 @@ fn a_call_that_sends_a_tab_where_it_is_is_no_scripts_doing() {
 }
 
 #[test]
-fn a_tab_that_closes_itself_as_the_agent_goes_there_is_told() {
-    const HOME: &str = "<p>One</p><button onclick=\"window.w = window.open('/two')\">Go</button>
-        <button onclick=\"setTimeout(() => w.close(), 100)\">Close</button>";
-    let pages = serve(&[("/", HOME), ("/two", "<p>Two</p>")]);
-    let (mut b, seen) = pages.open(ApproveMode::Deny);
-    b.click(button(&seen)).unwrap();
-    let home = b.select_tab(1).unwrap();
-    let close = home.elements.iter().find(|e| e.name == "Close").unwrap();
-    b.click(close.id).unwrap();
-    let now = b.select_tab(2).unwrap();
-    assert_eq!(tabs(&now), "one tab");
-    let note = "tab t2 closed itself; you are in tab t1 now";
-    assert!(notes(&now).contains(note), "{}", now.to_text());
-}
-
-#[test]
 fn an_address_the_agent_changed_before_a_card_is_its_own_doing() {
     const HOME: &str = "<a href='#' onclick=\"window.open('$other/terms')\">Hash</a>
         <button onclick=\"history.pushState({}, '', '/step'); window.open('$other/terms')\">Push</button>
@@ -2006,39 +1990,5 @@ fn an_address_the_agent_changed_before_a_card_is_its_own_doing() {
         assert_eq!(b.tab_number(), 2, "{name}");
         let back = b.select_tab(1).unwrap();
         assert!(!back.changed_by_person, "{name}: {}", back.to_text());
-    }
-}
-
-#[test]
-fn a_tab_that_closes_itself_is_told_wherever_the_agent_ends_up() {
-    const HOME: &str = "<button onclick=\"window.open('/two', 'pay')\">Two</button>
-        <button onclick=\"window.open('/three', 'b')\">Three</button>";
-    const THREE: &str = "<button onclick=\"window.w = window.open('', 'pay')\">Take</button>
-        <button onclick=\"setTimeout(() => w.close(), 100)\">Close</button>";
-    let pages = serve(&[("/", HOME), ("/two", "<p>Two</p>"), ("/three", THREE)]);
-    let (mut b, seen) = pages.open(ApproveMode::Deny);
-    b.click(find(&seen, Role::Button, "Two")).unwrap();
-    let home = b.select_tab(1).unwrap();
-    let three = b.click(find(&home, Role::Button, "Three")).unwrap();
-    b.click(find(&three, Role::Button, "Take")).unwrap();
-    let three = b.select_tab(3).unwrap();
-    b.click(find(&three, Role::Button, "Close")).unwrap();
-    let now = b.select_tab(2).unwrap();
-    assert_eq!(b.tab_number(), 1);
-    let note = "tab t2 closed itself; you are in tab t1 now; t3 is still open";
-    assert!(notes(&now).contains(note), "{}", now.to_text());
-}
-
-#[test]
-fn a_tab_whose_page_was_refused_did_not_close_itself() {
-    const HOME: &str = "<button onclick=\"window.open('/away')\">Go</button>";
-    let pages = serve(&[("/", HOME), ("/away|>", "$other/terms"), TERMS]);
-    let (mut b, seen) = pages.open(ApproveMode::Deny);
-    let opened = b.open_tab(&format!("{}/away", pages.base)).unwrap_err();
-    let pressed = b.click(button(&seen)).unwrap_err();
-    for refused in [opened, pressed] {
-        assert_eq!(refused.code(), "approval_denied");
-        let now = refused.observation().unwrap();
-        assert!(!notes(now).contains("closed itself"), "{}", now.to_text());
     }
 }

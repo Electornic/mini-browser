@@ -196,6 +196,7 @@ impl BrowserState {
     pub(super) fn go_blank(&mut self, by: MovedBy) {
         if !self.blank {
             self.moved_by = by;
+            self.came_by_hand = false;
         }
         if self.pending_navigation.take().is_some() {
             self.set_status("", Tone::Muted);

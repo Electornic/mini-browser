@@ -1080,6 +1080,11 @@ fn a_press_never_answers_a_card_nobody_saw() {
     assert!(asks(&window).contains("unseen"));
 }
 
+fn other_site(path: &'static str) -> String {
+    let (other, _) = serve(Box::leak(Box::new([(path, "<p>There</p>")])));
+    other.replace("127.0.0.1", "localhost")
+}
+
 /// Text that panics cosmic-text when it wraps: any page can hold it.
 fn crashing_text() -> String {
     let turns = "\u{202b}\u{202a}".repeat(63);

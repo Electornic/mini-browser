@@ -118,7 +118,8 @@ impl BrowserState {
     // As `note_hand`, for one that is over at once.
     pub(super) fn note_moved(&mut self) {
         self.note_hand();
-        if self.is_by_hand() {
+        self.came_by_hand = self.is_by_hand();
+        if self.came_by_hand {
             self.moved_by = MovedBy::Person;
         }
     }

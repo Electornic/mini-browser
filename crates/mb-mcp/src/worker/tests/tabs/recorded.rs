@@ -967,11 +967,6 @@ fn a_look_through_the_pages_button_under_a_card_is_a_look() {
     }
 }
 
-fn other_site(path: &'static str) -> String {
-    let (other, _) = serve(Box::leak(Box::new([(path, "<p>There</p>")])));
-    other.replace("127.0.0.1", "localhost")
-}
-
 #[test]
 fn what_an_answer_brings_behind_is_not_theirs_though_they_looked() {
     let other = other_site("/x");

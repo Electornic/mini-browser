@@ -1000,6 +1000,9 @@ struct SheetState {
     /// Something needed the person last frame (to open on a new question
     /// once, not every frame).
     asked: bool,
+    /// It came up for a question in the tab they left for another one of the
+    /// agent's.
+    stays: bool,
     /// Last frame it was over a tab of the person's own.
     away: bool,
 }
@@ -1182,7 +1185,7 @@ fn compose(
             if asking && !view.sheet.asked {
                 view.sheet.open = true;
             }
-            if !here && !view.sheet.away && view.sheet.asked {
+            if !here && !view.sheet.away && (view.sheet.asked || view.sheet.stays) {
                 // It opened for a question of the agent's tab, and is back
                 // with it: over the person's own the bar says so, and opens
                 // it when pressed.
@@ -1191,7 +1194,8 @@ fn compose(
             // (Also when the pause has asked all along.)
             view.sheet.open |= here && !elsewhere && view.sheet.away && worker.waiting().is_some();
             // (In another tab of the agent's it is still open for that.)
-            view.sheet.asked = asking || (elsewhere && here && view.sheet.asked);
+            view.sheet.stays = elsewhere && here && (view.sheet.asked || view.sheet.stays);
+            view.sheet.asked = asking;
             view.sheet.away = !here;
             let bar = overlay::agent_bar(
                 &info,
@@ -2186,7 +2190,9 @@ mod tests {
         });
         assert!(worker.waiting().is_some());
         let mut sheet = SheetState::default();
+        let fold = std::cell::Cell::new(false);
         let mut look = |tab: TabKey| {
+            sheet.open &= !fold.take();
             let mut input = WindowInput {
                 tab_key: Some(tab),
                 ..WindowInput::default()
@@ -2213,6 +2219,11 @@ mod tests {
         // By way of another tab of the agent's.
         look(TabKey::Nth(2));
         assert_eq!(look(TabKey::Nth(3)), (false, false));
+        assert_eq!(look(TabKey::Nth(1)), (true, true));
+        // One folded in that other tab is for the one there.
+        look(TabKey::Nth(2));
+        fold.set(true);
+        assert!(!look(TabKey::Nth(2)).1);
         assert_eq!(look(TabKey::Nth(1)), (true, true));
     }
 

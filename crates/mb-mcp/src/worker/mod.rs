@@ -18,6 +18,8 @@ use mb_page::state::policy::GatedAction;
 use mb_page::state::{ByPerson, MovedBy};
 use tokio::sync::oneshot;
 
+use mb_page::state::GoneTab;
+
 use crate::cli::Options;
 use crate::session_log::{
     SessionLog, StepRecord, Target, is_answer, is_their_step, resolved_by, result_record, target_of,
@@ -317,6 +319,8 @@ pub struct Worker {
     // The agent's tabs it knows of, and those of them it has been told the
     // person closed, by number.
     known_tabs: BTreeSet<u32>,
+    // Those a result has shown.
+    shown_tabs: BTreeSet<u32>,
     told_closed: BTreeSet<u32>,
 }
 
@@ -505,6 +509,7 @@ impl Worker {
             crashed: None,
             refusal: None,
             known_tabs: BTreeSet::new(),
+            shown_tabs: BTreeSet::new(),
             told_closed: BTreeSet::new(),
         }
     }
@@ -537,6 +542,18 @@ impl Worker {
         self.known_tabs.extend(tabs.filter(|number| *number > last));
     }
 
+    fn shows_tabs(&mut self, tabs: Vec<u32>) {
+        self.known_tabs.extend(&tabs);
+        self.shown_tabs.extend(tabs);
+    }
+
+    // The tabs that `reply` tells were closed.
+    fn closed_as_told(&self, reply: &Reply) -> Vec<u32> {
+        let gone = self.browser.gone_tabs();
+        let told = gone.filter(|gone| tells_of_closing(reply, gone));
+        told.map(|gone| gone.number).collect()
+    }
+
     fn tab_numbers(&self) -> Vec<u32> {
         let tabs = self.browser.pages().into_iter();
         tabs.map(|tab| tab.number).collect()
@@ -553,8 +570,7 @@ impl Worker {
     ) {
         let seen = Seen::of(request, &reply);
         let shows = seen.is_some() || matches!(reply, Reply::Screenshot { .. });
-        let mut closed = self.browser.closed_by_person();
-        closed.retain(|number| tells_of_closing(&reply, *number));
+        let closed = self.closed_as_told(&reply);
         let refusals = self.browser.told_refusals(|note| tells(&reply, note));
         if sender.send(reply).is_err() {
             self.browser.tell_again(refusals);
@@ -569,7 +585,7 @@ impl Worker {
             self.shown.tab = Some(tab);
             self.shown.ids = Some(document);
             self.seen = seen;
-            self.known_tabs.extend(tabs);
+            self.shows_tabs(tabs);
         }
     }
 
@@ -693,7 +709,13 @@ impl Worker {
     /// person here (`--approve ask` requires the window).
     pub fn process(&mut self, request: &Request) -> Reply {
         let reply = self.reply_to(request);
-        self.replied(Seen::of(request, &reply), true);
+        let seen = Seen::of(request, &reply);
+        let closed = self.closed_as_told(&reply);
+        self.told_closed.extend(closed);
+        if seen.is_some() {
+            self.shows_tabs(self.tab_numbers());
+        }
+        self.replied(seen, true);
         reply
     }
 
@@ -1940,15 +1962,34 @@ impl Worker {
                 error_reply(&error, repeat_count)
             }
         };
-        for number in self.browser.closed_by_person() {
-            // (One they opened and closed in a step of theirs is no news.)
-            let known = self.known_tabs.contains(&number);
-            if known && !self.told_closed.contains(&number) && !tells_of_closing(&reply, number) {
-                let note = format!(
-                    "the person closed your tab t{number}: if you still need it, ask them before you open it again"
-                );
-                add_note(&mut reply, &note);
+        for gone in self.browser.gone_tabs() {
+            let number = gone.number;
+            // (One they opened and closed in a step of theirs is no news, nor is
+            // one that came and went by itself.)
+            let known = match gone.by_person {
+                true => self.known_tabs.contains(&number),
+                false => self.shown_tabs.contains(&number),
+            };
+            if !known || self.told_closed.contains(&number) || tells_of_closing(&reply, gone) {
+                continue;
             }
+            let note = match (gone.by_person, gone.empty) {
+                (true, _) => format!(
+                    "the person closed your tab t{number}: if you still need it, ask them before you open it again"
+                ),
+                (_, true) => format!(
+                    "your tab t{number} is closed: it was empty, and nothing is to open there any more"
+                ),
+                _ => format!("your tab t{number} closed itself"),
+            };
+            // (With one left no line tells where that is.)
+            let left = match self.browser.tab_count() {
+                1 if !gone.by_person => {
+                    format!("; you have only t{} now", self.browser.tab_number())
+                }
+                _ => String::new(),
+            };
+            add_note(&mut reply, &format!("{note}{left}"));
         }
         let label = match outcome {
             Some(outcome) => format!("{} ({outcome})", request.label()),

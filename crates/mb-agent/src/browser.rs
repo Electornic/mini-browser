@@ -16,7 +16,7 @@ use mb_page::net::Url;
 use mb_page::render::rasterize;
 use mb_page::state::policy::{ApproveMode, GatedAction, GatedKind, PolicyDecision, PolicyEvent};
 use mb_page::state::{
-    AgentTabInfo, BrowserState, ByPerson, CRASHED, MAX_FONT_ROUNDS, MovedBy, discard,
+    AgentTabInfo, BrowserState, ByPerson, CRASHED, GoneTab, MAX_FONT_ROUNDS, MovedBy, discard,
 };
 use mb_page::view;
 
@@ -880,6 +880,12 @@ impl AgentBrowser {
             message: format!("{what} — the person could not be asked about it (one question at a time, and only while a call of yours runs)"),
         }));
         observation
+    }
+
+    // The engine panicked on the page here.
+    fn has_crashed(&self) -> bool {
+        let failure = self.state.failure();
+        failure.is_some_and(|(what, _)| what == CRASHED)
     }
 
     fn observe_raw(&mut self, options: &ObserveOptions) -> Observation {
@@ -1824,19 +1830,17 @@ impl AgentBrowser {
     pub fn tab_left(&self, from: u32) -> Option<String> {
         let (number, now) = (self.number_of(from)?, self.tab_number());
         let what = match self.state.0.gone_agent_tab(from) {
-            // ([`Self::closed_by_person`] tells of that.)
-            Some(gone) if gone.by_person => String::new(),
-            Some(_) => format!("; tab t{number} closed itself"),
+            // ([`Self::gone_tabs`] tells of that.)
+            Some(_) => String::new(),
             None => format!("; t{number} is still open"),
         };
         Some(format!("you are in tab t{now} now{what}"))
     }
 
-    /// The numbers of the agent's tabs the person closed.
-    pub fn closed_by_person(&self) -> Vec<u32> {
+    /// The agent's tabs that were closed, though not by a call of its.
+    pub fn gone_tabs(&self) -> impl Iterator<Item = &GoneTab> {
         let gone = self.state.0.gone_agent_tabs().iter();
-        let theirs = gone.filter(|tab| tab.by_person);
-        theirs.map(|tab| tab.number).collect()
+        gone.filter(|gone| !gone.by_agent)
     }
 
     /// The agent's tabs, for a log.
@@ -2281,25 +2285,8 @@ impl AgentBrowser {
 
     // Where the call left the agent, if that is another tab.
     fn tab_note(&self, call: &Asking) -> Option<String> {
-        // (It may have been in another one meanwhile. Not one for a page that
-        // was refused: that says so itself.)
-        let went = self.call.iter().flat_map(|call| &call.went);
-        let went = went.filter(|tab| **tab != call.tab);
-        let gone = went.filter_map(|tab| self.state.0.gone_agent_tab(*tab));
-        let mut gone = gone.filter(|gone| gone.number <= call.last_tab || !gone.empty);
-        let gone = gone.next_back().map(|gone| {
-            let closed = match gone.by_person {
-                true => "was closed by the person",
-                false => "closed itself",
-            };
-            format!("tab t{} {closed}; ", gone.number)
-        });
         if self.tab == call.tab {
-            return Some(format!(
-                "{}you are in tab t{} now",
-                gone?,
-                self.tab_number()
-            ));
+            return None;
         }
         let (from, now) = (self.number_of(call.tab)?, self.tab_number());
         let left = match self.state.0.gone_agent_tab(call.tab) {
@@ -2315,8 +2302,7 @@ impl AgentBrowser {
         Some(if now > call.last_tab {
             format!("this opened a new tab (t{now}), and you are in it now; t{from} {left}{told}")
         } else {
-            let gone = gone.unwrap_or_default();
-            format!("{gone}you are in tab t{now} now; t{from} {left}{told}")
+            format!("you are in tab t{now} now; t{from} {left}{told}")
         })
     }
 
@@ -2448,6 +2434,11 @@ impl AgentBrowser {
         let Some(new_document) = new_document else {
             return observation;
         };
+        if self.has_crashed() {
+            let note = "the person was done, but the page they were on crashed: look whether what they did went through";
+            observation.notes.push(note.into());
+            return observation;
+        }
         let new_document = new_document || self.scope(field).is_none();
         // Done doesn't prove anything was typed: say so when the field the
         // person was handed didn't change (and they didn't submit).

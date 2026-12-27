@@ -293,12 +293,26 @@ pub(super) fn tell_approval(reply: &mut Reply, sent: bool, outcome: &str) {
     add_note(reply, what);
 }
 
-/// `reply` says that the person closed the agent's tab `number`.
-pub(super) fn tells_of_closing(reply: &Reply, number: u32) -> bool {
-    let what = format!("closed your tab t{number}");
+/// `reply` says that the agent's tab `gone` was closed, and by whom if that was
+/// the person.
+pub(super) fn tells_of_closing(reply: &Reply, gone: &GoneTab) -> bool {
+    let tab = format!("t{}", gone.number);
+    let what = match gone.by_person {
+        true => vec![format!("closed your tab {tab}")],
+        false => vec![
+            format!("{tab} closed itself"),
+            format!("{tab} was closed"),
+            format!("{tab} is closed"),
+            format!(
+                "tab {tab} was refused (by the person or the approval mode, or outside the allowed sites), and that tab is closed"
+            ),
+        ],
+    };
     trusted(reply, |text| {
-        let mut found = text.match_indices(&what);
-        found.any(|(at, _)| !text[at + what.len()..].starts_with(|c: char| c.is_ascii_digit()))
+        what.iter().any(|what| {
+            let mut found = text.match_indices(what);
+            found.any(|(at, _)| !text[at + what.len()..].starts_with(|c: char| c.is_ascii_digit()))
+        })
     })
 }
 
