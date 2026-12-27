@@ -1878,6 +1878,21 @@ fn a_width_that_gives_way_to_its_content_holds_no_boundary() {
         partial_view(&item("News"), &item("Seoul to Busan express train"), css);
         partial_view(&item("Seoul to Busan express train"), &item("News"), css);
     }
+    // One that says how many px it is wide holds it.
+    let css = ".w { width: 160px } .t { overflow: hidden; white-space: nowrap }";
+    for display in ["inline-block", "inline-flex", "inline-grid"] {
+        let item = |text: &str| {
+            format!(
+                r#"<html><body><p>x</p><div class="w" style="display: {display}"><div class="t">{text}</div></div></body></html>"#
+            )
+        };
+        let outcome = partial_view(&item("News"), &item("Seoul to Busan express train"), css);
+        assert!(
+            display != "inline-block" || outcome.is_partial(),
+            "{display}: {outcome:?}"
+        );
+        partial_view(&item("Seoul to Busan express train"), &item("News"), css);
+    }
     // So is what is in a tag that is as wide as what is in it.
     let css = "a { display: flex; overflow: hidden; height: 30px }";
     for display in ["table-cell", "list-item", "flow-root", "table-caption"] {

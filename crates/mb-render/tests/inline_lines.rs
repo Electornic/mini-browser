@@ -8636,6 +8636,30 @@ fn an_item_of_a_grid_link_is_where_it_says() {
             }
         }
     }
+    // What is too long for its columns is as wide as its edges leave of them.
+    let text = "Loading it for a long time and more words of it";
+    for (edges, x, width) in [
+        ("padding: 0 20px", 20.0, 160.0),
+        ("margin: 0 20px", 20.0, 160.0),
+        ("border: 1px solid", 1.0, 198.0),
+        (
+            "display: block; box-sizing: border-box; padding: 0 10px",
+            10.0,
+            180.0,
+        ),
+        ("display: flex; padding: 0 10px", 10.0, 180.0),
+    ] {
+        for (tag, item) in [("a", "span"), ("div", "span"), ("div", "div")] {
+            let html = format!(
+                "<{tag} style=\"display: grid; place-items: center; width: 200px\">\
+                 <{item} id=t style=\"{edges}\">{text}</{item}></{tag}>"
+            );
+            for layout in both_ways(&html, css) {
+                let t = rects(&layout, "t")[0];
+                assert!(close(t.x, x) && close(t.width, width), "{html}: {t:?}");
+            }
+        }
+    }
     let html = "<div class=b style=\"text-align: center\"><a style=\"display: grid; place-items: center\">\
                 <img id=t width=40 height=30></a></div>";
     for layout in both_ways(html, css) {

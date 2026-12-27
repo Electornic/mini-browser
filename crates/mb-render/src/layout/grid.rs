@@ -277,8 +277,10 @@ pub(super) fn layout_grid_children<'a>(
             (None, None) => layout_grid_item(child, target_outer_x, content_y, span_width),
             // (Where it wasn't measured its room is its columns.)
             (measured, _) => {
-                let room = measured.map_or(span_width, |_| content_width);
-                let mut item = layout_inline_block_node(child, content_x, content_y, room);
+                let mut item = match measured {
+                    Some(_) => layout_inline_block_node(child, content_x, content_y, content_width),
+                    None => super::flex::layout_flex_item(child, content_x, content_y, span_width),
+                };
                 let free = (span_width - outer_rect(&item).width).max(0.0);
                 let dx = target_outer_x + place.unwrap_or(0.0) * free - outer_rect(&item).x;
                 if dx != 0.0 {

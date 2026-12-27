@@ -394,8 +394,15 @@ fn is_as_wide_as_its_text(node: &style::StyledNode) -> bool {
 
 /// Whether `block`, the node of a box that is laid out as a block, is on a line,
 /// as wide as what is in it: a `<button>` that is a flex or grid box, a `<span>`
-/// that is a cell.
+/// that is a cell. (Not an `inline-block` that says how many px it is wide.)
 fn is_on_a_line(block: &style::StyledNode) -> bool {
+    let says_px = matches!(
+        block.value("width"),
+        Some(css::Value::Length(_, css::Unit::Px))
+    );
+    if says_px && layout::is_atomic_inline(block) {
+        return false;
+    }
     layout::is_flex_or_grid_container(block) || layout::is_inline_level(block)
 }
 
