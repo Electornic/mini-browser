@@ -276,11 +276,20 @@ fn what_a_message_can_hold_has_an_end() {
             "{held}"
         );
     }
-    shell.js("opener.postMessage('x'.repeat(1 << 20), '*')");
-    assert_eq!(
-        shell.console(),
-        "A message to another window was not sent: it is over 1 MB."
-    );
+    // (The second and third hold little, and would fill the memory.)
+    for long in [
+        "'x'.repeat(1 << 20)",
+        "(() => { let v = [1]; for (let i = 0; i < 40; i++) v = [v, v]; return v })()",
+        "new Array(4e9)",
+        "{ ['x'.repeat(1 << 20)]: 1 }",
+    ] {
+        shell.js(&format!("opener.postMessage({long}, '*')"));
+        assert_eq!(
+            shell.console(),
+            "A message to another window was not sent: it is over 1 MB.",
+            "{long}"
+        );
+    }
     // (Two wait already.)
     shell.js("for (let i = 0; i < 100; i++) opener.postMessage(i, '*')");
     let full = "A message to another window was not sent: 100 others wait for that window.";
@@ -514,4 +523,23 @@ fn a_window_is_not_closed_before_the_last_it_said() {
     shell.js("opener.postMessage(1, '*'); opener.postMessage(2, '*'); window.close()");
     shell.frame();
     assert_eq!(shell.js("log.join()"), "1false,false,2true,true");
+}
+
+#[test]
+fn what_a_popup_in_front_heard_and_sent_goes_before_its_opener_closes_it() {
+    let page = "<p><button id=o>pay</button></p><script>window.name = 'shop'; let w;\
+         onmessage = e => { if (e.data == 'ready') w.postMessage('go', '*'); else w.close() };\
+         document.getElementById('o').onclick = () => { w = window.open('/pop', 'pop') }</script>";
+    let pop = "<form action=/done target=shop id=f><input name=k value=v></form><script>\
+         onmessage = () => { document.getElementById('f').submit();\
+           opener.postMessage('done', '*') };\
+         opener.postMessage('ready', '*')</script>";
+    let site = site(&[("a", "", page), ("pop", "", pop), ("done", "", "")]);
+    let mut shell = Shell::at(&site, "a");
+    shell.click("pay");
+    for _ in 0..40 {
+        shell.frame();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(shell.shown(), "[done]");
 }

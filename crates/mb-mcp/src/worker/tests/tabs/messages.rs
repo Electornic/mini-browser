@@ -233,3 +233,68 @@ fn what_moved_a_tab_before_a_message_is_told_after_a_card_too() {
         assert!(said.contains(word), "{first} {closes}: {said}");
     }
 }
+
+#[test]
+fn a_popup_from_before_the_recording_gives_its_result_back_in_the_replay() {
+    // (Also what it asks for as its page loads.)
+    let home = "<p>Home</p><button onclick=\"window.open('/pop')\">Go</button>
+        <form id=f method=post action='/order'></form><script>window.onmessage = e =>
+            e.data == 'who' ? e.source.postMessage('token', '*')
+                : document.getElementById('f').submit()</script>";
+    let pop = "<p id=p>Pop</p><button onclick=\"opener.postMessage('paid', '*'); window.close()\">
+        Pay</button><script>window.onmessage = e => p.textContent = e.data;
+        const p = document.getElementById('p'); opener.postMessage('who', '*')</script>";
+    let (base, asked) = serve(Box::leak(Box::new([("/", home), ("/pop", pop), ORDERED])));
+    let mut window = Window::on(&base);
+    let mut rx = window.click("Go");
+    window.reply(&mut rx);
+    window.record("result-before");
+    let mut rx = window.call(observe());
+    assert!(window.reply(&mut rx).contains("token"));
+    let mut rx = window.click("Pay");
+    window.frames(1_100);
+    window.worker.answer(Answer::Approve);
+    let said = window.reply(&mut rx);
+    assert!(said.contains("Ordered"), "{said}");
+    assert_eq!(sent(&asked), 1);
+    assert_eq!(window.replayed(), Ok(3));
+}
+
+#[test]
+fn a_result_refused_between_calls_is_told_however_the_popup_ends() {
+    let home = "<p>Home</p><button onclick=\"window.open('/pop')\">Go</button>
+        <form id=f method=post action='http://other.test/order'></form>
+        <script>window.onmessage = () => document.getElementById('f').submit()</script>";
+    for (presses, ends) in [
+        (false, ""),
+        (false, "setTimeout(() => window.close(), 100)"),
+        (false, "window.close()"),
+        (true, "window.close()"),
+    ] {
+        let says = format!("opener.postMessage('x', '*'); {ends}");
+        let pop = match presses {
+            true => format!("<button onclick=\"{says}\">Pay</button>"),
+            false => format!("<script>setTimeout(() => {{ {says} }}, 800)</script>"),
+        };
+        let pages = [("/", home), ("/pop", &*pop.leak())];
+        let (base, _) = serve(Box::leak(Box::new(pages)));
+        let site = base.clone();
+        let mut window = Window::with(&base, move |agent| agent.allow_origins = vec![site]);
+        let mut rx = window.click("Go");
+        window.reply(&mut rx);
+        if presses {
+            window.press("Pay", false);
+        }
+        window.frames(1_300);
+        let mut rx = window.call(observe());
+        let said = window.reply(&mut rx);
+        assert!(
+            said.contains("navigation in tab t1 was refused"),
+            "{ends}: {said}"
+        );
+        // (Once.)
+        let mut rx = window.call(observe());
+        let said = window.reply(&mut rx);
+        assert!(!said.contains("was refused"), "{ends}: {said}");
+    }
+}

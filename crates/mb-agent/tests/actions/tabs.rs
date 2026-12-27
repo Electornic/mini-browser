@@ -1403,6 +1403,7 @@ fn a_replay_opens_the_tabs_whatever_their_opener_asks_for() {
             opener: (number > 1).then_some(1),
             awaits: None,
             popup: false,
+            linked: false,
         };
         let was = mb_agent::StartTabs {
             open: vec![
@@ -1489,6 +1490,7 @@ fn a_replays_start_tabs_leave_no_refusal_behind() {
         opener: (number > 1).then_some(1),
         awaits: None,
         popup: false,
+        linked: false,
     };
     let was = mb_agent::StartTabs {
         open: vec![tab(1, "/"), tab(2, "/moved")],
@@ -1565,6 +1567,7 @@ fn a_replays_first_tab_sends_nothing_and_comes_from_nowhere() {
         opener: None,
         awaits: None,
         popup: false,
+        linked: false,
     };
     let start = |first, approve, allow_origins| {
         let mut b = AgentBrowser::new(AgentConfig {

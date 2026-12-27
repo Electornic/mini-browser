@@ -208,6 +208,9 @@ impl SessionLog {
                 if tab.popup {
                     one["popup"] = json!(true);
                 }
+                if tab.linked {
+                    one["linked"] = json!(true);
+                }
                 one
             };
             self.header["tabs"] = tabs.open.iter().map(one).collect();

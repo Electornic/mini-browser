@@ -136,6 +136,8 @@ pub struct AgentBrowser {
     last_words: u8,
     // The page of the last observation handed out, for each tab.
     pub(crate) reported: BTreeMap<u32, PageKey>,
+    // The tab of the last one the agent got.
+    shown_in: Option<u32>,
     // What was on its way is in, or was waited for long enough, and no frame
     // came since.
     pub(crate) caught_up: bool,
@@ -447,6 +449,7 @@ impl AgentBrowser {
             last_words: 0,
             cut: None,
             reported: BTreeMap::new(),
+            shown_in: None,
             caught_up: false,
             nobody_sees: false,
             untold: Vec::new(),
@@ -715,7 +718,8 @@ impl AgentBrowser {
 
     // Those from before it are of no more use, but for what a page behind the
     // agent was refused since its last result: the next one that shows a page
-    // tells of that.
+    // tells of that. So of one that it was not shown: the popup that was in
+    // front of it told it something and closed.
     fn drop_events(&mut self) {
         let tabs = self.state.0.agent_tabs();
         let mut notes = Vec::new();
@@ -724,7 +728,8 @@ impl AgentBrowser {
             let page = self.state.0.agents_page(tab.id);
             let unseen = page.is_some_and(BrowserState::was_refused_unseen);
             let events = self.state.0.take_agent_events(tab.id);
-            if unseen || (!tab.used && events.iter().any(refused)) {
+            let shown = tab.used && self.shown_in.is_none_or(|shown| shown == tab.id);
+            if unseen || (!shown && events.iter().any(refused)) {
                 notes.push(format!(
                     "since your last result a navigation in tab t{} was refused {REFUSED_BY}",
                     tab.number
@@ -1033,6 +1038,7 @@ impl AgentBrowser {
             observation.console.splice(..0, console);
         }
         self.drop_events();
+        self.shown_in = Some(self.tab);
         observation.notes.extend(self.untold.iter().cloned());
         self.in_flight.append(&mut self.untold);
         let gone = self.state.0.take_gone_unasked();
@@ -1909,6 +1915,7 @@ impl AgentBrowser {
             opener: self.state.0.agent_opener(tab.id),
             awaits: self.state.0.agent_awaits(tab.id),
             popup: self.state.0.is_agent_popup(tab.id),
+            linked: self.state.0.is_agent_linked(tab.id),
         };
         StartTabs {
             open: tabs.map(one).collect(),
@@ -1935,7 +1942,7 @@ impl AgentBrowser {
             return;
         };
         let opener = tab.opener.and_then(|number| self.tab_with(number).ok());
-        self.state.0.set_agent_opener(id, opener);
+        self.state.0.set_agent_opener(id, opener, tab.linked);
         if tab.url.is_none() || tab.failure.is_some() {
             let awaits = tab.awaits.as_ref().map(|(from, front)| {
                 let from = from.iter().filter_map(|number| self.tab_with(*number).ok());
@@ -1981,6 +1988,10 @@ impl AgentBrowser {
             let _ = self.select_tab(tab.opener.unwrap_or(1));
             self.drop_question();
             self.state.0.number_next_agent_tab(tab.number);
+            // (There as its page loads: that may ask for it, and tell it something.)
+            let linked = tab.opener.filter(|_| tab.linked);
+            let linked = linked.and_then(|number| self.tab_with(number).ok());
+            self.state.0.link_next_agent_tab(linked);
             match tab.url.as_ref().filter(|_| tab.failure.is_none()) {
                 Some(url) => {
                     let asks = self.open_tab(url).is_err();
@@ -2000,6 +2011,7 @@ impl AgentBrowser {
                     self.show_failure(tab);
                 }
             }
+            self.state.0.link_next_agent_tab(None);
             self.tie(tab);
         }
         // (Also to one with a higher number, which opened it again or is to send

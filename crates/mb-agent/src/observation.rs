@@ -214,6 +214,8 @@ pub struct StartTab {
     pub awaits: Option<(Vec<u32>, bool)>,
     /// A page opened it: it may close itself.
     pub popup: bool,
+    /// Its page reaches the one in `opener`, by `window.opener`.
+    pub linked: bool,
 }
 
 /// A tab of the agent's, for the trusted block: no words of its page's (a

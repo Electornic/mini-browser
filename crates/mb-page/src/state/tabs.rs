@@ -958,12 +958,37 @@ impl Tabs {
         Some(self.tabs[self.agents_place(opener)?].number)
     }
 
+    /// Whether the page there reaches that one by `window.opener`.
+    pub fn is_agent_linked(&self, id: u32) -> bool {
+        let page = |id| self.agents_page(id);
+        let opener = self.agents_place(id).and_then(|at| self.tabs[at].opener);
+        let Some((page, opener)) = page(id).zip(opener.and_then(page)) else {
+            return false;
+        };
+        page.windows().opener(page.window) == Some(opener.window)
+    }
+
     /// Replay: tab `id` of the agent's was opened from `opener`, or none that is
-    /// there.
-    pub fn set_agent_opener(&mut self, id: u32, opener: Option<u32>) {
+    /// there. `linked`: [`Self::is_agent_linked`].
+    pub fn set_agent_opener(&mut self, id: u32, opener: Option<u32>, linked: bool) {
         if let Some(index) = self.agents_place(id) {
             self.tabs[index].opener = opener;
         }
+        let opener = opener.filter(|_| linked && !self.is_agent_linked(id));
+        let opener = opener.and_then(|opener| self.agents_page(opener));
+        if let Some((page, opener)) = self.agents_page(id).zip(opener) {
+            page.windows().link(page.window, opener.window);
+        }
+    }
+
+    /// Replay: the next tab of the agent's is linked so to `opener` as its page
+    /// loads, or to none.
+    pub fn link_next_agent_tab(&mut self, opener: Option<u32>) {
+        let opener = opener.and_then(|id| self.agents_page(id));
+        let opener = opener.map(|page| page.window);
+        self.session
+            .windows(TabOwner::Agent)
+            .set_next_opener(opener);
     }
 
     /// The numbers of the tabs whose pages may still send the agent's empty tab
@@ -1838,8 +1863,17 @@ impl Tabs {
                 }
                 continue;
             }
-            // (It sent a tab somewhere and closes.)
+            // (It sent a tab somewhere and closes. A form for one that it sent as
+            // it heard something had no frame to go in.)
             let id = self.tabs[index].id;
+            if size.is_some()
+                && self
+                    .on(index, |page| page.drain_activation_queue())
+                    .is_none()
+            {
+                self.crash(index, true);
+                continue;
+            }
             if size.is_some_and(|size| self.do_what_it_asked(id, size)) {
                 continue;
             }

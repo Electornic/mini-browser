@@ -48,6 +48,8 @@ struct Table {
     telling: Vec<(u32, u32)>,
     /// [`Windows::take_reopened`].
     reopened: Vec<(u32, u32)>,
+    /// Replay: what the next one is opened from.
+    next_opener: Option<u32>,
 }
 
 /// What `postMessage` was called with (docs/tabs.md "팝업이 결과를 돌려주는
@@ -197,6 +199,7 @@ impl Windows {
     pub(crate) fn add(&self, opener: Option<u32>, name: &str) -> u32 {
         let table = &mut *self.0.borrow_mut();
         table.last_id += 1;
+        let opener = opener.or(table.next_opener.take());
         let from = opener.and_then(|id| table.open.get(&id));
         let (group, origin, policy) = match from {
             Some(from) => (from.group, from.origin.clone(), from.policy),
@@ -275,6 +278,30 @@ impl Windows {
         }
     }
 
+    /// Replay: the next one is opened from `opener`, and they reach each other.
+    pub(crate) fn set_next_opener(&self, opener: Option<u32>) {
+        self.0.borrow_mut().next_opener = opener;
+    }
+
+    /// Replay: window `id`, which is there, was opened from `opener` again, and
+    /// they reach each other, also those that each did already.
+    pub(crate) fn link(&self, id: u32, opener: u32) {
+        let table = &mut *self.0.borrow_mut();
+        let group = |id| table.open.get(&id).map(|window| window.group);
+        let (Some(old), Some(new)) = (group(id), group(opener)) else {
+            return;
+        };
+        // (No window is above itself.)
+        if id == opener || table.is_above(id, opener) {
+            return;
+        }
+        let its = table.open.values_mut().filter(|w| w.group == old);
+        its.for_each(|window| window.group = new);
+        if let Some(window) = table.open.get_mut(&id) {
+            window.opener = Some(opener);
+        }
+    }
+
     /// Whether the page in `from` may send window `id` elsewhere, or close it:
     /// not the one it was opened from, whose person takes it for the page that
     /// was there (docs/tabs.md).
@@ -284,7 +311,7 @@ impl Windows {
     }
 
     /// `window.opener` of the page in window `id`.
-    fn opener(&self, id: u32) -> Option<u32> {
+    pub(crate) fn opener(&self, id: u32) -> Option<u32> {
         let table = self.0.borrow();
         let window = table.open.get(&id).filter(|w| !w.disowned)?;
         let opener = window.opener?;
@@ -1089,6 +1116,23 @@ mod tests {
             assert_eq!(windows.is_open(window), together, "{case:?}");
             assert_eq!(windows.find(page, "pop").is_some(), together, "{case:?}");
         }
+    }
+
+    #[test]
+    fn a_replay_ties_windows_that_are_there() {
+        let windows = Windows::default();
+        let [first, second, third] = [(); 3].map(|()| windows.add(None, ""));
+        let inner = windows.add(Some(first), "");
+        windows.link(first, third);
+        assert_eq!(windows.opener(first), Some(third));
+        assert!(windows.together(inner, third) && !windows.together(second, third));
+        // (Not in a ring.)
+        windows.link(third, inner);
+        assert_eq!(windows.opener(third), None);
+        windows.set_next_opener(Some(second));
+        let next = windows.add(None, "");
+        assert_eq!(windows.opener(next), Some(second));
+        assert_eq!(windows.opener(windows.add(None, "")), None);
     }
 
     #[test]

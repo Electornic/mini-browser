@@ -19,7 +19,7 @@
     var split = StringCtor.prototype.split, lower = StringCtor.prototype.toLowerCase;
     var indexOf = StringCtor.prototype.indexOf, slice = StringCtor.prototype.slice;
     var trim = StringCtor.prototype.trim, wellFormed = StringCtor.prototype.toWellFormed;
-    var shift = Array.prototype.shift, push = Array.prototype.push;
+    var shift = Array.prototype.shift, push = Array.prototype.push, join = Array.prototype.join;
     var getElements = g.document.getElementsByTagName;
     var frameWindow = Object.getOwnPropertyDescriptor(
         g.HTMLIFrameElement.prototype, 'contentWindow').get;
@@ -67,31 +67,58 @@
     // ---- postMessage -----------------------------------------------------
     // A window's script runs in a runtime of its own, so what goes to another
     // goes as JSON: what that has no way to write down is refused, not
-    // changed. (`structuredClone` had its say: these are plain values.)
-    var UNCARRIED = {};
-    function toJson(value, within) {
+    // changed. (`structuredClone` had its say: these are plain values.) It ends
+    // at the most there may be, as a value that holds another twice, and that
+    // one the next, has no end worth waiting for. (Letters: the host counts the
+    // bytes, which are no fewer.)
+    var UNCARRIED = {}, TOO_LONG = {}, MOST = 1 << 20;
+    var out = [], room = 0;
+    function write(text) {
+        if ((room -= text.length) < 0) throw TOO_LONG;
+        out[out.length] = text;
+    }
+    function toJson(value) {
+        out = [];
+        room = MOST;
+        try {
+            writeJson(value, null);
+            return apply(join, out, ['']);
+        } finally { out = []; }
+    }
+    function writeJson(value, within) {
         var kind = typeof value;
-        if (value === null || kind === 'boolean') return '' + value;
+        if (value === null || kind === 'boolean') return write('' + value);
         // (`NaN` and the like, as in JSON.)
-        if (kind === 'number') return value - value === 0 ? '' + value : 'null';
-        if (kind === 'string') return quote(value);
+        if (kind === 'number') return write(value - value === 0 ? '' + value : 'null');
+        if (kind === 'string') {
+            if (value.length > room) throw TOO_LONG;
+            return write(quote(value));
+        }
         if (kind !== 'object') throw UNCARRIED;
         for (var up = within; up; up = up.up) if (up.value === value) throw UNCARRIED;
         var inside = { value: value, up: within };
-        var out = '';
         if (isArray(value)) {
+            write('[');
             for (var i = 0; i < value.length; i++) {
-                out += (i ? ',' : '') + (value[i] === undefined ? 'null' : toJson(value[i], inside));
+                if (i) write(',');
+                if (value[i] === undefined) write('null');
+                else writeJson(value[i], inside);
             }
-            return '[' + out + ']';
+            return write(']');
         }
         if (protoOf(value) !== objectProto) throw UNCARRIED;
-        var keys = keysOf(value);
+        var keys = keysOf(value), any = false;
+        write('{');
         for (var j = 0; j < keys.length; j++) {
             var one = value[keys[j]];
-            if (one !== undefined) out += (out ? ',' : '') + quote(keys[j]) + ':' + toJson(one, inside);
+            // (Not in it, but it was looked at.)
+            if (one === undefined) { room--; continue; }
+            if (keys[j].length > room) throw TOO_LONG;
+            write((any ? ',' : '') + quote(keys[j]) + ':');
+            writeJson(one, inside);
+            any = true;
         }
-        return '{' + out + '}';
+        write('}');
     }
 
     // The arguments of `postMessage`: what is said, and to which origin.
@@ -117,16 +144,15 @@
 
     var NOT_SENT = ['', 'it is over 1 MB', '100 others wait for that window'];
     function send(id, args) {
-        var said = letter(args), json;
+        var said = letter(args), why;
         try {
             if (said.moves) throw UNCARRIED;
-            json = said.data === undefined ? '' : toJson(said.data, null);
+            var json = said.data === undefined ? '' : toJson(said.data);
+            why = NOT_SENT[post(id, said.target, json)];
         } catch (e) {
-            if (e !== UNCARRIED) throw e;
-            warn('A message to another window was not sent: it holds more than JSON can.');
-            return;
+            if (e !== UNCARRIED && e !== TOO_LONG) throw e;
+            why = e === TOO_LONG ? NOT_SENT[1] : 'it holds more than JSON can';
         }
-        var why = NOT_SENT[post(id, said.target, json)];
         if (why) warn('A message to another window was not sent: ' + why + '.');
     }
 
