@@ -201,6 +201,9 @@ pub struct StartTab {
     pub url: Option<String>,
     /// That did not open: the title and the message of its error page.
     pub failure: Option<(String, String)>,
+    /// Without a page of its own there, the site the agent comes from
+    /// (`BrowserState::unseen_site`).
+    pub site: Option<(String, bool)>,
     /// The tab it was opened from, if that is still there.
     pub opener: Option<u32>,
     /// It was opened empty, and waits for that one's page to send it somewhere.

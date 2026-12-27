@@ -1544,6 +1544,7 @@ impl AgentBrowser {
             number: tab.number,
             url: page(tab.id).and_then(BrowserState::address),
             failure: page(tab.id).and_then(BrowserState::failure),
+            site: page(tab.id).and_then(BrowserState::unseen_site),
             opener: self.state.0.agent_opener(tab.id),
             awaits: self.state.0.agent_awaits(tab.id),
         };
@@ -1622,6 +1623,14 @@ impl AgentBrowser {
         }
         self.follow();
         let _ = self.select_tab(tabs.used);
+        // (Now: a tab in which no page loaded goes on from the one before it.)
+        for tab in &tabs.open {
+            let page = self.tab_with(tab.number).ok();
+            let page = page.and_then(|id| self.state.0.agents_page_mut(id));
+            if let Some((page, site)) = page.zip(tab.site.as_ref()) {
+                page.restore_unseen_site(site);
+            }
+        }
         if !tabs.order.is_empty() {
             self.state.0.set_agent_order(&tabs.order);
         }

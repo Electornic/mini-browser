@@ -147,6 +147,8 @@ pub struct BrowserState {
     /// The site shown last before a document without a URL of its own (an
     /// error page, the start page) — see `site_left`.
     last_site: Option<net::Url>,
+    /// Some page had loaded here before a replay began.
+    had_shown: bool,
     /// Favicon for the current document, if `<link rel="icon">` was
     /// present and the fetch + decode succeeded. The chrome paints it
     /// in the tab strip when present and shifts the title right to
@@ -677,6 +679,7 @@ impl BrowserState {
             font_set: None,
             current_url,
             last_site: None,
+            had_shown: false,
             status_text,
             status_color,
             chrome_extras: ChromeExtras::default(),
@@ -1252,7 +1255,24 @@ impl BrowserState {
     /// Some page loaded here.
     pub(super) fn has_shown(&self) -> bool {
         let mut kept = self.back_stack.iter().chain(&self.forward_stack);
-        self.current_url.is_some() || kept.any(|entry| entry.current_url.is_some())
+        self.had_shown
+            || self.current_url.is_some()
+            || kept.any(|entry| entry.current_url.is_some())
+    }
+
+    /// The origin of the site that is still being left here, where the page has
+    /// no address of its own, and whether that is this tab's: some page loaded
+    /// in it. (Else it is the site of the tab before it.)
+    pub fn unseen_site(&self) -> Option<(String, bool)> {
+        let site = self.last_site.as_ref();
+        let site = site.filter(|_| self.current_url.is_none() && !self.has_pending_navigation());
+        site.map(|site| (policy::origin_of(site), self.has_shown()))
+    }
+
+    /// Replay: have that.
+    pub fn restore_unseen_site(&mut self, (origin, shown): &(String, bool)) {
+        self.last_site = net::Url::parse(origin).ok();
+        self.had_shown = *shown;
     }
 
     /// Take over from a browser whose `site_left` was `site` (rebuilt after

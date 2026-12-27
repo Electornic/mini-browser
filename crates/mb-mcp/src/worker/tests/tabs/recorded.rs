@@ -803,3 +803,42 @@ fn a_look_on_the_way_to_a_card_is_no_use_of_the_tab() {
     assert!(window.replayed().is_ok(), "{:?}", window.replayed());
     window.recorded(&dir);
 }
+
+#[test]
+fn a_recording_begins_with_the_site_the_agent_comes_from() {
+    let bad = format!(
+        "<p id=p>One</p><button onclick=\"document.getElementById('p').textContent = '{}'\">
+         Boom</button><button onclick=\"window.open('about:blank', '_self')\">Empty</button>
+         <a href='http://127.0.0.1:1/x'>Dead</a>",
+        crashing_text()
+    );
+    let bad: &str = Box::leak(bad.into_boxed_str());
+    let pages = [("/", "<p>Home</p>"), ("/bad", bad), ("/o", "<p>Other</p>")];
+    let pages: &'static [_] = Box::leak(Box::new(pages));
+    for how in ["Dead", "Boom", "Empty"] {
+        for tabs in [1, 2] {
+            let (base, _) = serve(pages);
+            let other = base.replace("127.0.0.1", "localhost");
+            let mut window = Window::with_fonts(&base, true);
+            window.worker.set_approve_mode(mb_agent::ApproveMode::Auto);
+            let url = format!("{other}/bad");
+            match tabs {
+                1 => _ = window.run(Request::Navigate { url }),
+                _ => window.open(url),
+            }
+            window.press(how, false);
+            window.frames(200);
+            window.run(observe());
+            window.worker.set_approve_mode(mb_agent::ApproveMode::Deny);
+            let dir = window.record(&format!("site-{how}{tabs}"));
+            // Another site than it was on; then that one.
+            for (site, says) in [(&base, "approval_denied"), (&other, "ok")] {
+                let url = format!("{site}/o");
+                let said = window.run(Request::Navigate { url });
+                assert!(said.starts_with(says), "{how} {tabs}: {said}");
+            }
+            assert_eq!(window.replayed(), Ok(2), "{how} {tabs}");
+            window.recorded(&dir);
+        }
+    }
+}
