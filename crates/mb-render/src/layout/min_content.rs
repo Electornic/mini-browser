@@ -59,8 +59,12 @@ pub(super) fn automatic_min_width_of(
     }
     let declared = content_width_value(node, "width", containing_width);
     let width = if is_player(node) {
-        let own = || super::ratio_content_width(node, 0.0).unwrap_or(PLAYER_WIDTH);
-        declared.unwrap_or_else(own).min(PLAYER_WIDTH)
+        // (Its height, or a limit of that, and its ratio say another one.)
+        let own = || {
+            super::ratio_content_width(node, 0.0)
+                .unwrap_or_else(|| super::transfer_height_limits(node, PLAYER_WIDTH))
+        };
+        declared.map_or_else(own, |width| width.min(PLAYER_WIDTH))
     } else if is_replaced(node) && has_percent(node, "width") {
         // The percentage doesn't make it keep more than its own width.
         natural.unwrap_or(0.0).min(declared.unwrap_or(0.0))
@@ -229,10 +233,10 @@ pub(super) fn natural_width(node: &StyledNode) -> Option<f32> {
 const PLAYER_WIDTH: f32 = 300.0;
 
 /// Whether `node` is replaced, but laid out as a box with nothing in it. (An
-/// `<object>` with no `data` is a box of what is in it.)
+/// `<object>` with no `data`, or an empty one, is a box of what is in it.)
 pub(super) fn is_player(node: &StyledNode) -> bool {
     matches!(&node.node_type, NodeType::Element(element) if match element.tag_name.as_str() {
-        "object" => element.attributes.contains_key("data"),
+        "object" => element.attributes.get("data").is_some_and(|data| !data.is_empty()),
         tag => matches!(tag, "video" | "embed"),
     })
 }

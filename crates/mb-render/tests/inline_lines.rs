@@ -7394,6 +7394,23 @@ fn a_picture_of_a_share_keeps_it_in_a_row() {
         ("<video id=t><a href=x>Get it</a></video>", 300.0),
         ("<object id=t data=a.svg style=\"flex: 1\"></object>", 300.0),
         ("<object id=t style=\"flex: 1\"></object>", 0.0),
+        ("<object id=t data=\"\" style=\"flex: 1\"></object>", 0.0),
+        (
+            "<video id=t style=\"flex: 1; height: 360px; aspect-ratio: 16/9\"></video>",
+            640.0,
+        ),
+        (
+            "<video id=t style=\"flex: 1; max-height: 90px; aspect-ratio: 16/9\"></video>",
+            160.0,
+        ),
+        (
+            "<canvas id=t width=50 height=50 style=\"width: 200px; max-width: 30%; padding: 0 12px\"></canvas>",
+            50.0,
+        ),
+        (
+            "<canvas id=t width=300 height=50 style=\"max-width: 30%; padding: 0 12px\"></canvas>",
+            120.0,
+        ),
         (
             "<video id=t style=\"flex: 1; height: 90px; aspect-ratio: 16/9\"></video>",
             160.0,
@@ -7431,6 +7448,43 @@ fn a_picture_of_a_share_keeps_it_in_a_row() {
             let t = rects(&layout, "t")[0].width;
             assert!(close(t, width), "{html}: {t}");
         }
+    }
+}
+
+/// A picture in a row beside one that is held to its share has the room that
+/// leaves.
+#[test]
+fn a_picture_beside_one_held_to_its_share_keeps_its_width() {
+    let css = "* { margin: 0 } .r, .r div { display: flex }";
+    for (html, width) in [
+        (
+            r#"<div class=r style="width: 300px"><div><video id=t style="width: 60px; height: 40px; max-width: 100%"></video><b>Shop</b></div><video style="max-width: 50%"></video></div>"#,
+            60.0,
+        ),
+        (
+            r#"<div class=r style="width: 400px"><div><svg id=t viewBox="0 0 100 40" width=100 height=40 style="width: 100%; max-width: 100px"></svg><p style="width: 80px; height: 20px"></p></div><svg viewBox="0 0 400 100" width=400 height=100 style="max-width: 40%"></svg></div>"#,
+            100.0,
+        ),
+        (
+            r#"<div class=r style="width: 400px"><div><svg id=t viewBox="0 0 100 40" width=100 height=40 style="width: 100%; max-width: 100px"></svg><p style="width: 80px; height: 20px"></p></div><svg viewBox="0 0 400 100" width=400 height=100 style="width: 40%"></svg></div>"#,
+            100.0,
+        ),
+    ] {
+        for layout in both_ways(html, css) {
+            let t = rects(&layout, "t")[0].width;
+            assert!(close(t, width), "{html}: {t}");
+        }
+    }
+}
+
+/// It is no more than its share of a row that got narrower with it.
+#[test]
+fn a_picture_is_its_share_of_a_row_that_narrows() {
+    let css = "* { margin: 0; box-sizing: border-box } .r, .r div { display: flex } h3 { white-space: nowrap; overflow: hidden }";
+    let html = r#"<div class=r style="width: 600px"><img width=200 height=150 style="min-width: 0"><div style="flex: 1; display: block"><h3>The council approved a new budget for the harbour works</h3></div><div id=r style="max-width: 60%"><p style="flex: 1; min-width: 0">More of the words in it</p><video id=t style="max-width: 20%; flex: 2 1 100px"></video><img width=50 height=50 style="width: 50px"></div></div>"#;
+    for layout in both_ways(html, css) {
+        let [t, row] = ["t", "r"].map(|id| rects(&layout, id)[0].width);
+        assert!(t <= row * 0.2 + 0.5, "{t} of {row}");
     }
 }
 

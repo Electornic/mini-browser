@@ -1797,6 +1797,8 @@ struct Held {
     widest: Option<(f32, f32)>,
     /// The share of its container that it is at most (its `max-width`).
     share: Option<f32>,
+    /// How many times it was held: again where the container is narrower now.
+    turns: u8,
 }
 
 impl Held {
@@ -2511,9 +2513,17 @@ fn hold_by_container(
     for item in held.iter() {
         items.entry(item.id).or_insert(item);
     }
+    // What is beside one that gets narrower gets wider, and what is in that.
+    let beside: HashSet<NodeId> = too_wide
+        .iter()
+        .filter(|id| items.get(id).is_some_and(|item| !item.fits))
+        .filter_map(|id| tree.parent(*id))
+        .collect();
     let mut seen = HashSet::new();
     let mut done = HashSet::new();
     let mut changed = false;
+    // Those of a share in px: what is around them may get narrower with them.
+    let mut in_px_of_a_share = HashMap::new();
     // Those that get so many px: what is around them would get narrower with
     // them, though they have all its room.
     let mut in_px = Vec::new();
@@ -2522,8 +2532,10 @@ fn hold_by_container(
             continue;
         }
         // What is in another one may fit once that is narrower.
-        let above = std::iter::successors(tree.parent(*id), |above| tree.parent(*above));
-        if above.into_iter().any(|above| ids.contains(&above)) {
+        let mut above = std::iter::successors(tree.parent(*id), |above| tree.parent(*above));
+        if above.any(|above| {
+            ids.contains(&above) || tree.parent(above).is_some_and(|row| beside.contains(&row))
+        }) {
             continue;
         }
         let item = items.get(id);
@@ -2568,7 +2580,10 @@ fn hold_by_container(
                         Some((_, share)) if style.box_sizing == BoxSizing::ContentBox => {
                             LengthPercentageAuto::percent(share)
                         }
-                        Some(_) => LengthPercentageAuto::length(room.max(0.0)),
+                        Some(_) => {
+                            in_px_of_a_share.insert(*id, room);
+                            LengthPercentageAuto::length(room.max(0.0))
+                        }
                         None => LengthPercentageAuto::percent(1.0),
                     };
                 }
@@ -2586,6 +2601,14 @@ fn hold_by_container(
             changed |= tree.set_style(*id, style).is_ok();
         }
         done.insert(*id);
+    }
+    for item in held.iter_mut() {
+        if item.turns < 6
+            && let Some(room) = in_px_of_a_share.get(&item.id)
+        {
+            (item.least, item.turns) = (*room, item.turns + 1);
+            done.remove(&item.id);
+        }
     }
     if changed || which == Hold::Shares {
         held.retain(|item| !done.contains(&item.id));
@@ -2876,6 +2899,7 @@ fn fit_item(
                     fits: true,
                     widest: None,
                     share: None,
+                    turns: 0,
                 };
                 HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
             }
@@ -2962,6 +2986,7 @@ fn fit_item(
             fits: true,
             widest: widest_held,
             share,
+            turns: 0,
         };
         HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
     }
@@ -3118,6 +3143,7 @@ fn size_picture_of_a_share(
         fits: false,
         widest: Some((beside, part)),
         share: None,
+        turns: 0,
     };
     HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
     Some(())
@@ -3160,6 +3186,7 @@ fn size_button(
         fits: false,
         widest: Some((content_box_extra(child), shares[0].min(shares[1]))),
         share: None,
+        turns: 0,
     };
     HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
     Some(())
@@ -3422,6 +3449,7 @@ fn build_taffy_node(
                                 fits: false,
                                 widest: None,
                                 share: None,
+                                turns: 0,
                             };
                             HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
                         }
@@ -3638,13 +3666,14 @@ fn build_taffy_node(
 }
 
 /// Gives taffy the px side padding and borders of a row's item of a content
-/// box whose `width` is a percentage: it is that much wider, and as a border
-/// box the next item would lie over it.
+/// box whose `width` is a percentage, or a picture's `max-width`: it is that
+/// much wider, and as a border box the next item would lie over it.
 #[inline(never)]
 fn add_edges_to_percent_width(tree: &mut TaffyTree<NodeBoundary>, item: &StyledNode, id: NodeId) {
     let beside = content_box_extra(item);
+    let is_share = |name: &str| matches!(item.value(name), Some(Value::Length(_, Unit::Percent)));
     if beside <= 0.0
-        || !matches!(item.value("width"), Some(Value::Length(_, Unit::Percent)))
+        || !(is_share("width") || super::inline::is_replaced(item) && is_share("max-width"))
         || super::table::is_table_container(item)
     {
         return;
@@ -3665,6 +3694,9 @@ fn add_edges_to_percent_width(tree: &mut TaffyTree<NodeBoundary>, item: &StyledN
     };
     without(&mut style.min_size.width);
     without(&mut style.max_size.width);
+    if let Some(px) = style.size.width.into_option() {
+        style.size.width = Dimension::length((px - beside).max(0.0));
+    }
     if let Some(Value::Length(basis, Unit::Px)) = item.value("flex-basis") {
         style.flex_basis = Dimension::length(*basis);
     }
