@@ -1,7 +1,11 @@
 // CSS Flexbox layout — grow/shrink, justify-content, align-items/-self,
 // gaps and row wrapping (lines, align-content — compat round 4 5a′).
 
-use crate::{css::Value, style::StyledNode};
+use crate::{
+    css::Value,
+    dom::{ElementData, NodeType},
+    style::StyledNode,
+};
 
 use super::inline::{
     layout_flex_item_at_width, layout_grid_item, layout_inline_block_node, layout_out_of_flow,
@@ -25,7 +29,12 @@ enum JustifyContent {
     FlexStart,
     Center,
     FlexEnd,
+    /// `start` and `end`: the container's, whichever way its items run.
+    Start,
+    End,
     SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +43,10 @@ enum AlignItems {
     FlexStart,
     Center,
     FlexEnd,
+    /// `start` and `end`: the container's sides, which `wrap-reverse` doesn't
+    /// swap.
+    Start,
+    End,
 }
 
 pub(super) fn layout_flex_children(
@@ -104,8 +117,10 @@ pub(super) fn layout_flex_children(
         // its items are laid out at their own width and stretched later.
         let stretch_now = matches!(direction, FlexDirection::Column)
             && column_wrap_size.is_none()
-            && matches!(align, AlignItems::Stretch)
-            && !has_explicit_cross_size(child, direction)
+            && (super::fills_its_room_in(child, content_width)
+                || matches!(align_self(child, align), AlignItems::Stretch)
+                    && !has_explicit_cross_size(child, direction)
+                    && !has_auto_cross_margin(child, direction))
             && !in_intrinsic_probe();
         boxes.push(if stretch_now {
             layout_grid_item(child, content_x, content_y, content_width)
@@ -144,6 +159,9 @@ pub(super) fn layout_flex_children(
     // The widths that pictures get of the row's height: no narrower than
     // those do they shrink (§4.5), whatever their own size.
     let mut from_height: Vec<Option<f32>> = vec![None; boxes.len()];
+    // How tall the items of a column stay, whatever its height (§4.5).
+    let mut least_heights = vec![0.0; boxes.len()];
+    let own_heights: Vec<f32> = boxes.iter().map(|b| b.dimensions.content.height).collect();
     for &(i, child) in &in_flow {
         if direction == FlexDirection::Row && super::inline::is_replaced(child) {
             from_height[i] = super::ratio_content_width(child, content_width);
@@ -181,12 +199,8 @@ pub(super) fn layout_flex_children(
                     FlexDirection::Row => {
                         basis - border.left - border.right - padding.left - padding.right
                     }
-                    // No less than its content for that: nothing else here
-                    // keeps a column's item as tall (css-flexbox §4.5).
                     FlexDirection::Column => {
-                        let content = boxes[i].dimensions.content.height.min(basis);
-                        let edges = border.top + border.bottom + padding.top + padding.bottom;
-                        (basis - edges).max(content)
+                        basis - border.top - border.bottom - padding.top - padding.bottom
                     }
                 };
             }
@@ -208,22 +222,90 @@ pub(super) fn layout_flex_children(
     };
     let gaps = |n: usize| main_gap * n.saturating_sub(1) as f32;
 
-    let total_basis: f32 = in_flow
-        .iter()
-        .map(|&(i, _)| main_axis_outer(&boxes[i], direction))
-        .sum();
+    if direction == FlexDirection::Column && !in_intrinsic_probe() {
+        for &(i, child) in &in_flow {
+            if !has_no_automatic_min_height(child) {
+                least_heights[i] = own_heights[i];
+            }
+        }
+        // Those that say their height or have it from their width get as low as
+        // what is in them. (Measured only where that counts.)
+        let size = containing_block_height().or_else(|| max_height_px(container));
+        let total: f32 = in_flow
+            .iter()
+            .map(|&(i, child)| hypothetical_outer_height(child, &boxes[i], least_heights[i]))
+            .sum();
+        let is_full = size.is_some_and(|size| total + gaps(in_flow.len()) > size);
+        for &(i, child) in &in_flow {
+            let laid = &boxes[i].dimensions.content;
+            // (Only one that can be laid out again gets lower than what aligns
+            // its content.)
+            if super::reuse::is_again() && aligns_by_its_height(child) {
+                continue;
+            }
+            if least_heights[i] > 0.0
+                && super::definite_height(child).is_some()
+                && (laid.height < own_heights[i] || is_full && flex_shrink(child) > 0.0)
+            {
+                least_heights[i] = own_heights[i].min(super::inline::height_of_its_content(
+                    child,
+                    content_width,
+                    laid.width,
+                ));
+            }
+        }
+    }
+    // One is no lower than what is in it where that has no height to be a share of.
+    // (One that is as wide as its column or says a width is that wide anyway.)
+    if direction == FlexDirection::Column && !in_intrinsic_probe() {
+        for &(i, child) in &in_flow {
+            if least_heights[i] > 0.0
+                && super::definite_height(child).is_none()
+                && length_like(child, "width").is_none()
+                && !super::fills_its_room_in(child, content_width)
+                && (!matches!(align_self(child, align), AlignItems::Stretch)
+                    || has_auto_cross_margin(child, direction))
+                && (super::inline::is_wide_by_shares(child)
+                    || flex_grow(child) > 0.0
+                        && super::aspect_ratio(child).is_some()
+                        && !super::inline::is_replaced(child)
+                        && has_a_share_of_its_height(child))
+            {
+                let natural = super::with_containing_block_height(None, || {
+                    super::inline::inline_block_shrink_to_fit_width(child, content_width)
+                });
+                let width = natural.min(boxes[i].dimensions.content.width);
+                let needs = super::inline::height_of_its_content(child, content_width, width);
+                least_heights[i] = own_heights[i].min(needs);
+            }
+        }
+    }
+    // The size of an item before it is flexed, within its limits.
+    let outer_heights = |line: &[(usize, &StyledNode)]| -> f32 {
+        line.iter()
+            .map(|&(i, child)| hypothetical_outer_height(child, &boxes[i], least_heights[i]))
+            .sum::<f32>()
+            + gaps(line.len())
+    };
 
     // Container's main-axis content size. Row direction is anchored to the
     // already-resolved content_width. Column direction needs an explicit
     // height for `justify-content`/grow to have any leftover to distribute —
-    // height: auto falls back to total_basis (+ gaps) so free space is zero.
+    // height: auto falls back to what the items need, within its limits, so
+    // only those leave or take space.
     let mut container_main_size = match direction {
         FlexDirection::Row => content_width,
         // Inside our child layout the installed containing-block height
         // is this container's own definite height (step 1p).
-        FlexDirection::Column => {
-            containing_block_height().unwrap_or(total_basis + gaps(in_flow.len()))
-        }
+        // (One with a ratio grows with its content, css-sizing-4 §5.1.)
+        FlexDirection::Column => match containing_block_height() {
+            Some(height) if grows_past_its_ratio(container) => match column_wrap_size {
+                Some(_) => height,
+                None => super::ratio_used_height(container, height, outer_heights(&in_flow)),
+            },
+            Some(height) => height,
+            None => clamp_height(container, outer_heights(&in_flow)),
+        },
     };
 
     // Flex lines (5a′): a wrapping row breaks before an item whose
@@ -258,8 +340,7 @@ pub(super) fn layout_flex_children(
                         + clamp_width(child, content, content_width).max(floor)
                 }
                 FlexDirection::Column => {
-                    let content = boxes[i].dimensions.content.height;
-                    main_axis_outer(&boxes[i], direction) - content + clamp_height(child, content)
+                    hypothetical_outer_height(child, &boxes[i], least_heights[i])
                 }
             };
             let needed = if line.is_empty() {
@@ -282,21 +363,19 @@ pub(super) fn layout_flex_children(
     };
 
     // A wrapping column with an auto height is as tall as its longest
-    // line (within the `max-height` it broke at).
+    // line, within its limits (it broke at the `max-height`).
     if matches!(direction, FlexDirection::Column)
         && wrap != FlexWrap::NoWrap
-        && containing_block_height().is_none()
+        && let longest = lines.iter().map(|line| outer_heights(line))
     {
-        container_main_size = lines
-            .iter()
-            .map(|line| {
-                line.iter()
-                    .map(|&(i, _)| main_axis_outer(&boxes[i], direction))
-                    .sum::<f32>()
-                    + gaps(line.len())
-            })
-            .fold(0.0, f32::max)
-            .min(break_size);
+        let longest = longest.fold(0.0, f32::max);
+        container_main_size = match containing_block_height() {
+            Some(height) if grows_past_its_ratio(container) => {
+                super::ratio_used_height(container, height, longest)
+            }
+            Some(height) => height,
+            None => clamp_height(container, longest),
+        };
     }
 
     // Distribute free space along the main axis, line by line.
@@ -308,6 +387,7 @@ pub(super) fn layout_flex_children(
             container_main_size - gaps(line.len()),
             content_width,
             &from_height,
+            &least_heights,
         );
     }
 
@@ -322,6 +402,46 @@ pub(super) fn layout_flex_children(
         for &(i, child) in &in_flow {
             let width = boxes[i].dimensions.content.width;
             boxes[i] = layout_flex_item_at_width(child, content_x, content_y, content_width, width);
+        }
+    }
+
+    if direction == FlexDirection::Column && !in_intrinsic_probe() {
+        for &(i, child) in &in_flow {
+            // (What is in one that got lower goes by that.)
+            let laid = boxes[i].dimensions.content;
+            if laid.height + 0.01 < own_heights[i] && aligns_by_its_height(child) {
+                let has_width = has_explicit_cross_size(child, direction)
+                    || matches!(align_self(child, align), AlignItems::Stretch)
+                        && !has_auto_cross_margin(child, direction);
+                let tall = super::inline::Tall::is(containing_block_height().is_some());
+                let width = (!has_width)
+                    .then(|| {
+                        let height = laid.height;
+                        super::inline::width_at_its_height(child, content_width, height, tall)
+                    })
+                    .flatten();
+                let size = (width.unwrap_or(laid.width), laid.height);
+                let at = (content_x, content_y);
+                if let Some(again) = super::inline::layout_in_size(child, at, content_width, size) {
+                    boxes[i] = again;
+                }
+                continue;
+            }
+            let is_aligned = !matches!(align_self(child, align), AlignItems::Stretch)
+                || has_auto_cross_margin(child, direction);
+            if is_aligned && !has_explicit_cross_size(child, direction) {
+                let laid = &boxes[i].dimensions.content;
+                let (width, height) = (laid.width, laid.height);
+                let again = super::inline::layout_at_flexed_height(
+                    child,
+                    (content_x, content_y),
+                    content_width,
+                    (width, height),
+                );
+                if let Some(again) = again {
+                    boxes[i] = again;
+                }
+            }
         }
     }
 
@@ -346,21 +466,19 @@ pub(super) fn layout_flex_children(
             .unwrap_or_else(|| line_natural.first().copied().unwrap_or(0.0)),
         FlexDirection::Column => content_width,
     };
-    let (line_offsets, line_sizes) = if multi_line {
+    let reverse = flex_wrap(container) == FlexWrap::WrapReverse;
+    // (A column that could wrap is one line, as wide as its widest item.)
+    let (line_offsets, line_sizes) = if flex_wrap(container) != FlexWrap::NoWrap {
         align_lines(
             align_content(container),
             &line_natural,
             cross_gap,
             container_cross_size,
+            reverse,
         )
-    } else if flex_wrap(container) != FlexWrap::NoWrap {
-        // A column that could wrap is one line, as wide as its widest item.
-        let widest = line_natural.first().copied().unwrap_or(0.0);
-        (vec![0.0], vec![container_cross_size.max(widest)])
     } else {
         (vec![0.0], vec![container_cross_size])
     };
-    let reverse = wrap == FlexWrap::WrapReverse;
     let reversed = matches!(container.value("flex-direction"),
         Some(Value::Keyword(keyword)) if keyword.ends_with("-reverse"));
 
@@ -376,18 +494,49 @@ pub(super) fn layout_flex_children(
         // aligned to: both sides of the middle, css-align §4.4.)
         let leftover_main = container_main_size - used - gaps(line.len());
         let item_count = line.len();
+        // `auto` margins take the free space before any alignment does
+        // (css-flexbox §8.1).
+        let autos: usize = line
+            .iter()
+            .map(|&(_, child)| {
+                let (before, after) = auto_main_margins(child, direction);
+                usize::from(before) + usize::from(after)
+            })
+            .sum();
+        let auto_margin = match autos {
+            0 => 0.0,
+            _ => leftover_main.max(0.0) / autos as f32,
+        };
+        // Where backwards items start. (What sticks out at the start can't be
+        // scrolled to yet, so in a scroll box nothing does.)
+        let from_end = match reversed && scrolls(container) {
+            true => leftover_main.max(0.0),
+            false => leftover_main,
+        };
         let (start_offset, between) = match justify {
+            _ if auto_margin > 0.0 => (0.0, 0.0),
+            JustifyContent::Start => (0.0, 0.0),
+            JustifyContent::End => (from_end, 0.0),
+            JustifyContent::FlexStart if reversed => (from_end, 0.0),
             JustifyContent::FlexStart => (0.0, 0.0),
-            JustifyContent::Center => (leftover_main / 2.0, 0.0),
-            // (Those of a reversed one, laid out forwards here, end at the
-            // start: what sticks out does so past the end.)
-            JustifyContent::FlexEnd if reversed => (leftover_main.max(0.0), 0.0),
+            JustifyContent::FlexEnd if reversed => (0.0, 0.0),
             JustifyContent::FlexEnd => (leftover_main, 0.0),
+            JustifyContent::Center => (leftover_main / 2.0, 0.0),
             JustifyContent::SpaceBetween if item_count > 1 => {
                 (0.0, leftover_main.max(0.0) / (item_count - 1) as f32)
             }
             // Single-item space-between collapses to flex-start (no gap to distribute).
+            JustifyContent::SpaceBetween if reversed => (leftover_main.max(0.0), 0.0),
             JustifyContent::SpaceBetween => (0.0, 0.0),
+            // (With no space to share, both start at the start: `safe center`.)
+            JustifyContent::SpaceAround => {
+                let share = leftover_main.max(0.0) / item_count.max(1) as f32;
+                (share / 2.0, share)
+            }
+            JustifyContent::SpaceEvenly => {
+                let share = leftover_main.max(0.0) / (item_count + 1) as f32;
+                (share, share)
+            }
         };
         let (line_size, mut line_offset) = (line_sizes[k], line_offsets[k]);
         if reverse {
@@ -395,29 +544,51 @@ pub(super) fn layout_flex_children(
             line_offset = container_cross_size - line_offset - line_size;
         }
         let mut cursor = start_offset;
-        for (idx_in_line, &(i, child)) in line.iter().enumerate() {
+        for idx_in_line in 0..item_count {
+            let at = if reversed {
+                item_count - 1 - idx_in_line
+            } else {
+                idx_in_line
+            };
+            let (i, child) = line[at];
             let align = align_self(child, align);
             // Stretch grows the item's content cross size to fill its line,
             // but only when the item didn't declare its own cross size —
-            // explicit sizes always win over stretch per spec.
-            if matches!(align, AlignItems::Stretch) && !has_explicit_cross_size(child, direction) {
-                stretch_item_to_cross(&mut boxes[i], line_size, direction);
+            // explicit sizes and `auto` margins win over stretch per spec.
+            let (cross_before, cross_after) = auto_cross_margins(child, direction);
+            let has_auto = cross_before || cross_after;
+            let fills = direction == FlexDirection::Column
+                && super::fills_its_room_in(child, content_width);
+            if fills
+                || matches!(align, AlignItems::Stretch)
+                    && !has_explicit_cross_size(child, direction)
+                    && !has_auto
+            {
+                stretch_item_to_cross(&mut boxes[i], child, line_size, content_width, direction);
             }
             let main_size = main_axis_outer(&boxes[i], direction);
-            let cross_size = cross_axis_outer(&boxes[i], direction);
-            // One that has an `auto` margin there isn't aligned: it sticks out
-            // at the end only (css-flexbox §8.1).
-            let room = match has_auto_cross_margin(child, direction) {
-                true => (line_size - cross_size).max(0.0),
-                false => line_size - cross_size,
-            };
+            let (auto_before, auto_after) = auto_main_margins(child, direction);
+            if auto_before {
+                cursor += auto_margin;
+            }
+            let room = line_size - cross_axis_outer(&boxes[i], direction);
             let from_start = match align {
-                AlignItems::FlexStart | AlignItems::Stretch => 0.0,
+                AlignItems::FlexStart | AlignItems::Stretch | AlignItems::Start => 0.0,
                 AlignItems::Center => room / 2.0,
-                AlignItems::FlexEnd => room,
+                AlignItems::FlexEnd | AlignItems::End => room,
             };
-            // `wrap-reverse` also swaps cross-start and cross-end in a line.
-            let cross_offset = if reverse {
+            let sides = matches!(align, AlignItems::Start | AlignItems::End);
+            let cross_offset = if has_auto {
+                // One that has an `auto` margin there isn't aligned: the margin
+                // takes the room, and what is too big sticks out at the end only
+                // (css-flexbox §8.1).
+                match (cross_before, cross_after) {
+                    (true, true) => room.max(0.0) / 2.0,
+                    (true, false) => room.max(0.0),
+                    _ => 0.0,
+                }
+            } else if reverse && !sides {
+                // `wrap-reverse` also swaps cross-start and cross-end in a line.
                 room - from_start
             } else {
                 from_start
@@ -431,6 +602,9 @@ pub(super) fn layout_flex_children(
                 }
             }
             cursor += main_size;
+            if auto_after {
+                cursor += auto_margin;
+            }
             if idx_in_line + 1 < item_count {
                 cursor += between + main_gap;
             }
@@ -449,6 +623,54 @@ pub(super) fn layout_flex_children(
     (boxes, auto_content_height)
 }
 
+/// Whether an item of a column shrinks below what is in it by itself: it says
+/// how low it may be, or clips what overflows it (css-flexbox §4.5). So do a
+/// `<textarea>` and a list of options: they scroll, whatever the page says.
+fn has_no_automatic_min_height(node: &StyledNode) -> bool {
+    let scrolls = matches!(&node.node_type, NodeType::Element(element)
+        if element.tag_name == "textarea" || element.tag_name == "select" && is_a_list(element));
+    scrolls
+        || !matches!(node.value("min-height"), None | Some(Value::Keyword(_)))
+        || super::min_content::clips(node)
+}
+
+/// Whether `node` is as tall as its ratio makes it, or as what is in it. (Not up
+/// to a share of what is around it: how tall that is isn't known in it.)
+fn grows_past_its_ratio(node: &StyledNode) -> bool {
+    length_like(node, "height").is_none()
+        && !super::has_percent(node, "max-height")
+        && matches!(node.value("aspect-ratio"), Some(Value::Number(_)))
+}
+
+/// Whether where things are in `node` is up to how tall it says it is.
+fn aligns_by_its_height(node: &StyledNode) -> bool {
+    super::definite_height(node).is_some()
+        && !node.children.is_empty()
+        && (super::is_flex_or_grid_container(node) || has_a_share_of_its_height(node))
+}
+
+fn has_a_share_of_its_height(node: &StyledNode) -> bool {
+    node.children
+        .iter()
+        .any(|child| super::has_percent(child, "height"))
+}
+
+/// Whether a `<select>` shows its options one below another.
+fn is_a_list(select: &ElementData) -> bool {
+    let size = select
+        .attributes
+        .get("size")
+        .and_then(|size| size.trim().parse::<u32>().ok());
+    size.map_or(select.attributes.contains_key("multiple"), |size| size > 1)
+}
+
+/// How much of a column its item `node` takes before it is flexed, within its
+/// limits and no less than `least` for its content.
+fn hypothetical_outer_height(node: &StyledNode, laid: &LayoutBox, least: f32) -> f32 {
+    let content = laid.dimensions.content.height;
+    outer_rect(laid).height - content + clamp_height(node, content.max(least))
+}
+
 /// Grow or shrink one flex line's items into `available` main size (the
 /// line's gaps already taken off). Positive free space goes to flex-grow
 /// (proportional to grow weight); negative to flex-shrink (proportional to
@@ -461,6 +683,7 @@ fn flex_line(
     available: f32,
     content_width: f32,
     from_height: &[Option<f32>],
+    least_heights: &[f32],
 ) {
     let total: f32 = line
         .iter()
@@ -471,12 +694,16 @@ fn flex_line(
         FlexDirection::Row => has_width_limits(child),
         FlexDirection::Column => has_height_limits(child),
     });
-    // A row item is no narrower than its longest word, either (§4.5).
+    // A row item is no narrower than its longest word, either (§4.5), a
+    // column's no lower than its content.
     let floors_of = |full: bool| -> Vec<f32> {
         line.iter()
             .map(|&(i, child)| {
+                if direction == FlexDirection::Column {
+                    return least_heights[i];
+                }
                 let narrow = full || flex_basis_content_main(child, Some(available)).is_some();
-                if direction != FlexDirection::Row || !narrow || in_intrinsic_probe() {
+                if !narrow || in_intrinsic_probe() {
                     return 0.0;
                 }
                 match from_height[i] {
@@ -905,16 +1132,23 @@ enum AlignContent {
     End,
     SpaceBetween,
     SpaceAround,
+    SpaceEvenly,
 }
 
 fn align_content(node: &StyledNode) -> AlignContent {
+    // `wrap-reverse` turns the lines around, but not where the container
+    // starts and ends.
+    let around = flex_wrap(node) == FlexWrap::WrapReverse;
     match node.value("align-content") {
         Some(Value::Keyword(k)) => match k.as_str() {
+            "start" if around => AlignContent::End,
+            "end" if around => AlignContent::Start,
             "flex-start" | "start" => AlignContent::Start,
             "center" => AlignContent::Center,
             "flex-end" | "end" => AlignContent::End,
             "space-between" => AlignContent::SpaceBetween,
-            "space-around" | "space-evenly" => AlignContent::SpaceAround,
+            "space-around" => AlignContent::SpaceAround,
+            "space-evenly" => AlignContent::SpaceEvenly,
             // `normal` behaves as `stretch` in a flex container.
             _ => AlignContent::Stretch,
         },
@@ -930,10 +1164,17 @@ fn align_lines(
     natural: &[f32],
     gap: f32,
     container: f32,
+    is_reversed: bool,
 ) -> (Vec<f32>, Vec<f32>) {
     let n = natural.len();
     let total = natural.iter().sum::<f32>() + gap * n.saturating_sub(1) as f32;
     let spare = (container - total).max(0.0);
+    // Lines that would share the spare space but need more than there is start
+    // where the container does, also when they are turned around.
+    let start = match is_reversed {
+        true => (container - total).min(0.0),
+        false => 0.0,
+    };
     let mut sizes = natural.to_vec();
     let (mut offset, between) = match align {
         AlignContent::Stretch => {
@@ -942,15 +1183,21 @@ fn align_lines(
                     *size += spare / n as f32;
                 }
             }
-            (0.0, 0.0)
+            (start, 0.0)
         }
         AlignContent::Start => (0.0, 0.0),
-        AlignContent::Center => (spare / 2.0, 0.0),
-        AlignContent::End => (spare, 0.0),
-        AlignContent::SpaceBetween if n > 1 => (0.0, spare / (n - 1) as f32),
-        AlignContent::SpaceBetween => (0.0, 0.0),
-        AlignContent::SpaceAround if n > 0 => (spare / n as f32 / 2.0, spare / n as f32),
-        AlignContent::SpaceAround => (0.0, 0.0),
+        // (Lines that need more than there is stick out where they are aligned
+        // to, as items do.)
+        AlignContent::Center => ((container - total) / 2.0, 0.0),
+        AlignContent::End => (container - total, 0.0),
+        AlignContent::SpaceBetween if n > 1 => (start, spare / (n - 1) as f32),
+        AlignContent::SpaceBetween => (start, 0.0),
+        AlignContent::SpaceAround if n > 0 => (start + spare / n as f32 / 2.0, spare / n as f32),
+        AlignContent::SpaceAround => (start, 0.0),
+        AlignContent::SpaceEvenly => {
+            let share = spare / (n + 1) as f32;
+            (start + share, share)
+        }
     };
     let mut offsets = Vec::with_capacity(n);
     for size in &sizes {
@@ -984,10 +1231,10 @@ fn resolve_limited_flex(
     container_main: f32,
     content_width: f32,
 ) {
-    // `floors`: the items' automatic minimum widths.
+    // `floors`: the items' automatic minimum sizes.
     let clamp = |k: usize, child: &StyledNode, size: f32| match direction {
         FlexDirection::Row => clamp_width(child, size.max(floors[k]), content_width),
-        FlexDirection::Column => clamp_height(child, size),
+        FlexDirection::Column => clamp_height(child, size.max(floors[k])),
     };
     let content_main = |b: &LayoutBox| match direction {
         FlexDirection::Row => b.dimensions.content.width,
@@ -1075,11 +1322,13 @@ fn resolve_limited_flex(
 
 fn stretch_item_to_cross(
     layout_box: &mut LayoutBox,
+    node: &StyledNode,
     container_cross_size: f32,
+    content_width: f32,
     direction: FlexDirection,
 ) {
     // Grow the item's content rect on the cross axis so its outer size matches
-    // the container's cross. Margins/borders/padding stay as declared, so the
+    // the container's cross, within its limits. Margins/borders/padding stay as declared, so the
     // delta lands on content size only. Children that already laid out inside
     // do not move — they stay at their original positions and any gained
     // space appears as background area at the trailing edge, which is the
@@ -1093,9 +1342,17 @@ fn stretch_item_to_cross(
         return;
     }
     let delta = container_cross_size - current_outer_cross;
+    let content = &mut layout_box.dimensions.content;
     match direction {
-        FlexDirection::Row => layout_box.dimensions.content.height += delta,
-        FlexDirection::Column => layout_box.dimensions.content.width += delta,
+        FlexDirection::Row => {
+            let height = clamp_height(node, content.height + delta);
+            content.height = content.height.max(height);
+            super::inline::lay_out_stretched(layout_box, node, content_width);
+        }
+        FlexDirection::Column => {
+            let width = clamp_width(node, content.width + delta, content_width);
+            content.width = content.width.max(width);
+        }
     }
 }
 
@@ -1104,11 +1361,16 @@ fn align_items(node: &StyledNode) -> AlignItems {
 }
 
 fn align_items_value(value: Option<&Value>) -> AlignItems {
-    match value {
-        Some(Value::Keyword(keyword)) if keyword == "flex-start" => AlignItems::FlexStart,
-        Some(Value::Keyword(keyword)) if keyword == "center" => AlignItems::Center,
-        Some(Value::Keyword(keyword)) if keyword == "flex-end" => AlignItems::FlexEnd,
-        Some(Value::Keyword(keyword)) if keyword == "stretch" => AlignItems::Stretch,
+    let Some(Value::Keyword(keyword)) = value else {
+        return AlignItems::Stretch;
+    };
+    match keyword.as_str() {
+        // (Baselines aren't lined up here; such an item isn't stretched.)
+        "flex-start" | "baseline" => AlignItems::FlexStart,
+        "flex-end" => AlignItems::FlexEnd,
+        "start" | "self-start" => AlignItems::Start,
+        "end" | "self-end" => AlignItems::End,
+        "center" => AlignItems::Center,
         // CSS default for align-items is `stretch`.
         _ => AlignItems::Stretch,
     }
@@ -1120,17 +1382,36 @@ fn has_explicit_cross_size(node: &StyledNode, direction: FlexDirection) -> bool 
         FlexDirection::Column => "width",
     };
     length_like(node, prop).is_some()
+        || direction == FlexDirection::Column && super::has_content_keyword_width(node)
 }
 
 fn has_auto_cross_margin(node: &StyledNode, direction: FlexDirection) -> bool {
-    let sides = match direction {
-        FlexDirection::Row => ["margin-top", "margin-bottom"],
-        FlexDirection::Column => ["margin-left", "margin-right"],
+    let (before, after) = auto_cross_margins(node, direction);
+    before || after
+}
+
+/// Whether an item's margins before and after it across the main axis are
+/// `auto`.
+fn auto_cross_margins(node: &StyledNode, direction: FlexDirection) -> (bool, bool) {
+    match direction {
+        FlexDirection::Row => auto_main_margins(node, FlexDirection::Column),
+        FlexDirection::Column => auto_main_margins(node, FlexDirection::Row),
+    }
+}
+
+/// Whether an item's margins before and after it along the main axis are
+/// `auto`.
+fn auto_main_margins(node: &StyledNode, direction: FlexDirection) -> (bool, bool) {
+    let (before, after) = match direction {
+        FlexDirection::Row => ("margin-left", "margin-right"),
+        FlexDirection::Column => ("margin-top", "margin-bottom"),
     };
-    sides.iter().any(|side| {
-        let value = node.value(side).or_else(|| node.value("margin"));
-        matches!(value, Some(Value::Keyword(keyword)) if keyword == "auto")
-    })
+    (is_auto_margin(node, before), is_auto_margin(node, after))
+}
+
+fn is_auto_margin(node: &StyledNode, name: &str) -> bool {
+    let value = node.value(name).or_else(|| node.value("margin"));
+    matches!(value, Some(Value::Keyword(keyword)) if keyword == "auto")
 }
 
 pub(super) fn flex_grow(node: &StyledNode) -> f32 {
@@ -1219,10 +1500,22 @@ pub(super) fn layout_flex_item(
     // shrink-to-fit sizing rather than stretching to fill the parent. The
     // inline-block path already implements exactly that sizing rule, so we
     // reuse it directly.
-    match super::inline::width_beside_its_edges(node, available_width) {
+    let width = super::inline::width_beside_its_edges(node, available_width)
+        .or_else(|| super::inline::width_of_its_longest_word(node, available_width));
+    match width {
         Some(width) => layout_flex_item_at_width(node, x, y, available_width, width),
         None => layout_inline_block_node(node, x, y, available_width),
     }
+}
+
+/// Whether what is too long for `node` along its main axis can be scrolled to.
+pub(super) fn scrolls(node: &StyledNode) -> bool {
+    let axis = match flex_direction(node) {
+        FlexDirection::Row => "overflow-x",
+        FlexDirection::Column => "overflow-y",
+    };
+    matches!(node.value(axis).or_else(|| node.value("overflow")),
+        Some(Value::Keyword(keyword)) if matches!(keyword.as_str(), "auto" | "scroll" | "overlay"))
 }
 
 /// `flex` or `inline-flex` — the legacy path read only `flex`, so an
@@ -1233,9 +1526,9 @@ pub(super) fn is_flex_container(node: &StyledNode) -> bool {
 }
 
 fn flex_direction(node: &StyledNode) -> FlexDirection {
-    // `column-reverse` is a column too: the legacy flex keeps the forward
-    // order (taffy reverses it), but the axis — and so the measured width
-    // — is the column's (Codex review on PR #7; it read as a row).
+    // `column-reverse` is a column too: its items run backwards, but the
+    // axis — and so the measured width — is the column's (Codex review on
+    // PR #7; it read as a row).
     // `row-reverse` likewise stays a row.
     match node.value("flex-direction") {
         Some(Value::Keyword(keyword)) if keyword == "column" || keyword == "column-reverse" => {
@@ -1246,10 +1539,20 @@ fn flex_direction(node: &StyledNode) -> FlexDirection {
 }
 
 fn justify_content(node: &StyledNode) -> JustifyContent {
-    match node.value("justify-content") {
-        Some(Value::Keyword(keyword)) if keyword == "center" => JustifyContent::Center,
-        Some(Value::Keyword(keyword)) if keyword == "flex-end" => JustifyContent::FlexEnd,
-        Some(Value::Keyword(keyword)) if keyword == "space-between" => JustifyContent::SpaceBetween,
+    let Some(Value::Keyword(keyword)) = node.value("justify-content") else {
+        return JustifyContent::FlexStart;
+    };
+    match keyword.as_str() {
+        "center" => JustifyContent::Center,
+        "flex-end" => JustifyContent::FlexEnd,
+        "start" | "left" => JustifyContent::Start,
+        "end" => JustifyContent::End,
+        // (A column's main axis has no left or right: both are `start`.)
+        "right" if flex_direction(node) == FlexDirection::Row => JustifyContent::End,
+        "right" => JustifyContent::Start,
+        "space-between" => JustifyContent::SpaceBetween,
+        "space-around" => JustifyContent::SpaceAround,
+        "space-evenly" => JustifyContent::SpaceEvenly,
         _ => JustifyContent::FlexStart,
     }
 }

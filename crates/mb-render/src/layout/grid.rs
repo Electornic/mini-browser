@@ -525,6 +525,14 @@ pub(super) fn layout_grid_children<'a>(
             let target = (span_height - edges).max(0.0);
             if item.dimensions.content.height < target {
                 item.dimensions.content.height = target;
+                let span_width = span_size(
+                    &columns,
+                    column_gap,
+                    &collapsed,
+                    area.col_start,
+                    area.col_end,
+                );
+                super::inline::lay_out_stretched(item, child, span_width);
             }
         }
     }
