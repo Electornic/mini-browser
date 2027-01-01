@@ -21,7 +21,7 @@
     var reportError = globalThis.__mb_report_error;
     // Round 6 P2: a listener record keeps the script that added it (`src`)
     // and runs under it — the probe's error attribution only.
-    var survey = globalThis.__mb_survey;
+    var survey = globalThis.__mb_survey, stops = globalThis.__mb_stops;
     var nativeEventPath = globalThis.__mb_event_path;
     delete globalThis.__mb_event_path;
     var EventProto = globalThis.Event.prototype;
@@ -262,11 +262,11 @@
     // keys while the walk runs.
     function runPath(event, keys, bubbles, targets) {
         hide(event, '__mb_path', keys);
-        try {
+        stops.always(function () {
             walk(event, keys, bubbles, targets);
-        } finally {
+        }, function () {
             hide(event, '__mb_path', null);
-        }
+        });
     }
 
     function walk(event, keys, bubbles, targets) {
@@ -317,6 +317,7 @@
             defaultPrevented: false,
             // Hidden flags — not part of the public Event surface but
             // observed by the dispatcher between handlers / ancestors.
+            timeStamp: globalThis.__mb_elapsed(),
             __propStopped: false,
             __immediateStopped: false,
             preventDefault: function () { this.defaultPrevented = true; },
@@ -441,6 +442,7 @@
             cancelable: false,
             isTrusted: true,
             defaultPrevented: false,
+            timeStamp: globalThis.__mb_elapsed(),
             __propStopped: false,
             __immediateStopped: false,
             preventDefault: function () { this.defaultPrevented = true; },
@@ -500,16 +502,16 @@
         hide(event, '__immediateStopped', false);
         setField(event, 'target', target);
         setField(event, 'isTrusted', false);
-        try {
+        stops.always(function () {
             runPath(event, keys, event.bubbles === true, targets);
-        } finally {
+        }, function () {
             hide(event, '__mb_dispatching', false);
             hide(event, '__propStopped', false);
             hide(event, '__immediateStopped', false);
             if (event.cancelBubble === true) setField(event, 'cancelBubble', false);
             setField(event, 'currentTarget', null);
             setField(event, 'eventPhase', 0);
-        }
+        });
         return event.defaultPrevented !== true;
     }
 
@@ -535,8 +537,8 @@
     }
 
     // Event handler IDL attributes of `window` and `document` (compat round
-    // 5 3b): `window.onload = f` is a listener in the same registry, the
-    // way the element ones are (`element.rs` `defineEventHandler`).
+    // 5 3b): `window.onload = f` is a listener in the same registry, and so
+    // are the elements'.
     // Assigning replaces the previous handler; a non-function clears it.
     // As in HTML ("event handler" activation), one listener stands for the
     // slot from the first assignment until it is cleared, so replacing
@@ -549,7 +551,7 @@
     // on*>` and `document.body.onload` — never through `window.onX`,
     // which a page can redefine).
     var windowSlots = Object.create(null);
-    function defineHandler(obj, key, type) {
+    function handlerSlot(key, type) {
         var current = null;
         var listener = null;
         function get() { return current; }
@@ -576,13 +578,30 @@
                 if (at >= 0) arr[at].src = survey.src();
             }
         }
-        if (obj === globalThis) windowSlots[type] = { get: get, set: set };
+        return { get: get, set: set };
+    }
+    function defineHandler(obj, key, type) {
+        var slot = handlerSlot(key, type);
+        if (obj === globalThis) windowSlots[type] = slot;
         defineProperty(obj, 'on' + type, {
-            get: get,
-            set: set,
+            get: slot.get,
+            set: slot.set,
             configurable: true, enumerable: true,
         });
     }
+    // An element's, by node: `el.onclick = f` and its `onclick` attribute
+    // (dom_bootstrap.js, inline_handlers_boot.js) are one and the same.
+    var elementSlots = create(null);
+    globalThis.__mb_element_handler_get = function (id, type) {
+        var slots = elementSlots[id];
+        return slots && slots[type] ? slots[type].get() : null;
+    };
+    globalThis.__mb_element_handler_set = function (id, type, fn) {
+        var slots = elementSlots[id];
+        if (!slots) slots = elementSlots[id] = create(null);
+        if (!slots[type]) slots[type] = handlerSlot(id, type);
+        slots[type].set(fn);
+    };
     // Window's own handlers, and the ones `<body>`/`<frameset>` forward to
     // it (HTML "Window-reflecting body element event handler set" +
     // `WindowEventHandlers` — `state/editing.rs`

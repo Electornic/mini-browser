@@ -26,6 +26,7 @@
     var POPOVER_ACTIONS = ['toggle', 'show', 'hide'];
     // HTML's "click in progress" flag, per element.
     var inProgress = create(null);
+    g.__mb_stops.onStop(function () { inProgress = create(null); });
 
     function has(id, name) { return getAttr(id, name) != null; }
     // Checkedness is IDL state in Chrome (no MutationObserver record);
@@ -168,17 +169,13 @@
         if (blockers(form) <= 1) queue(SUBMIT, form, '', -1, ticket);
     });
 
-    // Rust: `toggle` for details whose `open` changed — flat pairs of
-    // (node, was open).
-    hidden('__mb_details_toggled', function (pairs) {
-        for (var i = 0; i + 1 < pairs.length; i += 2) {
-            var id = pairs[i];
-            var oldState = pairs[i + 1] ? 'open' : 'closed';
-            var newState = has(id, 'open') ? 'open' : 'closed';
-            try {
-                fire(id, 'toggle', { oldState: oldState, newState: newState }, false, false, true);
-            } catch (e) { /* a stale node */ }
-        }
+    // Rust: `toggle` for a details whose `open` changed.
+    hidden('__mb_details_toggled', function (id, wasOpen) {
+        var oldState = wasOpen ? 'open' : 'closed';
+        var newState = has(id, 'open') ? 'open' : 'closed';
+        try {
+            fire(id, 'toggle', { oldState: oldState, newState: newState }, false, false, true);
+        } catch (e) { /* a stale node */ }
     });
 
     // Rust (compat round 5 1b): one pointer / mouse event at `id` — the

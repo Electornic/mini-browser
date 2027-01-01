@@ -282,7 +282,7 @@ pub(super) fn is_focusable(document: &dom::Document, id: NodeId) -> bool {
                 _ => false,
             },
         };
-        return focusable && attr("disabled").is_none() && attr("hidden").is_none();
+        return focusable && !document.is_disabled(id) && attr("hidden").is_none();
     }
     false
 }

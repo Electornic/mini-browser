@@ -13,6 +13,7 @@
     // Captured now: pages replace these (bootstrap rule — AGENTS.md).
     var parse = JSON.parse;
     var queueMicrotask = g.queueMicrotask;
+    var each = g.__mb_stops.each;
     var makeNode = g.__mb_make_node;
     var reportError = g.__mb_report_error;
     var doc = g.document;
@@ -146,17 +147,17 @@
     function deliver() {
         var ids = begin();
         if (ids == null) return;
-        for (var i = 0; i < ids.length; i++) {
-            var observer = apply(mapGet, live, [ids[i]]);
-            var records = wrap(takeNative(ids[i]));
-            if (!observer || !records.length) continue;
+        each(ids, function (id) {
+            var observer = apply(mapGet, live, [id]);
+            var records = wrap(takeNative(id));
+            if (!observer || !records.length) return;
             var s = apply(wmGet, state, [observer]);
             try {
                 apply(s.callback, observer, [records, observer]);
             } catch (err) {
                 reportError('MutationObserver callback', err);
             }
-        }
+        });
     }
     g.__mb_mo_schedule = function () { queueMicrotask(deliver); };
 

@@ -21,6 +21,8 @@
         return err;
     }
     function elapsed() { return now() - origin; }
+    // Every event's `timeStamp` (what the page does to `performance` aside).
+    defineProperty(globalThis, '__mb_elapsed', { value: elapsed, enumerable: false });
 
     // Insertion order; `head` skips the dropped oldest entries so the cap
     // costs no shifting per push (compacted once half is dead).

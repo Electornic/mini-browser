@@ -35,7 +35,7 @@
     var dispatch = ETProto.dispatchEvent;
     var reportError = globalThis.__mb_report_error;
     // Round 6 P2: observers run under the script that made them.
-    var survey = globalThis.__mb_survey;
+    var survey = globalThis.__mb_survey, stops = globalThis.__mb_stops;
     var boxMetrics = globalThis.__mb_elem_box_metrics;
     var contentBox = globalThis.__mb_elem_content_box;
     var matchMediaHook = globalThis.__mb_match_media;
@@ -409,9 +409,7 @@
         var vp = viewportHook(), vw = vp[0], vh = vp[1];
         var shift = layoutScroll() - scroll;
         var time = clockNow();
-        var snapshot = observers.slice();
-        for (var o = 0; o < snapshot.length; o++) {
-            var io = snapshot[o];
+        stops.each(observers.slice(), function (io) {
             for (var t = 0; t < io.__targets.length; t++) {
                 var rec = io.__targets[t];
                 var m = boxMetrics(rec.el._nodeId);
@@ -443,7 +441,7 @@
                 catch (err) { reportError('IntersectionObserver callback', err); }
                 finally { survey.leave(); }
             }
-        }
+        });
     };
     if (typeof globalThis.IntersectionObserver !== 'function') {
         globalThis.IntersectionObserver = IntersectionObserver;
@@ -516,9 +514,7 @@
     globalThis.__mb_ro_update = function () {
         resizePending = false;
         if (resizeObservers.length === 0) return;
-        var snapshot = resizeObservers.slice();
-        for (var o = 0; o < snapshot.length; o++) {
-            var ro = snapshot[o];
+        stops.each(resizeObservers.slice(), function (ro) {
             var entries = [];
             for (var t = 0; t < ro.__targets.length; t++) {
                 var rec = ro.__targets[t];
@@ -545,7 +541,7 @@
                 catch (err) { reportError('ResizeObserver callback', err); }
                 finally { survey.leave(); }
             }
-        }
+        });
     };
     globalThis.ResizeObserver = ResizeObserver;
     globalThis.ResizeObserverEntry = ResizeObserverEntry;
@@ -726,13 +722,13 @@
             port.__scheduled = false;
             if (port.__closed || port.__queue.length === 0) return;
             var data = apply(arrayShift, port.__queue, []);
-            try {
+            stops.always(function () {
                 apply(dispatch, port, [new MessageEventCtor('message', { data: data })]);
-            } finally {
+            }, function () {
                 if (port.__queue.length > 0) {
                     apply(promiseThen, resolvedPromise, [function () { pump(port); }]);
                 }
-            }
+            });
         }, 0);
     }
     function startPort(port) {
