@@ -394,8 +394,8 @@ fn what_is_in_a_query_is_not_told_before_the_answer() {
     window.worker.answer(Answer::HandoffDone);
     window.reply(&mut rx);
     window.until("card", |window| window.worker.asks_alone());
-    // (The person is shown all of it.)
-    assert!(window.action().contains("hunter2"));
+    // (The person sees what goes out, but for the password itself.)
+    assert!(window.action().contains("callback?pw=•••"));
     window.worker.park_reply_after = Duration::ZERO;
     let mut rx = window.call(observe());
     let said = window.reply(&mut rx);

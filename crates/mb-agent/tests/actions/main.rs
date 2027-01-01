@@ -18,6 +18,7 @@ mod frame_input;
 mod frames;
 mod gate_after_error;
 mod person_scope;
+mod secrets;
 mod tabs;
 use fixtures::*;
 

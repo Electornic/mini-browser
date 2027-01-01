@@ -457,12 +457,13 @@ pub fn result_record(browser: &mut AgentBrowser, reply: &Reply) -> Value {
         // (Not where a tab behind was, while another page is on its way there.)
         // (Whole addresses, as `url`: the agent is told less.)
         let pages = browser.pages();
+        let session = browser.state().session();
         let lines = snapshot_tabs.iter().map(|tab| {
             let page = pages.iter().find(|page| page.number == tab.number);
             let there = page.filter(|page| page.document.is_some());
             let place = match there {
-                Some(page) => page.address.as_deref().unwrap_or(tab.place()),
-                None => "(no page)",
+                Some(page) => session.hide_secrets(page.address.as_deref().unwrap_or(tab.place())),
+                None => "(no page)".into(),
             };
             match tab.used {
                 true => format!("t{} (in use)", tab.number),

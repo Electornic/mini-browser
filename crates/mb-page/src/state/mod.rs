@@ -26,6 +26,7 @@ mod place;
 mod pointer;
 pub mod policy;
 mod scroll;
+mod secret_params;
 mod session;
 mod tabs;
 mod typed_address;

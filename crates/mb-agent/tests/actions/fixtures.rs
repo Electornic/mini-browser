@@ -228,6 +228,7 @@ fn route(
             String::new(),
             "<html><head><title>Broken</title></head><body><p>hello</p><script>document.nope()</script></body></html>".into(),
         ),
+        ("GET", path) if path.starts_with("/secret/") => secrets::page(path, other_origin),
         ("GET", demo) if demo.starts_with("/demo/") => demo_file(&demo["/demo/".len()..]),
         _ => {
             let _ = body;
