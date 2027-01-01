@@ -124,6 +124,9 @@ impl ScriptLimit {
         let stopped = self.stopped.take();
         if stopped {
             self.allowed.set(self.allowed.get().min(AFTER));
+            // What puts things right, and the scripts after it, have time of
+            // their own.
+            self.since.set(Instant::now());
         }
         stopped
     }

@@ -143,9 +143,11 @@
     // The notify microtask ("notify mutation observers"): every observer
     // with queued records, in creation order; past the delivery cap
     // (D11) Rust drops the records and returns null.
+    var delivering = false;
     function deliver() {
         var ids = begin();
         if (ids == null) return;
+        delivering = true;
         for (var i = 0; i < ids.length; i++) {
             var observer = apply(mapGet, live, [ids[i]]);
             var records = wrap(takeNative(ids[i]));
@@ -157,7 +159,14 @@
                 reportError('MutationObserver callback', err);
             }
         }
+        delivering = false;
     }
+    // (The observers after the one that was stopped have their turn.)
+    g.__mb_survey.onStop(function () {
+        if (!delivering) return;
+        delivering = false;
+        queueMicrotask(deliver);
+    });
     g.__mb_mo_schedule = function () { queueMicrotask(deliver); };
 
     Object.defineProperty(g, 'MutationObserver', {

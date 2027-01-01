@@ -57,6 +57,12 @@ fn what_was_to_run_after_a_stopped_callback_still_does() {
          setTimeout(function () { w.nextNode(); }, 0); setTimeout(function () { if (w.nextNode()) after++; }, 0);",
         "var c = new MessageChannel(); c.port1.onmessage = function (e) { if (e.data) after++; else spin(); }; \
          c.port2.postMessage(0); c.port2.postMessage(1);",
+        "for (var i = 0; i < 9; i++) setTimeout(spin, 0); \
+         setTimeout(function () { for (var k = 0; k < 1e5; k++) {} after++; }, 0);",
+        "b.innerHTML = '<x-c></x-c>'; customElements.whenDefined('x-c').then(function () { after++; }); \
+         customElements.define('x-c', class extends HTMLElement { connectedCallback() { spin(); } });",
+        "new MutationObserver(spin).observe(b, { attributes: true }); \
+         new MutationObserver(function () { after++; }).observe(b, { attributes: true }); b.title = 'x';",
         "/(a+)+$/.exec('a'.repeat(40) + 'b'); ",
     ];
     for source in endless {
@@ -68,7 +74,7 @@ fn what_was_to_run_after_a_stopped_callback_still_does() {
              setTimeout(function () {{ last = 1; }}, 0); var last = 0;\n{source}"
         );
         let _ = rt.execute_with_url(&source, "https://example.test/a.js");
-        for _ in 0..3 {
+        for _ in 0..12 {
             rt.run_animation_frame_callbacks();
         }
         let said = errors(&rt).join("\n");

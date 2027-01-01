@@ -514,9 +514,18 @@
     function CustomElementRegistry() { throw new TypeErrorCtor('Illegal constructor'); }
     var registry = create(CustomElementRegistry.prototype);
     var defining = false;
+    function settleWaiting(name) {
+        var resolvers = waiting[name];
+        if (!resolvers) return;
+        delete waiting[name];
+        for (var r = 0; r < resolvers.length; r++) resolvers[r](byName[name].ctor);
+    }
     survey.onStop(function () {
         defining = false;
-        for (var name in byName) byName[name].construction.length = 0;
+        for (var name in byName) {
+            byName[name].construction.length = 0;
+            settleWaiting(name);
+        }
     });
     CustomElementRegistry.prototype.define = function (name, ctor, options) {
         name = StringCtor(name);
@@ -574,11 +583,7 @@
                 if (localNameOf(ids[j]) === name) tryUpgrade(ids[j], true);
             }
         }
-        var resolvers = waiting[name];
-        if (resolvers) {
-            delete waiting[name];
-            for (var r = 0; r < resolvers.length; r++) resolvers[r](ctor);
-        }
+        settleWaiting(name);
     };
     CustomElementRegistry.prototype.get = function (name) {
         var def = byName[StringCtor(name)];
