@@ -178,7 +178,8 @@ pub enum Value {
     // optional area names. `None` represents the `.` token (empty cell).
     // Layout looks up an item's `grid-area` keyword in this map and uses
     // the bounding rectangle of matching cells as the item's placement.
-    TemplateAreas(Vec<Vec<Option<String>>>),
+    // Shared like the track lists.
+    TemplateAreas(std::sync::Arc<Vec<Vec<Option<String>>>>),
     // `url("…")` reference, used as a `background-image` value. The string
     // is the raw CSS URL — the resolver in `resource::load_images` joins it
     // against the document's base URL when fetching, and the painter does

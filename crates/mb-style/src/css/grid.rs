@@ -26,7 +26,7 @@ pub(super) fn parse_grid_template_areas<'i>(
             "grid-template-areas requires at least one row string",
         ));
     }
-    Ok(Value::TemplateAreas(rows))
+    Ok(Value::TemplateAreas(std::sync::Arc::new(rows)))
 }
 
 /// Row strings of a template, each optionally followed by whatever
@@ -148,7 +148,7 @@ pub(super) fn parse_grid_template_shorthand<'i>(
                 ..TrackList::default()
             })),
             columns,
-            Value::TemplateAreas(areas),
+            Value::TemplateAreas(std::sync::Arc::new(areas)),
         ));
     }
     let rows = parse_track_list_or_none(input)?;
@@ -373,7 +373,14 @@ pub(super) fn parse_grid_track_list<'i>(input: &mut CssParser<'i>) -> Result<Val
 #[derive(Default)]
 struct ListBuilder {
     list: TrackList,
+    /// Against [`MAX_REPEATED_NAMES`].
+    repeated: usize,
 }
+
+/// How many bytes of line names `repeat()` may write out. The names of one
+/// line are copied as often as it repeats: 20,000 of them in a stylesheet of
+/// 129 KB took 1.1 GB.
+const MAX_REPEATED_NAMES: usize = 1 << 20;
 
 impl ListBuilder {
     /// The names of the line before the next track.
@@ -383,6 +390,17 @@ impl ListBuilder {
             self.list.names.resize(line + 1, Vec::new());
         }
         &mut self.list.names[line]
+    }
+
+    /// Names of a `repeat()`, for the line before the next track.
+    fn repeat_names(&mut self, names: &[String]) {
+        for name in names {
+            self.repeated += size_of::<String>() + name.len();
+            if self.repeated > MAX_REPEATED_NAMES {
+                return;
+            }
+            self.line_names().push(name.clone());
+        }
     }
 
     fn push(&mut self, track: TrackSize) -> bool {
@@ -516,14 +534,14 @@ fn parse_repeat<'i>(
             for _ in 0..n {
                 for (i, track) in inner.tracks.iter().enumerate() {
                     if let Some(names) = inner.names.get(i) {
-                        builder.line_names().extend(names.iter().cloned());
+                        builder.repeat_names(names);
                     }
                     if !builder.push(*track) {
                         return Ok(());
                     }
                 }
                 if let Some(names) = inner.names.last() {
-                    builder.line_names().extend(names.iter().cloned());
+                    builder.repeat_names(names);
                 }
             }
             Ok(())

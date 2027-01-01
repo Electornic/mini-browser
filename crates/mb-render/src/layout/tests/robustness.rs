@@ -589,3 +589,47 @@ fn nested_inline_boxes_are_sized_once_per_layout_not_once_per_ancestor() {
     );
     assert!(layout.dimensions.content.width > 0.0);
 }
+
+#[test]
+fn a_cell_is_measured_once_however_deep_its_table() {
+    // Code audit 2027-01: measuring a cell lays out the table in it, which
+    // measured that table's cells once more — 2^25 layouts for 25 tables.
+    let depth = 25;
+    let open = r#"<table class="t"><tr><td>"#.repeat(depth);
+    let close = "</td></tr></table>".repeat(depth);
+    let measured = || super::super::table::MEASURE_CELL_CALLS.with(|c| c.get());
+    let before = measured();
+    let css = "table { display: table; } tr { display: table-row; } \
+               td { display: table-cell; } .w { width: 30px; height: 10px; }";
+    let layout = page(
+        &format!(r#"{open}<div class="w"></div>{close}"#),
+        css,
+        (800.0, 600.0),
+    );
+    assert_eq!(by_class(&layout, "w").dimensions.content.width, 30.0);
+    let calls = measured() - before;
+    assert!(calls <= 4 * depth as u64, "{calls} cells measured");
+}
+
+#[test]
+fn rows_that_grid_items_span_have_a_limit() {
+    // Code audit 2027-01: 2,000 items of 1,000 rows each made two million
+    // rows: 2 GB and half a minute.
+    let items = |count: usize, css: &str| {
+        let body = r#"<div class="i"></div>"#.repeat(count);
+        let body = format!(r#"<div class="g">{body}</div>"#);
+        let css = format!(".g {{ display: grid; }} .i {{ height: 1px; grid-column: 1; {css} }}");
+        // (Names send it to our own grid, not taffy's.)
+        let ours = format!("{css} .g {{ grid-template-columns: [a] auto; }}");
+        [css, ours].map(|css| {
+            let layout = page(&body, &css, (800.0, 600.0));
+            content(&layout, "g").height
+        })
+    };
+    let started = std::time::Instant::now();
+    items(2_000, "grid-row: span 1000;");
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    // More items than that, in one row each, still get a row each.
+    let [_, ours] = items(10_500, "");
+    assert_eq!(ours, 10_500.0);
+}

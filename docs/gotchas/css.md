@@ -62,6 +62,10 @@
 - `<a>` 의 `href` 는 전에도 지금도 있으면 다른 주소로 바뀌어도 부분 스타일로 받는다(`:link` 은 있고 없고만 읽는다). 주소의 **값**을 읽는 상태 의사 클래스(진짜 `:visited`, `:local-link`)를 넣으면 `plan` 의 `link_stays` 도 고칠 것.
 - 4c 의 의사 클래스는 모두 속성을 읽는다(`value`·`placeholder`·`readonly`·`required`·`dir`·`lang`·`contenteditable`) — 새 상태 경로도 속성을 바꾸고 `touch()`. `:lang()` 의 요소 언어는 `Document::language_of` 가 **리비전마다 메모**한다(`touch()` 없이 `element_data_mut` 로 `lang` 을 바꾸면 메모가 낡는다). 기본 언어(`Document::default_language`)는 설치 때 `BrowserState::apply_default_language` 가 메타 → HTTP `Content-Language`(`HistoryEntry` 가 들고 다님)로 정한다.
 
+### 몇 줄로 창을 세우는 CSS (전수 점검 C1~C3·D1~D3, 2027-01-01)
+- 페이지는 짧은 글로 큰 일을 시킬 수 있다. **적힌 수나 중첩이 일의 양을 곱하는 자리에는 상한이나 메모가 있어야 한다.** 지금 있는 것: `var()` 사슬은 고리마다 한 번(`variables::OwnProperties`, 너무 깊은 것은 걷기를 시작한 속성만 폴백을 쓴다), 접히지 않는 `calc()` 덧셈 256개(`calc::MAX_SUMS`, 넘으면 선언이 무효), `repeat()` 이 베끼는 줄 이름 1MB(`grid::MAX_REPEATED_NAMES`, 넘는 이름만 버림), 여러 행에 걸친 격자 아이템이 만드는 행 10,000개(`layout/grid.rs` `MAX_SPANNED_ROWS`, taffy 와 같은 수), 표의 칸 재기는 배치 한 번에 칸마다 한 번(`SizeKind::CellMaxContent`).
+- **줄을 나누는 반복은 돌 때마다 글이 줄어야 한다.** 공백뿐인 조각은 줄 끝을 넘어 매달리는 것이지 쪼갤 낱말이 아니다(`line_flow.rs` `wrap_beside_floats`).
+
 ### 셀렉터 결합자 중첩 상한 (호환성 3차 4a)
 - `:is()`/`:where()`/`:not()` 인자 안의 결합자가 바깥 결합자 안에 겹치면 매칭이 조상(형제) 걷기를 곱한다 — DOM 깊이^단계(200 깊이 사슬에서 4단계 20초). `css::MAX_COMBINATOR_NESTING` 2(`:is(.a .b) .c` 까지)를 넘는 셀렉터는 무효 = 규칙 통째로 버림(`parse_selector` 도 에러). 2 는 **사용자 결정**(코퍼스 실사이트 17규칙 포기) — 올리려면 먼저 `:is` 매칭 메모(후속). 상한은 파싱 **뒤** 검사라 관대한 목록 안이어도 인자 하나만 빼지 못한다(병적 입력만 해당). 블록 중첩은 cssparser 가 75 로 막는다. 규칙 색인은 의사 요소가 있는 셀렉터를 아예 버킷에 넣지 않는다(절대 안 맞음 — 평평한 색인과 결과 동일). `@supports selector()` 는 관대하지 않다(`Selector::has_forgiven_argument`). CSS 이미지 미리 받기(`resource::stylesheet_image_urls`)는 의사 요소로만 끝나는 규칙을 건너뛴다(`Selector::can_match_elements` — 그려지지 않으니).
 

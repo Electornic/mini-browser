@@ -7,7 +7,8 @@
 //! overflow: an **abort** no `catch_unwind` stops, which kills the whole
 //! agent / MCP session. The case therefore runs in a child process (this
 //! test binary, filtered to this test) and the parent checks the exit
-//! status. The child uses an 8 MB thread — the stack the browser runs on.
+//! status. The child uses a 6 MB thread: the browser runs on 8 MB, and the rest
+//! is for what calls the layout.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -24,9 +25,9 @@ const CHILD_ENV: &str = "MB_DOM_DEPTH_CHILD";
 fn script_built_depth_cannot_overflow_the_stack() {
     if std::env::var_os(CHILD_ENV).is_some() {
         let worker = std::thread::Builder::new()
-            .stack_size(8 << 20)
+            .stack_size(6 << 20)
             .spawn(run_child)
-            .expect("spawn 8 MB thread");
+            .expect("spawn 6 MB thread");
         let report = worker.join().expect("child case panicked");
         println!("[depth] ok {report}");
         return;

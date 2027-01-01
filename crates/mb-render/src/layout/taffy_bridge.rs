@@ -3414,6 +3414,13 @@ fn build_taffy_node(
         } else {
             Default::default()
         };
+        let around = Around {
+            children_height,
+            is_fitted,
+            in_fitted,
+            tall,
+            in_auto_columns,
+        };
         let mut children = Vec::new();
         for (index, slot) in native_child_slots(node).into_iter().enumerate() {
             let id = match slot {
@@ -3434,310 +3441,7 @@ fn build_taffy_node(
                     let id = with_containing_block_height(children_height, || {
                         super::reuse::below(node, || build_taffy_node(tree, child, block_flow))
                     })?;
-                    let is_fitted_child = IS_FITTED.get() && is_native_block(child);
-                    let is_as_tall_as_wide = (IS_FITTED.get()
-                        || in_fitted && !says_a_px_width(child))
-                        && match is_native_block(child) {
-                            true => is_box_tall_by_its_width(child),
-                            false => is_tall_by_its_width(child),
-                        };
-                    fit_item(tree, node, child, id, children_height)?;
-                    // What a percentage makes narrower holds no column wide.
-                    if super::grid::is_grid_container(node)
-                        && (super::inline::is_replaced(child) || is_button_input(child))
-                        && super::min_content::gives_way(child)
-                        && let Ok(mut style) = tree.style(id).cloned()
-                    {
-                        style.item_is_replaced = true;
-                        tree.set_style(id, style).ok()?;
-                    }
-                    if let Some(place) = justify_self_value(node, child)
-                        && let Ok(mut style) = tree.style(id).cloned()
-                    {
-                        style.justify_self = Some(place);
-                        tree.set_style(id, style).ok()?;
-                        if let Some(boundary) = tree.get_node_context(id) {
-                            let fills = with_containing_block_height(children_height, || {
-                                fills_a_block(boundary)
-                            });
-                            let fits = fills && !super::fills_its_room(child);
-                            boundary.fits_in_column.set(fits);
-                        }
-                    }
-                    if display_value(node) == Display::Flex
-                        && let Some(boundary) = tree.get_node_context(id)
-                    {
-                        boundary.flex_item.set(true);
-                        boundary.row_item.set(is_row_flex(node));
-                        boundary.in_fitted_row.set(is_fitted);
-                        let is_column = super::flex::is_column_flex(node);
-                        let fits = is_column
-                            && !super::fills_its_room(child)
-                            && (super::flex::wraps(node) || !is_stretched(node, child));
-                        let fills = with_containing_block_height(children_height, || {
-                            fills_a_block(boundary)
-                        });
-                        let is_table = super::table::is_table_container(child)
-                            && matches!(child.value("width"), None | Some(Value::Keyword(_)));
-                        boundary.fits_in_column.set(fits && (fills || is_table));
-                        boundary.in_tall_column.set(tall);
-                        let is_share = is_column && super::inline::is_wide_by_a_share(child);
-                        let is_no_share = is_share && fits && tall == Tall::No;
-                        boundary
-                            .is_no_share
-                            .set(is_no_share && !super::inline::is_replaced(child));
-                        // (Else it starts as tall as what is in it, and the next
-                        // one with it.)
-                        // (A picture may be no share: its own size counts, too.)
-                        if is_column
-                            && fits
-                            && tall != Tall::No
-                            && aspect_ratio(child).is_some()
-                            && !super::inline::is_replaced(child)
-                            && !says_a_length(child, "max-height")
-                            && !has_a_taller_box(child)
-                            && matches!(child.value("flex-basis"), None | Some(Value::Keyword(_)))
-                            && let Some(Value::Length(share, Unit::Percent)) = child.value("height")
-                            && let Ok(mut style) = tree.style(id).cloned()
-                        {
-                            style.flex_basis = Dimension::percent(share / 100.0);
-                            if matches!(child.value("min-height"), None | Some(Value::Keyword(_))) {
-                                style.min_size.height =
-                                    LengthPercentageAuto::percent(share / 100.0);
-                            }
-                            tree.set_style(id, style).ok()?;
-                        }
-                        if is_column && (fills || fits && super::has_content_keyword_width(child)) {
-                            leave_limits_to_the_leaf(tree, child, id, fits);
-                        }
-                    }
-                    if super::fills_its_room(child) {
-                        fill_the_room(tree, node, child, id);
-                    }
-                    size_grid_of_shares(tree, node, child, id, children_height)?;
-                    // Taffy finds the least width of an item by laying out
-                    // what is in it, and gets it wrong where that wraps: it
-                    // fills the lines of a row up to its `max-width`, counts
-                    // all of an item that has one, puts the items of a column
-                    // side by side.
-                    if is_native_block(child)
-                        && !super::inline::is_frame(child)
-                        && (is_row_flex(node)
-                            || in_auto_columns.contains(&std::ptr::from_ref(child)))
-                        && let Some(width) = automatic_border_min_in(node, child)
-                        && let Ok(mut style) = tree.style(id).cloned()
-                    {
-                        let mut width = width - edges_outside(child, &style);
-                        if IN_GRID.get() {
-                            // (As `measure_boundary` rounds what is beside it.)
-                            width = (width / super::GRID_STEP).ceil() * super::GRID_STEP;
-                        }
-                        if keeps_a_minimum(node, child, &style, is_fitted) {
-                            style.min_size.width = LengthPercentageAuto::length(width);
-                        }
-                        let by_container = is_row_flex(node)
-                            && (has_percent(child, "width") || has_percent(child, "max-width"));
-                        let mut limits = None;
-                        // (Taffy fills the lines of a row that has a
-                        // `max-width` up to this, padding and all. One that
-                        // is as wide as both needs none. A `fit-content` of
-                        // a player isn't its `max-width`.)
-                        if matches!(child.value("max-width"), Some(Value::Length(_, Unit::Px)))
-                            && style.max_size.width.into_raw().value() <= width + 0.01
-                            && !(super::min_content::is_player(child)
-                                && is_fit_content_width(child))
-                        {
-                            limits = Some((
-                                style.size.width,
-                                style.max_size.width,
-                                style.flex_basis,
-                                style.flex_grow,
-                                style.flex_shrink,
-                            ));
-                            style.size.width = Dimension::length(width);
-                            style.max_size.width = LengthPercentageAuto::auto();
-                            style.flex_basis = Dimension::auto();
-                            (style.flex_grow, style.flex_shrink) = (0.0, 0.0);
-                        }
-                        if by_container {
-                            let least = width;
-                            let item = Held {
-                                id,
-                                least,
-                                limits,
-                                fits: false,
-                                widest: None,
-                                share: None,
-                                waits: false,
-                            };
-                            HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
-                        }
-                        tree.set_style(id, style).ok()?;
-                    }
-                    // It takes the basis of an item that clips for all it
-                    // needs, and what is in another past its px basis.
-                    if is_row_flex(node)
-                        && is_native_block(child)
-                        && let Ok(mut style) = tree.style(id).cloned()
-                    {
-                        let clips = overflow_value(child);
-                        let clips = clips.x != Overflow::Visible || clips.y != Overflow::Visible;
-                        let by_basis = super::min_content::needs_only_its_basis(child);
-                        if clips != by_basis {
-                            let x = [Overflow::Visible, Overflow::Hidden][usize::from(by_basis)];
-                            style.overflow = Point { x, y: x };
-                            let says =
-                                !matches!(child.value("min-width"), None | Some(Value::Keyword(_)));
-                            if clips && !says {
-                                style.min_size.width = LengthPercentageAuto::length(0.0);
-                            }
-                            tree.set_style(id, style).ok()?;
-                        }
-                    }
-                    size_picture_in_a_grid(tree, node, child, id)?;
-                    size_cell(tree, node, child, id)?;
-                    size_button(tree, node, child, id)?;
-                    size_picture_of_a_share(tree, node, child, id, is_fitted_child)?;
-                    // One that clips what is in it shrinks below its longest
-                    // word (css-flexbox §4.5, css-grid §6.6). A table never
-                    // does (CSS 2.1 §17.5.2.2).
-                    if !block_flow
-                        && !is_native_block(child)
-                        && !super::table::is_table_container(child)
-                        && let Ok(mut style) = tree.style(id).cloned()
-                    {
-                        let clips = overflow_value(child);
-                        // In a row that only makes taffy take the basis of
-                        // the item for all it needs, which is right where it
-                        // says so (and not past its `max-width`).
-                        // (A `max-content` one holds its column as wide as
-                        // that, clipped or not: css-grid §6.6.)
-                        let keeps = super::has_content_keyword_width(child)
-                            && keyword(child.value("width")) == Some("max-content")
-                            && display_value(node) == Display::Grid;
-                        if !is_row_flex(node) && !keeps {
-                            // (Across only: down it would make the rows of a
-                            // grid less tall than what is in them.)
-                            style.overflow.x = clips.x;
-                        } else if super::min_content::needs_only_its_basis(child) {
-                            style.overflow.x = Overflow::Hidden;
-                        }
-                        // Its padding, which taffy doesn't see, stays.
-                        let edges = ["padding", "border"]
-                            .map(|name| edge_sizes(child, name, 0.0))
-                            .iter()
-                            .map(|edge| edge.left + edge.right)
-                            .sum();
-                        let less = match child.value("min-width") {
-                            Some(Value::Length(min, Unit::Px)) => {
-                                min + content_box_extra(child) < edges
-                            }
-                            Some(Value::Length(..)) => false,
-                            _ => clips.x != Overflow::Visible || clips.y != Overflow::Visible,
-                        };
-                        if less && !keeps {
-                            style.min_size.width = LengthPercentageAuto::length(edges);
-                        }
-                        tree.set_style(id, style).ok()?;
-                    }
-                    // A px `flex-basis` is of the content box, as a px width
-                    // is (`boundary_taffy_style`).
-                    if is_row_flex(node)
-                        && !is_native_block(child)
-                        && let Some(Value::Length(basis, Unit::Px)) = child.value("flex-basis")
-                        && let Ok(mut style) = tree.style(id).cloned()
-                    {
-                        style.flex_basis = Dimension::length(basis + content_box_extra(child));
-                        tree.set_style(id, style).ok()?;
-                    }
-                    // A `fit-content` row flex item: its `max-width` cap
-                    // (`apply_content_keyword_width`) would stop
-                    // `flex-grow`; `auto` already sizes a row item from its
-                    // max-content (Codex review on PR #7).
-                    if is_row_flex(node)
-                        && is_fit_content_width(child)
-                        && let Ok(mut style) = tree.style(id).cloned()
-                    {
-                        style.max_size.width = lpa_or_auto(child.value("max-width"));
-                        tree.set_style(id, style).ok()?;
-                    }
-                    // A picture doesn't shrink below its own `width` by
-                    // itself (css-flexbox §4.5). Taffy sees a box with
-                    // nothing in it.
-                    if is_row_flex(node)
-                        && let Some(width) = picture_min_width(child)
-                        && let Ok(mut style) = tree.style(id).cloned()
-                    {
-                        style.min_size.width = LengthPercentageAuto::length(width);
-                        tree.set_style(id, style).ok()?;
-                    }
-                    if is_row_flex(node)
-                        && let Some(width) = super::min_content::control_min_width(child)
-                            .or_else(|| super::min_content::unshrinking_width(child))
-                        && let Ok(mut style) = tree.style(id).cloned()
-                    {
-                        let width = width - edges_outside(child, &style);
-                        style.min_size.width = LengthPercentageAuto::length(width);
-                        tree.set_style(id, style).ok()?;
-                    }
-                    if is_row_flex(node)
-                        && let Some(width) = super::min_content::capped_width(child)
-                        && let Ok(mut style) = tree.style(id).cloned()
-                    {
-                        let width = width - edges_outside(child, &style);
-                        style.flex_basis = Dimension::length(width);
-                        if style.size.width.into_option().is_some() {
-                            style.size.width = Dimension::length(width);
-                        }
-                        tree.set_style(id, style).ok()?;
-                    }
-                    if is_row_flex(node) && !is_native_block(child) {
-                        add_edges_to_percent_width(tree, child, id);
-                    }
-                    // An `<iframe>` flex item with no size of its own is
-                    // stretched and grown like a box; its 300×150 is only
-                    // its content size (`BoundaryContent::Natural`). (A
-                    // grid item keeps it: `normal` doesn't stretch a
-                    // replaced element.)
-                    if super::inline::is_frame(child)
-                        && is_native_block(child)
-                        && super::flex::is_flex_container(node)
-                        && let Ok(mut style) = tree.style(id).cloned()
-                    {
-                        let is_plain = is_stretched(node, child) && !super::flex::wraps(node);
-                        if !super::fills_its_room(child) || is_plain {
-                            style.size.width = dimension(child.value("width"));
-                        }
-                        style.size.height = dimension(child.value("height"));
-                        tree.set_style(id, style).ok()?;
-                    }
-                    // A block `<svg>` with only a ratio fills the block's
-                    // width (compat round 7 3e — `svg_fill_size`); as a
-                    // flex or grid item it keeps its 300×150.
-                    if let Some(ratio) = super::properties::svg_fill_ratio(child).filter(|_| {
-                        !super::flex::is_flex_container(node)
-                            && !super::grid::is_grid_container(node)
-                    }) && let Ok(mut style) = tree.style(id).cloned()
-                    {
-                        style.size = Size {
-                            width: Dimension::auto(),
-                            height: Dimension::auto(),
-                        };
-                        style.aspect_ratio = Some(ratio);
-                        tree.set_style(id, style).ok()?;
-                    }
-                    FITTED.with_borrow_mut(|fitted| {
-                        if is_fitted_child {
-                            fitted.containers.insert(id);
-                        }
-                        if is_as_tall_as_wide
-                            || tree.style(id).is_ok_and(|style| {
-                                says_a_percentage(style) || style.flex_wrap != FlexWrap::NoWrap
-                            })
-                        {
-                            fitted.percents.push(id);
-                        }
-                    });
+                    size_item(tree, node, child, id, &around)?;
                     id
                 }
                 BlockChild::InlineRun(range) => {
@@ -3782,6 +3486,329 @@ fn build_taffy_node(
         )
         .ok()
     }
+}
+
+/// What [`size_item`] has to know of the container.
+struct Around {
+    children_height: Option<f32>,
+    is_fitted: bool,
+    in_fitted: bool,
+    tall: Tall,
+    in_auto_columns: std::collections::HashSet<*const StyledNode>,
+}
+
+/// Tells taffy what `child` of `node` says of its own size, and what taffy gets
+/// wrong of it. (Apart from `build_taffy_node`, which is on the stack once for
+/// each box around a box: in a debug build each `Style` here has its own place
+/// there, and 256 boxes filled the 8 MB.)
+fn size_item(
+    tree: &mut TaffyTree<NodeBoundary>,
+    node: &StyledNode,
+    child: &StyledNode,
+    id: NodeId,
+    around: &Around,
+) -> Option<()> {
+    let &Around {
+        children_height,
+        is_fitted,
+        in_fitted,
+        tall,
+        ref in_auto_columns,
+    } = around;
+    let block_flow = !matches!(display_value(node), Display::Flex | Display::Grid);
+    let is_fitted_child = IS_FITTED.get() && is_native_block(child);
+    let is_as_tall_as_wide = (IS_FITTED.get() || in_fitted && !says_a_px_width(child))
+        && match is_native_block(child) {
+            true => is_box_tall_by_its_width(child),
+            false => is_tall_by_its_width(child),
+        };
+    fit_item(tree, node, child, id, children_height)?;
+    // What a percentage makes narrower holds no column wide.
+    if super::grid::is_grid_container(node)
+        && (super::inline::is_replaced(child) || is_button_input(child))
+        && super::min_content::gives_way(child)
+        && let Ok(mut style) = tree.style(id).cloned()
+    {
+        style.item_is_replaced = true;
+        tree.set_style(id, style).ok()?;
+    }
+    if let Some(place) = justify_self_value(node, child)
+        && let Ok(mut style) = tree.style(id).cloned()
+    {
+        style.justify_self = Some(place);
+        tree.set_style(id, style).ok()?;
+        if let Some(boundary) = tree.get_node_context(id) {
+            let fills = with_containing_block_height(children_height, || fills_a_block(boundary));
+            let fits = fills && !super::fills_its_room(child);
+            boundary.fits_in_column.set(fits);
+        }
+    }
+    if display_value(node) == Display::Flex
+        && let Some(boundary) = tree.get_node_context(id)
+    {
+        boundary.flex_item.set(true);
+        boundary.row_item.set(is_row_flex(node));
+        boundary.in_fitted_row.set(is_fitted);
+        let is_column = super::flex::is_column_flex(node);
+        let fits = is_column
+            && !super::fills_its_room(child)
+            && (super::flex::wraps(node) || !is_stretched(node, child));
+        let fills = with_containing_block_height(children_height, || fills_a_block(boundary));
+        let is_table = super::table::is_table_container(child)
+            && matches!(child.value("width"), None | Some(Value::Keyword(_)));
+        boundary.fits_in_column.set(fits && (fills || is_table));
+        boundary.in_tall_column.set(tall);
+        let is_share = is_column && super::inline::is_wide_by_a_share(child);
+        let is_no_share = is_share && fits && tall == Tall::No;
+        boundary
+            .is_no_share
+            .set(is_no_share && !super::inline::is_replaced(child));
+        // (Else it starts as tall as what is in it, and the next
+        // one with it.)
+        // (A picture may be no share: its own size counts, too.)
+        if is_column
+            && fits
+            && tall != Tall::No
+            && aspect_ratio(child).is_some()
+            && !super::inline::is_replaced(child)
+            && !says_a_length(child, "max-height")
+            && !has_a_taller_box(child)
+            && matches!(child.value("flex-basis"), None | Some(Value::Keyword(_)))
+            && let Some(Value::Length(share, Unit::Percent)) = child.value("height")
+            && let Ok(mut style) = tree.style(id).cloned()
+        {
+            style.flex_basis = Dimension::percent(share / 100.0);
+            if matches!(child.value("min-height"), None | Some(Value::Keyword(_))) {
+                style.min_size.height = LengthPercentageAuto::percent(share / 100.0);
+            }
+            tree.set_style(id, style).ok()?;
+        }
+        if is_column && (fills || fits && super::has_content_keyword_width(child)) {
+            leave_limits_to_the_leaf(tree, child, id, fits);
+        }
+    }
+    if super::fills_its_room(child) {
+        fill_the_room(tree, node, child, id);
+    }
+    size_grid_of_shares(tree, node, child, id, children_height)?;
+    // Taffy finds the least width of an item by laying out
+    // what is in it, and gets it wrong where that wraps: it
+    // fills the lines of a row up to its `max-width`, counts
+    // all of an item that has one, puts the items of a column
+    // side by side.
+    if is_native_block(child)
+        && !super::inline::is_frame(child)
+        && (is_row_flex(node) || in_auto_columns.contains(&std::ptr::from_ref(child)))
+        && let Some(width) = automatic_border_min_in(node, child)
+        && let Ok(mut style) = tree.style(id).cloned()
+    {
+        let mut width = width - edges_outside(child, &style);
+        if IN_GRID.get() {
+            // (As `measure_boundary` rounds what is beside it.)
+            width = (width / super::GRID_STEP).ceil() * super::GRID_STEP;
+        }
+        if keeps_a_minimum(node, child, &style, is_fitted) {
+            style.min_size.width = LengthPercentageAuto::length(width);
+        }
+        let by_container =
+            is_row_flex(node) && (has_percent(child, "width") || has_percent(child, "max-width"));
+        let mut limits = None;
+        // (Taffy fills the lines of a row that has a
+        // `max-width` up to this, padding and all. One that
+        // is as wide as both needs none. A `fit-content` of
+        // a player isn't its `max-width`.)
+        if matches!(child.value("max-width"), Some(Value::Length(_, Unit::Px)))
+            && style.max_size.width.into_raw().value() <= width + 0.01
+            && !(super::min_content::is_player(child) && is_fit_content_width(child))
+        {
+            limits = Some((
+                style.size.width,
+                style.max_size.width,
+                style.flex_basis,
+                style.flex_grow,
+                style.flex_shrink,
+            ));
+            style.size.width = Dimension::length(width);
+            style.max_size.width = LengthPercentageAuto::auto();
+            style.flex_basis = Dimension::auto();
+            (style.flex_grow, style.flex_shrink) = (0.0, 0.0);
+        }
+        if by_container {
+            let least = width;
+            let item = Held {
+                id,
+                least,
+                limits,
+                fits: false,
+                widest: None,
+                share: None,
+                waits: false,
+            };
+            HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
+        }
+        tree.set_style(id, style).ok()?;
+    }
+    // It takes the basis of an item that clips for all it
+    // needs, and what is in another past its px basis.
+    if is_row_flex(node)
+        && is_native_block(child)
+        && let Ok(mut style) = tree.style(id).cloned()
+    {
+        let clips = overflow_value(child);
+        let clips = clips.x != Overflow::Visible || clips.y != Overflow::Visible;
+        let by_basis = super::min_content::needs_only_its_basis(child);
+        if clips != by_basis {
+            let x = [Overflow::Visible, Overflow::Hidden][usize::from(by_basis)];
+            style.overflow = Point { x, y: x };
+            let says = !matches!(child.value("min-width"), None | Some(Value::Keyword(_)));
+            if clips && !says {
+                style.min_size.width = LengthPercentageAuto::length(0.0);
+            }
+            tree.set_style(id, style).ok()?;
+        }
+    }
+    size_picture_in_a_grid(tree, node, child, id)?;
+    size_cell(tree, node, child, id)?;
+    size_button(tree, node, child, id)?;
+    size_picture_of_a_share(tree, node, child, id, is_fitted_child)?;
+    // One that clips what is in it shrinks below its longest
+    // word (css-flexbox §4.5, css-grid §6.6). A table never
+    // does (CSS 2.1 §17.5.2.2).
+    if !block_flow
+        && !is_native_block(child)
+        && !super::table::is_table_container(child)
+        && let Ok(mut style) = tree.style(id).cloned()
+    {
+        let clips = overflow_value(child);
+        // In a row that only makes taffy take the basis of
+        // the item for all it needs, which is right where it
+        // says so (and not past its `max-width`).
+        // (A `max-content` one holds its column as wide as
+        // that, clipped or not: css-grid §6.6.)
+        let keeps = super::has_content_keyword_width(child)
+            && keyword(child.value("width")) == Some("max-content")
+            && display_value(node) == Display::Grid;
+        if !is_row_flex(node) && !keeps {
+            // (Across only: down it would make the rows of a
+            // grid less tall than what is in them.)
+            style.overflow.x = clips.x;
+        } else if super::min_content::needs_only_its_basis(child) {
+            style.overflow.x = Overflow::Hidden;
+        }
+        // Its padding, which taffy doesn't see, stays.
+        let edges = ["padding", "border"]
+            .map(|name| edge_sizes(child, name, 0.0))
+            .iter()
+            .map(|edge| edge.left + edge.right)
+            .sum();
+        let less = match child.value("min-width") {
+            Some(Value::Length(min, Unit::Px)) => min + content_box_extra(child) < edges,
+            Some(Value::Length(..)) => false,
+            _ => clips.x != Overflow::Visible || clips.y != Overflow::Visible,
+        };
+        if less && !keeps {
+            style.min_size.width = LengthPercentageAuto::length(edges);
+        }
+        tree.set_style(id, style).ok()?;
+    }
+    // A px `flex-basis` is of the content box, as a px width
+    // is (`boundary_taffy_style`).
+    if is_row_flex(node)
+        && !is_native_block(child)
+        && let Some(Value::Length(basis, Unit::Px)) = child.value("flex-basis")
+        && let Ok(mut style) = tree.style(id).cloned()
+    {
+        style.flex_basis = Dimension::length(basis + content_box_extra(child));
+        tree.set_style(id, style).ok()?;
+    }
+    // A `fit-content` row flex item: its `max-width` cap
+    // (`apply_content_keyword_width`) would stop
+    // `flex-grow`; `auto` already sizes a row item from its
+    // max-content (Codex review on PR #7).
+    if is_row_flex(node)
+        && is_fit_content_width(child)
+        && let Ok(mut style) = tree.style(id).cloned()
+    {
+        style.max_size.width = lpa_or_auto(child.value("max-width"));
+        tree.set_style(id, style).ok()?;
+    }
+    // A picture doesn't shrink below its own `width` by
+    // itself (css-flexbox §4.5). Taffy sees a box with
+    // nothing in it.
+    if is_row_flex(node)
+        && let Some(width) = picture_min_width(child)
+        && let Ok(mut style) = tree.style(id).cloned()
+    {
+        style.min_size.width = LengthPercentageAuto::length(width);
+        tree.set_style(id, style).ok()?;
+    }
+    if is_row_flex(node)
+        && let Some(width) = super::min_content::control_min_width(child)
+            .or_else(|| super::min_content::unshrinking_width(child))
+        && let Ok(mut style) = tree.style(id).cloned()
+    {
+        let width = width - edges_outside(child, &style);
+        style.min_size.width = LengthPercentageAuto::length(width);
+        tree.set_style(id, style).ok()?;
+    }
+    if is_row_flex(node)
+        && let Some(width) = super::min_content::capped_width(child)
+        && let Ok(mut style) = tree.style(id).cloned()
+    {
+        let width = width - edges_outside(child, &style);
+        style.flex_basis = Dimension::length(width);
+        if style.size.width.into_option().is_some() {
+            style.size.width = Dimension::length(width);
+        }
+        tree.set_style(id, style).ok()?;
+    }
+    if is_row_flex(node) && !is_native_block(child) {
+        add_edges_to_percent_width(tree, child, id);
+    }
+    // An `<iframe>` flex item with no size of its own is
+    // stretched and grown like a box; its 300×150 is only
+    // its content size (`BoundaryContent::Natural`). (A
+    // grid item keeps it: `normal` doesn't stretch a
+    // replaced element.)
+    if super::inline::is_frame(child)
+        && is_native_block(child)
+        && super::flex::is_flex_container(node)
+        && let Ok(mut style) = tree.style(id).cloned()
+    {
+        let is_plain = is_stretched(node, child) && !super::flex::wraps(node);
+        if !super::fills_its_room(child) || is_plain {
+            style.size.width = dimension(child.value("width"));
+        }
+        style.size.height = dimension(child.value("height"));
+        tree.set_style(id, style).ok()?;
+    }
+    // A block `<svg>` with only a ratio fills the block's
+    // width (compat round 7 3e — `svg_fill_size`); as a
+    // flex or grid item it keeps its 300×150.
+    if let Some(ratio) = super::properties::svg_fill_ratio(child)
+        .filter(|_| !super::flex::is_flex_container(node) && !super::grid::is_grid_container(node))
+        && let Ok(mut style) = tree.style(id).cloned()
+    {
+        style.size = Size {
+            width: Dimension::auto(),
+            height: Dimension::auto(),
+        };
+        style.aspect_ratio = Some(ratio);
+        tree.set_style(id, style).ok()?;
+    }
+    FITTED.with_borrow_mut(|fitted| {
+        if is_fitted_child {
+            fitted.containers.insert(id);
+        }
+        if is_as_tall_as_wide
+            || tree
+                .style(id)
+                .is_ok_and(|style| says_a_percentage(style) || style.flex_wrap != FlexWrap::NoWrap)
+        {
+            fitted.percents.push(id);
+        }
+    });
+    Some(())
 }
 
 /// Gives taffy the px side padding and borders of a row's item of a content

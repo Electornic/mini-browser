@@ -142,3 +142,22 @@ fn style_report_names_the_vars_a_failed_substitution_missed() {
         "{report:?}"
     );
 }
+
+#[test]
+fn a_sum_that_does_not_fold_has_a_limit() {
+    // Code audit 2027-01: each `min()` of a sum is one more level in the
+    // value. 20,000 of them took minutes (each walked again as the next one
+    // came) and reading the value overflowed the stack.
+    let sum = |terms: usize| vec!["min(1px, 50%)"; terms].join(" + ");
+    let (_, p) = child_values(&format!(
+        ".c {{ width: 3px; width: calc({}) }}",
+        sum(20_000)
+    ));
+    assert_eq!(p.value("width"), Some(&Value::Length(3.0, Unit::Px)));
+    let (_, p) = child_values(&format!(".c {{ width: 3px; width: calc({}) }}", sum(20)));
+    assert!(matches!(p.value("width"), Some(Value::Calc(_))), "{p:?}");
+    // What folds into one sum has none.
+    let long = vec!["1px"; 5_000].join(" + ");
+    let (_, p) = child_values(&format!(".c {{ width: calc({long}) }}"));
+    assert_eq!(p.value("width"), Some(&Value::Length(5_000.0, Unit::Px)));
+}

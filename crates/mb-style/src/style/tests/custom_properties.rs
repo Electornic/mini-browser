@@ -143,3 +143,29 @@ fn html_color_inherits_into_the_body() {
         }))
     );
 }
+
+#[test]
+fn a_chain_of_fallbacks_is_read_once_per_link() {
+    // Code audit 2027-01: each link names the next one twice, as the
+    // reference and as its fallback, and the last is not set. Every one was
+    // read twice as often as the one before it: 60 links never ended.
+    let mut css = String::from("p { width: var(--n0, 7px); ");
+    for i in 0..200 {
+        css += &format!("--n{i}: var(--n{0}, var(--n{0})); ", i + 1);
+    }
+    css += "}";
+    assert_eq!(
+        p_with(&css).value("width"),
+        Some(&Value::Length(7.0, Unit::Px))
+    );
+    // And one that ends in a value.
+    let mut css = String::from("p { width: var(--n0, 7px); ");
+    for i in 0..30 {
+        css += &format!("--n{i}: var(--n{0}, var(--n{0})); ", i + 1);
+    }
+    css += "--n30: 9px; }";
+    assert_eq!(
+        p_with(&css).value("width"),
+        Some(&Value::Length(9.0, Unit::Px))
+    );
+}
