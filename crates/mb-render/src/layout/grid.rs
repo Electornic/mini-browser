@@ -565,14 +565,15 @@ pub(super) fn layout_grid_children<'a>(
 }
 
 /// How much of the room beside all the columns of `grid` goes before them
-/// (css-grid §10.5). `None` where they start at its edge, and for what isn't
-/// read: `space-between` and the like.
+/// (css-grid §10.5). `None` where `auto` ones are stretched over it (§12.8), and
+/// for what isn't read: `space-between` and the like.
 fn place_of_the_columns(grid: &StyledNode) -> Option<f32> {
     let place = grid
         .value("justify-content")
         .or_else(|| grid.value("place-content"))?;
     match place {
         Value::Keyword(keyword) => match keyword.as_str() {
+            "start" | "flex-start" | "left" => Some(0.0),
             "center" => Some(0.5),
             "end" | "flex-end" | "right" => Some(1.0),
             _ => None,

@@ -50,7 +50,7 @@
 - 긴 글의 가장 긴 낱말은 모든 낱말을 재지 않고 찾는다(`text_min`): 글자 수로 어림한 상한이 큰 낱말부터 재고, 상한이 지금까지의
   가장 긴 것보다 작으면 멈춘다. 한글과 한자는 글자마다 끊기니 모양이 같은 조각은 한 번만 잰다. 어림(`widest_in_ems`)은 늘
   실제보다 커야 한다.
-- 읽지 않는 폭 낱말(`min-content`, `stretch`, 격자의 `max-content`)은 `auto`로 다룬다. `display: flex|grid` 인 `<a>`·`<span>` 은 예외다: 전에 줄 위에서 내용만큼 넓던 것이라, 격자도 `max-content`·`fit-content` 를 읽고 `min-content`·`max-width: max-content` 는 `fit-content` 로 본다(`box_tree` 9단계. 같은 단계가 `align="center"`·`<center>` 안에서 이런 링크를 옆 여백으로 옮긴다. `<div>` 블록은 아직 옮기지 않는다). `min-width` 의 이 낱말들은 어디서도 읽지 않는다. 다만 열의 `stretch`·`-webkit-fill-available` 아이템은 맞춤과 상관없이 자리를 채운다(`fills_its_room`): `auto` 로 두면 가운데 맞춘 열에서 내용만큼 좁아진다. taffy 에는 이 낱말이 없어 `fill_the_room` 이 100% 로, 여백이나 content-box 안쪽 여백이 있으면 자리를 안 뒤 px 로 넘긴다(`Wants::Room`, 첫 배치의 폭이 맞아도 적는다: 안의 `%` 높이가 그 폭을 알아야 나온다. 자리를 이미 아는 것은 다른 상자를 고정하기 전에 먼저 적는다). `widen_to_content` 의 한계는 taffy 스타일이 아니라 노드의 `max-width` 에서 읽는다: 최소 폭이 한계보다 큰 아이템은 스타일의 한계가 `auto` 로 바뀌어 있다. `align-self: stretch` 로 바꾸면 `max-width` 에 걸렸을 때 가운데가 아니라 왼쪽에 놓인다. "폭이 없나"를 물을 때
+- 읽지 않는 폭 낱말(`min-content`, `stretch`, 격자의 `max-content`)은 `auto`로 다룬다. `display: flex|grid` 인 `<a>`·`<span>` 은 예외다: 전에 줄 위에서 내용만큼 넓던 것이라, 격자도 `max-content`·`fit-content` 를 읽고 `min-content`·`max-width: max-content` 는 `fit-content` 로 본다(`box_tree` 9단계. 같은 단계가 `align="center"`·`<center>` 안에서 이런 링크를 옆 여백으로 옮긴다. 적은 여백은 지키고 남는 자리만 더한다(`margin_beside`), 줄 위의 `inline-flex` 는 `text-align` 이 놓으니 건드리지 않는다. `<div>` 블록은 아직 옮기지 않는다). `min-width` 의 이 낱말들은 어디서도 읽지 않는다. 다만 열의 `stretch`·`-webkit-fill-available` 아이템은 맞춤과 상관없이 자리를 채운다(`fills_its_room`): `auto` 로 두면 가운데 맞춘 열에서 내용만큼 좁아진다. taffy 에는 이 낱말이 없어 `fill_the_room` 이 100% 로, 여백이나 content-box 안쪽 여백이 있으면 자리를 안 뒤 px 로 넘긴다(`Wants::Room`, 첫 배치의 폭이 맞아도 적는다: 안의 `%` 높이가 그 폭을 알아야 나온다. 자리를 이미 아는 것은 다른 상자를 고정하기 전에 먼저 적는다). `widen_to_content` 의 한계는 taffy 스타일이 아니라 노드의 `max-width` 에서 읽는다: 최소 폭이 한계보다 큰 아이템은 스타일의 한계가 `auto` 로 바뀌어 있다. `align-self: stretch` 로 바꾸면 `max-width` 에 걸렸을 때 가운데가 아니라 왼쪽에 놓인다. "폭이 없나"를 물을 때
   `auto`만 보면 `%` 한계가 있는 상자가 컨테이너 폭이 된다(`NodeBoundary::fills`).
 - 글을 공백에서 자를 때 `— —` 와 `) 〜` 는 자르지 않는다(UAX #14 는 그 공백에서 줄을 바꾸지 않는다, `parts_at_spaces`).
 - 열에서 자라는 항목의 높이는 열의 폭이 정해진 뒤에 나온다. 폭을 잴 때는 그 안의 `%` 높이가 볼 높이가 없다(`is_as_tall_as`).
@@ -71,7 +71,7 @@
   인라인으로 센다: 새 경로의 잎은 늘어난 높이를 못 받아서, 넘어가면 메뉴 링크의 배경과 카드의 테두리가 내용 높이로 줄어든다
   (`<div>` 아이템은 이미 그렇다).
 - 격자 아이템의 `align-self`·`justify-self`(없으면 `place-self`, 상자의 `*-items`, `place-items` 차례)는 옛 경로가 읽는다
-  (`place_in_its_area`), 열 전체는 `justify-content` 가 놓는다(`place_of_the_columns`, `space-*` 는 아직): 안 읽으면 그림 위에 겹친 배지와 캡션이 칸 전체로 늘어나 그림을 덮는다. 새 경로(자식에 `<div>` 같은
+  (`place_in_its_area`), 열 전체는 `justify-content` 가 놓는다(`place_of_the_columns`, `space-*` 는 아직; `start` 도 적었으면 `auto` 열이 늘어나지 않는다): 안 읽으면 그림 위에 겹친 배지와 캡션이 칸 전체로 늘어나 그림을 덮는다. 새 경로(자식에 `<div>` 같은
   블록이 있는 격자)는 링크·`<span>`·`<label>` 인 격자만 taffy 에 넘긴다(`justify_self_value`; `place-*` 는 상자 트리가 긴 이름으로 푼다). 모든 상자에 넘기지 말 것: taffy 는 격자가 아닌
   보통 블록에서도 `justify-self` 를 읽어 줄인다. `<div>` 격자는 전처럼 칸만큼 넓다. 두 낱말로 쓴 `place-items: center start` 는 버려진다. `auto` 옆 여백은
   맞춤보다 먼저다. 아이템을 옮길 때는 지금 자리가 아니라 놓은 자리에서 잰다: `position: relative` 가 이미 옮겨 놓았다. 높이를 적은 격자의

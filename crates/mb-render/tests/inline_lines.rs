@@ -8727,6 +8727,40 @@ fn a_flex_link_that_says_so_is_as_wide_as_its_content_and_where_align_puts_it() 
             }
         }
     }
+    // What it says of its margins stays, the room beside them is shared.
+    let centred = |link: &str| format!("<div class=b><div align=center>{link}</div></div>");
+    for (html, x) in [
+        (
+            centred("<a id=t style=\"display: flex; width: 100px; margin-left: 30px\">x</a>"),
+            165.0,
+        ),
+        (
+            centred("<a id=t style=\"display: flex; width: 50%; margin-right: 10%\">x</a>"),
+            80.0,
+        ),
+        (
+            centred(
+                "<a id=t style=\"display: flex; max-width: 100px; margin: 0 20px 0 40px\">x</a>",
+            ),
+            160.0,
+        ),
+        (
+            centred("<a id=t style=\"display: flex; width: 100%; margin: 0 10px\">x</a>"),
+            10.0,
+        ),
+        // One on a line is where the line is.
+        (
+            centred(
+                "<a style=\"display: inline-flex; width: 100px; margin-right: 12px\">x</a><a id=t style=\"display: inline-flex; width: 100px\">x</a>",
+            ),
+            206.0,
+        ),
+    ] {
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t")[0];
+            assert!((t.x - x).abs() < 0.5, "{html}: {t:?}, not {x}");
+        }
+    }
 }
 
 #[test]
@@ -8775,6 +8809,11 @@ fn what_is_in_a_flex_link_or_button_is_where_it_is_in_its_box() {
         (
             format!("<a style=\"display: grid; grid-template-columns: 20px auto; gap: 5px; justify-content: center\">{icon}<span>Name</span></a>"),
             [(275.0 - name) / 2.0, 0.0, 20.0, 20.0],
+        ),
+        // (Not stretched over the box where they start at its edge.)
+        (
+            "<a style=\"display: grid; justify-content: start\"><span id=t>Tag</span><b>A</b><i>Name</i></a>".into(),
+            [0.0, 0.0, name, 20.0],
         ),
         // Items that flow by column, or say theirs, are beside each other.
         (

@@ -376,7 +376,9 @@ fn fix_items_of_inline_tags(root: &mut StyledNode) {
         let align = align_of_blocks_in(node, align);
         for child in &mut node.children {
             let is_box = holds_boxes || has_float(child) || is_out_of_flow(child);
-            if !is_box && super::inline::is_link_like_flex_box(child) {
+            // (`inline-flex` is on a line: `text-align` puts it there.)
+            let is_block = !is_box && !super::inline::is_inline_block(child);
+            if is_block && super::inline::is_link_like_flex_box(child) {
                 fit_and_align(child, align);
             }
             stack.push((child, is_box, in_a_link, align));
@@ -457,19 +459,78 @@ fn fit_and_align(node: &mut StyledNode, align: Option<BlockAlign>) {
         BlockAlign::Right => &["margin-left"],
     };
     // A link as wide as its line keeps its margins, whatever its `max-width`.
-    let moves = has_width
-        || sides.iter().all(|side| match node.value(side) {
-            None => true,
-            Some(Value::Length(margin, _)) => *margin == 0.0,
-            Some(_) => false,
-        })
-        || leave_room_for_margins(node);
+    let has_margin = |side: &&str| match node.value(side) {
+        None => false,
+        Some(Value::Length(margin, _)) => *margin != 0.0,
+        Some(_) => true,
+    };
+    let has_margins = ["margin-left", "margin-right"].iter().any(has_margin);
+    let moves = has_width || !sides.iter().any(has_margin) || leave_room_for_margins(node);
     let is_auto = |side: &&str| keyword(node, side) == Some("auto");
-    if moves && !["margin-left", "margin-right"].iter().any(is_auto) {
-        for side in sides {
-            set(node, side, "auto");
+    if !moves || ["margin-left", "margin-right"].iter().any(is_auto) {
+        return;
+    }
+    if has_margins && let Some(margin) = margin_beside(node, align) {
+        let margin = Value::Calc(Box::new(margin));
+        node.specified_values.insert("margin-left".into(), margin);
+        return;
+    }
+    for side in sides {
+        set(node, side, "auto");
+    }
+}
+
+/// The left margin of `node`, which says its width and has margins: with its
+/// share of the room beside them. `None` where its width comes from its content.
+fn margin_beside(node: &StyledNode, align: BlockAlign) -> Option<Calc> {
+    let of = |value: &Value| match value {
+        Value::Length(px, Unit::Px) => Some(Calc::Sum(CalcSum {
+            px: *px,
+            ..CalcSum::default()
+        })),
+        Value::Length(percent, Unit::Percent) => Some(Calc::Sum(CalcSum {
+            percent: *percent,
+            ..CalcSum::default()
+        })),
+        Value::Calc(calc) => Some((**calc).clone()),
+        _ => None,
+    };
+    let says = |name: &str| node.value(name).and_then(of);
+    let width = match (says("width"), says("max-width")) {
+        (Some(width), Some(max)) => Calc::Min(vec![width, max]),
+        (width, max) => width.or(max)?,
+    };
+    let width = match says("min-width") {
+        Some(min) => Calc::Max(vec![width, min]),
+        None => width,
+    };
+    let names: &[&str] = match super::properties::is_border_box(node) {
+        true => &["margin"],
+        false => &["margin", "border", "padding"],
+    };
+    let mut room = Calc::Sum(CalcSum {
+        percent: 100.0,
+        ..CalcSum::default()
+    });
+    let mut less = |edge: Calc| {
+        let room_before = std::mem::replace(&mut room, Calc::Sum(CalcSum::default()));
+        let edge = Calc::Scaled(-1.0, Box::new(edge));
+        room = Calc::Plus(Box::new(room_before), Box::new(edge));
+    };
+    less(width);
+    for name in names {
+        for side in ["left", "right"] {
+            says(&format!("{name}-{side}")).map(&mut less);
         }
     }
+    let share = match align {
+        BlockAlign::Center => 0.5,
+        BlockAlign::Right => 1.0,
+    };
+    let none = Calc::Sum(CalcSum::default());
+    let room = Calc::Max(vec![none.clone(), Calc::Scaled(share, Box::new(room))]);
+    let margin = says("margin-left").unwrap_or(none);
+    Some(Calc::Plus(Box::new(margin), Box::new(room)))
 }
 
 /// Makes the px `max-width` of `node` what its margins leave of its line, where
