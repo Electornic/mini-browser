@@ -47,7 +47,9 @@ pub(crate) fn serve(pages: &'static [(&str, &str)]) -> (String, Arc<Mutex<Vec<St
                 while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
                     line.clear();
                 }
-                let path = first.split(' ').nth(1).unwrap_or("").to_string();
+                let path = first.split(' ').nth(1).unwrap_or("");
+                // (A form without fields asks for `/next?`.)
+                let path = path.trim_end_matches('?').to_string();
                 let page = pages
                     .iter()
                     .find(|(at, _)| at.split('|').next() == Some(&path));

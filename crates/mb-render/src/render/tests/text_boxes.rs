@@ -15,7 +15,7 @@ fn paints_background_image_from_url() {
                 #card {
                     width: 50px;
                     height: 30px;
-                    background-image: url("/bg.png");
+                    background-image: url("/bg.png?from=http://cdn.test/");
                 }
             "#,
     )
@@ -24,7 +24,7 @@ fn paints_background_image_from_url() {
     let layout = layout::layout_tree(&styled, 400.0);
 
     let base = crate::url::Url::parse("http://example.com/page").unwrap();
-    let resolved = base.resolve("/bg.png").unwrap();
+    let resolved = base.resolve("/bg.png?from=http://cdn.test/").unwrap();
     let mut images: std::collections::HashMap<String, crate::resource::LoadedImage> =
         std::collections::HashMap::new();
     images.insert(

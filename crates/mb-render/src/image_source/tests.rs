@@ -155,6 +155,17 @@ fn keys() {
         image_key("  data:image/png;base64,AAAA ", None).as_deref(),
         Some("data:image/png;base64,AAAA")
     );
+    // An address in the query makes it no absolute one; a key is the address
+    // the picture was asked for at.
+    for (raw, key) in [
+        (
+            "/i?u=https://cdn.test/x.png",
+            "https://example.com/i?u=https://cdn.test/x.png",
+        ),
+        (" https://CDN.test/가.png", "https://cdn.test/%EA%B0%80.png"),
+    ] {
+        assert_eq!(image_key(raw, Some(&base)).as_deref(), Some(key));
+    }
     assert_eq!(image_key("  ", Some(&base)), None);
     assert!(!is_data_url("한글.png"));
 }

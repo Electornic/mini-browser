@@ -210,6 +210,30 @@ fn keydown_event_target_is_the_focused_element() {
 }
 
 #[test]
+fn a_key_with_nothing_focused_is_the_bodys() {
+    let mut browser = browser_with_html_and_css(
+        "<html><body><p>x</p><script>var seen = ''; document.addEventListener('keydown', \
+         function (e) { seen += e.target.tagName + e.key + ';'; });</script></body></html>",
+        "",
+    );
+    browser.address_bar_focused = false;
+    for input in [
+        input::WindowInput {
+            typed: "/".into(),
+            ..Default::default()
+        },
+        input::WindowInput {
+            escape_pressed: true,
+            ..Default::default()
+        },
+    ] {
+        browser.apply_input(&input, 800, 600);
+    }
+    assert_eq!(browser.js.execute("seen").unwrap(), "\"BODY/;BODYEscape;\"");
+    assert_eq!(browser.focused_element(), None);
+}
+
+#[test]
 fn address_bar_focus_suppresses_page_keydown_dispatch() {
     // When the address bar owns keyboard focus (Cmd+L state) the
     // page-side keydown path must not fire — typing rescues

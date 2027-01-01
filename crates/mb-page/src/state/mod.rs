@@ -917,6 +917,10 @@ impl BrowserState {
         self.js
             .expect_images(std::mem::take(&mut self.expected_images));
         self.refresh_link_stylesheet();
+        // Nothing in it has focus yet. (Its elements have the numbers the
+        // last document's had: Enter would press one of them.)
+        self.focused_node = None;
+        self.focus_from_keyboard = false;
         // Each navigated document starts with a clean dirty flag —
         // a value edited on the previous page must not be allowed to
         // ride into the new page and trigger a spurious `change` on

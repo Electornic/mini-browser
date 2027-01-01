@@ -96,7 +96,7 @@ impl BrowserState {
         } else if let Some(frame) = self.focused_frame() {
             // The frame's document types (`frames/input.rs`).
             keys_for = Some(frame);
-        } else if let Some(focused_id) = self.focused_element() {
+        } else if let Some(focused_id) = self.key_target() {
             // Address bar didn't claim the keystrokes — fire JS keyboard
             // events on the focused page element, then (if not prevented
             // and the target is an <input>) apply the default text-edit
@@ -119,7 +119,7 @@ impl BrowserState {
                 self.address_bar_focused = false;
                 self.address_bar_selected = false;
             } else if keys_for.is_none() {
-                let prevented = match self.focused_element() {
+                let prevented = match self.key_target() {
                     Some(id) => self.js.dispatch_keyboard_event(id, "keydown", "Escape"),
                     None => false,
                 };
@@ -161,6 +161,13 @@ impl BrowserState {
             }
         }
         taken
+    }
+
+    /// Who hears a key: the focused element, else the page itself (`/` for
+    /// its search, Escape for the picture it shows).
+    fn key_target(&self) -> Option<crate::dom::NodeId> {
+        self.focused_element()
+            .or_else(|| self.parsed_document.borrow().body())
     }
 
     // Per-key dispatch path (compat round 5 1a — Chrome's keyboard

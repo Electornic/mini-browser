@@ -52,6 +52,12 @@ impl Url {
         Self::from_url(&resolved)
     }
 
+    /// `href` as a page at `base` means it. The one place to ask: an address
+    /// that merely holds `://` (`/login?next=https://…`) is no absolute one.
+    pub fn from_page(base: Option<&Self>, href: &str) -> Result<Self, NetworkError> {
+        base.map_or_else(|| Self::parse(href), |base| base.resolve(href))
+    }
+
     // Pulls scheme/host/port out of a `url::Url`, rejects anything that's
     // not http(s), and folds path + `?query` + `#fragment` into the toy's
     // single `path` field. Keeping the fragment glued onto `path` matches
