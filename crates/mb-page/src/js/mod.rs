@@ -4,7 +4,7 @@
 // `state.rs`; 4.8e flips callers over and deletes the boa tree.
 //
 // Single-threaded throughout: `Runtime` and `Context` are `!Send` and
-// every JS interaction flows through `context.with(|ctx| ...)`. Native
+// every JS interaction flows through `with_page(|ctx| ...)`. Native
 // callbacks capture `Rc<RefCell<...>>` host state (DOM, listener map,
 // shared location buffer) — same pattern boa used.
 
@@ -108,6 +108,7 @@ mod function_api;
 mod html_api;
 pub(crate) mod images;
 mod insertion;
+mod limits;
 pub(crate) mod links;
 pub(crate) mod modules;
 mod mutation;
@@ -240,6 +241,10 @@ pub struct JsRuntime {
     // round 7 4b): yes for the probe, the agent and tests (the same result
     // every run); the shell sets no, so a frame never stalls on one.
     wait_for_downloads: Cell<bool>,
+    /// How much longer this drain waits for them.
+    patience: limits::Patience,
+    /// What stops a script that doesn't end.
+    script_limit: limits::SharedScriptLimit,
     dialogs: dialogs::DialogBuffer,
     // Script label → source, for cutting `near "callee"` out of errors
     // that surface after the top-level run (listeners, timers). Lives as
@@ -429,6 +434,7 @@ impl JsRuntime {
     ) -> Self {
         let runtime = Runtime::new().expect("rquickjs Runtime should construct");
         let survey_hooks_config = survey_hooks::SurveyHooks::from_env();
+        runtime.set_memory_limit(limits::MAX_MEMORY);
         let context = Context::full(&runtime).expect("rquickjs Context should construct");
         let location_url: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
         let layout_rects: Rc<RefCell<HashMap<NodeId, ElementRect>>> =
@@ -653,20 +659,27 @@ impl JsRuntime {
             .expect("windows should register");
             dom_globals::register_prototype_layout(&ctx)
                 .expect("DOM prototype layout should register");
+            // What puts a stopped script's leavings right is not the page's.
+            let _ = ctx.globals().remove("__mb_stops");
             // 10th survey diagnostics (survey only): after every engine
             // global, before any page script.
             if let Some(prelude) = &survey_hooks_config.prelude {
                 survey_hooks::run_prelude(&ctx, prelude, |line| page_log!("{line}"));
             }
         });
-        if survey_hooks_config.interrupts() {
-            survey_hooks::install_interrupt_hooks(
-                &runtime,
+        let script_limit = limits::ScriptLimit::new(console_buffer.clone());
+        let limit = script_limit.clone();
+        let mut hooks = survey_hooks_config.interrupts().then(|| {
+            survey_hooks::interrupt_hooks(
                 survey_hooks_config.watchdog,
                 survey_hooks_config.stop_at,
                 |line| page_log!("{line}"),
-            );
-        }
+            )
+        });
+        runtime.set_interrupt_handler(Some(Box::new(move || {
+            let hooked = hooks.as_mut().is_some_and(|stop| stop());
+            limit.is_over() || hooked
+        })));
 
         Self {
             runtime,
@@ -679,6 +692,8 @@ impl JsRuntime {
             pending_animation_frames,
             console: console_buffer,
             wait_for_downloads: Cell::new(true),
+            patience: limits::Patience::default(),
+            script_limit,
             dialogs: dialog_buffer,
             sources,
             current_script,
@@ -739,8 +754,7 @@ impl JsRuntime {
             );
         }
         let observers = self.mutations.clone();
-        self.context
-            .with(|ctx| mutation::schedule(&ctx, &observers));
+        self.with_page(|ctx| mutation::schedule(&ctx, &observers));
     }
 
     /// Custom element upgrades and `connectedCallback`s for subtrees the
@@ -750,7 +764,7 @@ impl JsRuntime {
             return;
         }
         let ids: Vec<u32> = roots.iter().map(|id| id.raw()).collect();
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             if let Ok(settle) = ctx
                 .globals()
                 .get::<_, rquickjs::Function<'_>>("__mb_ce_settle_inserted")
@@ -811,7 +825,7 @@ impl JsRuntime {
     /// a delivery in the last frame (whose callback may have changed a
     /// size): the host should run another frame.
     pub fn has_pending_resize_observations(&self) -> bool {
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             let f: Function<'_> = ctx.globals().get("__mb_ro_pending").ok()?;
             f.call::<_, bool>(()).ok()
         }) == Some(true)
@@ -829,7 +843,7 @@ impl JsRuntime {
         name: &str,
         args: A,
     ) {
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             if let Ok(hook) = ctx.globals().get::<_, Function<'_>>(name) {
                 let _ = crate::js::survey_hooks::keep_stop(&ctx, hook.call::<_, ()>(args));
             }
@@ -844,7 +858,7 @@ impl JsRuntime {
     /// Earliest pending `setTimeout`/`setInterval` deadline on the engine
     /// clock, `None` when no timer is queued.
     pub fn next_timer_deadline(&self) -> Option<u64> {
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             let f: Function<'_> = ctx.globals().get("__mb_next_deadline").ok()?;
             let deadline: f64 = f.call(()).ok()?;
             (deadline >= 0.0).then_some(deadline as u64)
@@ -854,7 +868,7 @@ impl JsRuntime {
     /// Node ids with at least one live listener for `event_type`
     /// (`addEventListener` or an `on*` property), in ascending id order.
     pub fn nodes_with_listener(&self, event_type: &str) -> Vec<NodeId> {
-        let mut ids: Vec<NodeId> = self.context.with(|ctx| {
+        let mut ids: Vec<NodeId> = self.with_page(|ctx| {
             let Ok(f) = ctx.globals().get::<_, Function<'_>>("__mb_listener_nodes") else {
                 return Vec::new();
             };
@@ -883,7 +897,7 @@ impl JsRuntime {
         let events: Vec<String> = handlers.iter().map(|h| h.event.clone()).collect();
         let bodies: Vec<String> = handlers.iter().map(|h| h.source.clone()).collect();
         let on_window: Vec<bool> = handlers.iter().map(|h| h.on_window).collect();
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             let installer: Function<'_> = match ctx.eval(INLINE_HANDLERS_BOOT) {
                 Ok(f) => f,
                 Err(err) => {
@@ -1064,7 +1078,7 @@ impl JsRuntime {
 
     /// Whether anything did.
     pub(super) fn arrive_if_due(&mut self) -> bool {
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             let hook = ctx
                 .globals()
                 .get::<_, Function<'_>>("__mb_history_arrive")
@@ -1083,7 +1097,7 @@ impl JsRuntime {
     /// Whether `delta` steps of same-document history exist (entries made
     /// by `pushState` or fragment navigation in this document).
     pub fn can_traverse_history(&self, delta: i32) -> bool {
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             ctx.globals()
                 .get::<_, Function<'_>>("__mb_history_can_traverse")
                 .and_then(|hook| hook.call::<_, bool>((delta,)))
@@ -1096,7 +1110,7 @@ impl JsRuntime {
     /// (its timers after). False if there is no such entry — the caller
     /// then leaves the document instead.
     pub fn traverse_history(&mut self, delta: i32) -> bool {
-        let moved = self.context.with(|ctx| {
+        let moved = self.with_page(|ctx| {
             ctx.globals()
                 .get::<_, Function<'_>>("__mb_history_traverse")
                 .and_then(|hook| hook.call::<_, bool>((delta,)))

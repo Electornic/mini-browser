@@ -66,14 +66,30 @@ pub fn uncaught_survey() -> Vec<UncaughtNote> {
 
 /// A script's run (or a callback attributed to `label`) begins.
 pub(crate) fn enter_script(label: &str) {
-    SCRIPT_STACK.with(|stack| stack.borrow_mut().push(label.to_string()));
+    SCRIPT_STACK.with(|stack| {
+        let mut stack = stack.borrow_mut();
+        if stack.is_empty() {
+            super::limits::begin_run();
+        }
+        stack.push(label.to_string());
+    });
 }
 
 /// The run [`enter_script`] began ended.
 pub(crate) fn leave_script() {
     SCRIPT_STACK.with(|stack| {
-        stack.borrow_mut().pop();
+        let mut stack = stack.borrow_mut();
+        stack.pop();
+        if stack.is_empty() {
+            super::limits::end_run();
+        }
     });
+}
+
+/// No script runs now. (One that was stopped did not say so itself.)
+pub(crate) fn no_script_runs() {
+    SCRIPT_STACK.with(|stack| stack.borrow_mut().clear());
+    super::limits::end_run();
 }
 
 /// The label of the script running now (`""` outside every script).

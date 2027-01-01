@@ -429,32 +429,28 @@ impl ImageLoads {
         self.take_in(done);
     }
 
-    /// Take finished downloads: every one, waiting (`wait`), or the ones
-    /// that are in. Their elements' events queue.
-    pub(crate) fn poll(&mut self, wait: bool) {
+    /// Take finished downloads: every one that comes before `until`, or the
+    /// ones that are in. Their elements' events queue.
+    pub(crate) fn poll(&mut self, until: Option<Instant>) {
         if self.fetches.is_empty() {
             return;
         }
-        let mut done = Vec::new();
-        if wait {
-            while let Some(fetch) = self.fetches.pop_front() {
-                let result = fetch.receiver.recv().unwrap_or(Fetched::Failed);
-                done.push((fetch.key, result));
-            }
-        } else {
-            self.fetches
-                .retain(|fetch| match fetch.receiver.try_recv() {
-                    Ok(result) => {
-                        done.push((fetch.key.clone(), result));
-                        false
-                    }
-                    Err(mpsc::TryRecvError::Empty) => true,
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        done.push((fetch.key.clone(), Fetched::Failed));
-                        false
-                    }
-                });
+        if let Some(until) = until {
+            return self.poll_within(until.saturating_duration_since(Instant::now()));
         }
+        let mut done = Vec::new();
+        self.fetches
+            .retain(|fetch| match fetch.receiver.try_recv() {
+                Ok(result) => {
+                    done.push((fetch.key.clone(), result));
+                    false
+                }
+                Err(mpsc::TryRecvError::Empty) => true,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    done.push((fetch.key.clone(), Fetched::Failed));
+                    false
+                }
+            });
         self.take_in(done);
     }
 

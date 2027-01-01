@@ -338,13 +338,14 @@ fn input_keydown_handler_submits_through_this_form() {
         r#"<form id="f" name="sf" action="/search/top" method="get">"#,
         r#"<input type="hidden" name="w" value="tot"><input id="q" name="q">"#,
         r#"<button id="go" name="btn" value="1">Go</button></form>"#,
-        "<script>var submits = 0; document.forms.sf.addEventListener('submit', function () { submits++; });",
+        "<script>document.forms.sf.addEventListener('submit', function () { this.elements.w.value = 'an event'; });",
         "document.getElementById('q').addEventListener('keydown', function (e) {",
         "  if (e.keyCode === 13) { e.preventDefault(); var n = this.form; n.submit(); } });</script>",
     ));
     act_focus(&mut b, "q");
     type_and_enter(&mut b, "안녕 a");
-    assert_eq!(act_js(&mut b, "submits"), "0", "submit() fires no event");
+    // (`submit()` fires no event. Asking the page is too late where the
+    // answer to the form is quick.)
     assert!(
         b.address_input
             .ends_with("/search/top?w=tot&q=%EC%95%88%EB%85%95+a"),
