@@ -3822,6 +3822,40 @@ fn a_script_fills_a_select() {
     );
 }
 
+#[test]
+fn a_place_in_a_select_is_whatever_reads_as_a_number() {
+    let mut b = page(
+        "<html><body><select id=s><optgroup id=g><option>a</option></optgroup><option>b</option></select><p id=p>",
+    );
+    let source = "var s = document.getElementById('s');
+        function at(place) { s.add(new Option('x'), place); var i = s.options; \
+            i = Array.from(i).findIndex(function (o) { return o.text === 'x'; }); s.remove(i); return i; }
+        function fails(what) { try { what(); return 'no'; } catch (e) { return e.name; } }
+        [at('0'), at('1'), at(1.9), at(true), at('z'), at(-1), at(7), at(null), at(s.options[1]),
+         at(document.getElementById('g')),
+         fails(function () { s.add(document.getElementById('p')); }), fails(function () { s.add('a'); }),
+         fails(function () { s.options[0] = 'a'; }), s.length].join()";
+    assert_eq!(
+        run(&mut b, source),
+        "\"0,1,1,1,0,2,2,2,1,0,TypeError,TypeError,TypeError,2\""
+    );
+}
+
+/// Each step used to list all the options.
+#[test]
+fn a_long_select_is_filled_read_and_emptied_option_by_option() {
+    let mut b = page("<html><body><select id=s></select>");
+    let start = std::time::Instant::now();
+    let source = "var s = document.getElementById('s'), n = 4000, last = '';
+        for (var i = 0; i < n; i++) s.options[s.options.length] = new Option('o' + i, i);
+        for (i = 0; i < n; i++) if (s.options[i].index === i) last = s[i].text;
+        s.selectedIndex = n - 1; var v = [last, s.value, s.selectedIndex, s.length];
+        s.options.length = 0; v.push(s.length, s.selectedIndex); v.join()";
+    assert_eq!(run(&mut b, source), "\"o3999,3999,3999,4000,0,-1\"");
+    let took = start.elapsed();
+    assert!(took.as_secs() < 4, "{took:?}");
+}
+
 /// A `<textarea>` holds the text it came with until something else is put
 /// or typed there.
 #[test]
