@@ -87,7 +87,7 @@ fn main() {
         }
         // The tabs behind get their turn once this frame is on screen.
         let next = window::NextFrame::from(shown.next).min(tabs.next_behind().into());
-        if tabs.count() > 1 {
+        if tabs.count() > 1 || tabs.has_messages() {
             let tabs = all_tabs.clone();
             frame.after_present(move || tabs.borrow_mut().run_behind(size));
         }

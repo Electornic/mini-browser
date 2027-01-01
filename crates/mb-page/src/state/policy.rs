@@ -168,10 +168,22 @@ impl AgentPolicy {
         person || rule
     }
 
+    /// What holds of an address the person hands to the agent: they asked for
+    /// it, so only the allowed sites.
+    pub(super) fn for_handed(mut self) -> Self {
+        self.approve = ApproveMode::Auto;
+        self.denied.clear();
+        self.refused_by_rule.clear();
+        self
+    }
+
     /// Fold a refusal made elsewhere (a redirect hop judged on the loader
     /// thread against a copy of this policy) back into the session memory.
+    /// In Ask mode it is no rule's: only that nobody could be asked there.
     pub fn record_rule_refusal(&mut self, action: &GatedAction) {
-        self.refused_by_rule.insert(denial_key(action));
+        if self.approve == ApproveMode::Deny {
+            self.refused_by_rule.insert(denial_key(action));
+        }
     }
 }
 
@@ -184,10 +196,23 @@ pub struct HopGuard {
     /// The page the navigation started from; "cross-origin" is measured
     /// against it, not against the previous hop.
     pub origin_page: Option<Url>,
+    /// Where the person approved it to go: a redirect within that site is what
+    /// they said yes to.
+    pub approved: Option<Url>,
     pub events: Vec<PolicyEvent>,
 }
 
 impl HopGuard {
+    // The origin the person approved, or its secure twin.
+    fn is_approved(&self, target: &Url) -> bool {
+        self.approved.as_ref().is_some_and(|approved| {
+            let secure = (approved.scheme.as_str(), approved.port) == ("http", 80)
+                && (target.scheme.as_str(), target.port) == ("https", 443)
+                && approved.host == target.host;
+            secure || origin_of(approved) == origin_of(target)
+        })
+    }
+
     pub fn allow(&mut self, method: &str, target: Url) -> bool {
         let action = GatedAction {
             kind: if method == "GET" {
@@ -205,10 +230,14 @@ impl HopGuard {
             &action,
         );
         // A redirect hop is judged on the loader thread mid-fetch, where
-        // nobody can be asked. Refuse it; the agent sees approval_denied
-        // and the person can follow the link themselves.
+        // nobody can be asked. Refuse it; the agent sees approval_denied, and
+        // may be asked about it by going there.
         if decision == PolicyDecision::Held {
-            decision = PolicyDecision::Denied { remembered: false };
+            let approved = action.kind == GatedKind::Navigate && self.is_approved(&action.target);
+            decision = match approved {
+                true => PolicyDecision::Allowed,
+                false => PolicyDecision::Denied { remembered: false },
+            };
         }
         let allowed = matches!(decision, PolicyDecision::Allowed | PolicyDecision::Approved);
         if decision != PolicyDecision::Allowed {
@@ -384,6 +413,7 @@ mod tests {
             policy: AgentPolicy::new(ApproveMode::Deny, vec![]),
             from_agent: true,
             origin_page: Some(url("http://a.test/start")),
+            approved: None,
             events: Vec::new(),
         };
         // Same origin hop: fine. Hop to another origin: refused and recorded.
@@ -461,6 +491,7 @@ mod tests {
             policy: AgentPolicy::new(ApproveMode::Ask, vec![]),
             from_agent: true,
             origin_page: Some(url("http://a.test/")),
+            approved: None,
             events: Vec::new(),
         };
         assert!(!guard.allow("GET", url("http://b.test/")));
@@ -468,6 +499,39 @@ mod tests {
             guard.events[0].decision,
             PolicyDecision::Denied { remembered: false }
         );
+    }
+
+    #[test]
+    fn a_redirect_within_the_approved_site_goes_on() {
+        let guard = |approved: &str, allow: Vec<String>| {
+            let mut policy = AgentPolicy::new(ApproveMode::Ask, allow);
+            policy.record_denial(&nav("http://refused.test/"));
+            HopGuard {
+                policy,
+                from_agent: true,
+                origin_page: Some(url("http://a.test/")),
+                approved: Some(url(approved)),
+                events: Vec::new(),
+            }
+        };
+        let mut b = guard("http://b.test/", vec![]);
+        for on in ["http://b.test/ko/", "https://b.test/ko/", "http://a.test/"] {
+            assert!(b.allow("GET", url(on)), "{on}");
+        }
+        assert!(b.events.is_empty());
+        for (method, off) in [
+            ("GET", "http://b.test:8080/"),
+            ("GET", "https://b.test:8443/"),
+            ("GET", "http://c.test/"),
+            ("GET", "http://refused.test/"),
+            ("POST", "http://b.test/again"),
+        ] {
+            assert!(!b.allow(method, url(off)), "{method} {off}");
+        }
+        // Not back to where all can read it, nor where it may not go.
+        assert!(!guard("https://b.test/", vec![]).allow("GET", url("http://b.test/")));
+        let only = vec!["http://b.test".to_string()];
+        assert!(!guard("http://b.test/", only).allow("GET", url("https://b.test/")));
     }
 
     #[test]

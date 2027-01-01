@@ -20,6 +20,9 @@ pub struct MenuInfo<'a> {
     pub record_failed: bool,
     /// The window's appearance setting.
     pub theme: ThemeChoice,
+    /// The person's tab in front: whether the agent can be given its address,
+    /// or why not. `None`: it is a tab of the agent's.
+    pub hand_over: Option<Result<(), &'a str>>,
     /// The mouse, for the hover wash.
     pub hover: Option<(f32, f32)>,
 }
@@ -172,6 +175,20 @@ pub fn menu(info: &MenuInfo<'_>, page_width: f32) -> Menu {
         rect,
         action: PanelAction::Window(WindowAction::ShowAllowedSites),
     });
+    if let Some(can) = info.hand_over {
+        let (why, enabled) = (can.err().unwrap_or_default(), can.is_ok());
+        let label = match enabled {
+            true => "Open this address in an agent tab",
+            false => "Open in an agent tab",
+        };
+        let rect = row(&mut commands, &mut y, label, why, enabled, None);
+        if enabled {
+            buttons.push(Button {
+                rect,
+                action: PanelAction::Control(Control::HandOver),
+            });
+        }
+    }
     rule(&mut commands, &mut y);
 
     // Record: start / stop the session log (person-only, like pause).

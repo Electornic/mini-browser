@@ -9,7 +9,7 @@
     var splice = Array.prototype.splice;
     var push = Array.prototype.push;
     var defineProperty = Object.defineProperty;
-    var create = Object.create;
+    var create = Object.create, setProto = Object.setPrototypeOf;
     var hasOwn = Object.prototype.hasOwnProperty;
     var WeakMapCtor = WeakMap;
     var weakGet = WeakMap.prototype.get;
@@ -428,7 +428,7 @@
         runPath(event, path.keys, false, path.targets);
     };
 
-    globalThis.__mb_dispatch_global = function (which, type, detail) {
+    globalThis.__mb_dispatch_global = function (which, type, detail, proto, toJSON) {
         var target = (which === 'window') ? globalThis : doc;
         var event = {
             type: type,
@@ -454,6 +454,10 @@
             for (var k in detail) {
                 if (apply(hasOwn, detail, [k])) event[k] = detail[k];
             }
+        }
+        if (proto) {
+            setProto(event, proto);
+            defineProperty(event, 'toJSON', { value: toJSON, configurable: true, writable: true });
         }
         var keys = (which === 'document' && event.bubbles) ? ['document', 'window'] : [which];
         runPath(event, keys, event.bubbles);

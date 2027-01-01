@@ -174,7 +174,8 @@ pub(super) fn minutes(d: Duration) -> String {
 fn question_card(
     commands: &mut Vec<DisplayCommand>,
     buttons: &mut Vec<Button>,
-    waiting: &Waiting,
+    // What, and whether a page asks it by itself (`PanelInfo::alone`).
+    (waiting, alone): (&Waiting, bool),
     // Its buttons take presses already (`Worker::paint_card`).
     ready: bool,
     waited: Duration,
@@ -219,7 +220,9 @@ fn question_card(
                     let shown = action.strip_prefix("Navigation to ").unwrap_or(action);
                     mono_box(c, &mut y, shown, left, inner);
                     y += 10.0;
-                    let note = if *follow_up {
+                    let note = if alone {
+                        "The page asks this by itself, not the agent. The agent waits until you answer."
+                    } else if *follow_up {
                         // (The first one did go out.)
                         "You approved the last one. The page now asks for this one too."
                     } else if action.starts_with("POST") {
@@ -246,6 +249,9 @@ fn question_card(
                             rect,
                             action: PanelAction::Answer(answer),
                         });
+                    }
+                    if alone {
+                        return y + BUTTON_HEIGHT;
                     }
                     y += BUTTON_HEIGHT + 8.0;
                     let rect = Rect {
@@ -578,8 +584,16 @@ fn away_card(
         |c, left, inner, mut y| {
             c.push(text("This tab is yours", left, y, 14.0, p::ink(), true));
             y += line_height(14.0) + 4.0;
-            let about = "The agent can't see it, or that it is open. It works in its own \
-                         tab, and waits while you are here.";
+            let about = match info.no_tab {
+                false => {
+                    "The agent can't see it, or that it is open. It works in its own \
+                     tab, and waits while you are here."
+                }
+                true => {
+                    "The agent can't see it, or that it is open. It has no tab: you \
+                     closed them. If it asks for a new one, that waits for you."
+                }
+            };
             paragraph(c, &mut y, about, left, inner, SMALL, p::muted(), 3);
             y += 6.0;
             let state = match (asks, held) {
@@ -593,6 +607,9 @@ fn away_card(
             y += line_height(BODY) + 2.0;
             if let Some(call) = held.filter(|_| !asks) {
                 mono_box(c, &mut y, call, left, inner);
+            }
+            if info.no_tab {
+                return y;
             }
             y += 8.0;
             let rect = Rect {
@@ -1115,7 +1132,7 @@ pub(super) fn panel_cards(
             y = question_card(
                 commands,
                 buttons,
-                waiting,
+                (waiting, info.alone),
                 info.card_ready,
                 info.waited,
                 left,

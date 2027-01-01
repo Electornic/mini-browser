@@ -2,6 +2,8 @@
 // window: the one it uses is the one in front, and the others run by its own
 // clock.
 
+mod messages;
+
 use mb_agent::{ApproveMode, WaitCondition};
 use mb_page::input::WindowInput;
 
@@ -526,6 +528,41 @@ fn a_redirect_refused_in_the_tab_the_agent_is_in_is_told() {
 }
 
 #[test]
+fn what_is_approved_goes_on_within_its_site() {
+    // In the page itself, a new tab and a frame.
+    for link in [
+        "<a href='$other/hop'>Go</a>",
+        "<a href='$other/hop' target=_blank>Go</a>",
+        "<iframe name=f></iframe><a href='$other/hop' target=f>Go</a>",
+    ] {
+        let pages = serve(&[
+            ("/", link),
+            ("/hop|>", "/there"),
+            ("/there", "<p>There</p>"),
+        ]);
+        let (mut b, seen) = pages.open(ApproveMode::Ask);
+        let asked = b.click(find(&seen, Role::Link, "Go")).unwrap_err();
+        assert_eq!(asked.code(), "approval_pending", "{link}");
+        let there = b.resolve_approval(true);
+        assert!(there.is_ok(), "{link}: {there:?}");
+        assert_eq!(pages.asked("GET /there"), 1, "{link}");
+    }
+}
+
+#[test]
+fn a_redirect_nobody_was_asked_about_is_not_remembered() {
+    let third = "http://127.0.0.2:9/third";
+    let pages = serve(&[("/", "<a href='$other/hop'>Go</a>"), ("/hop|>", third)]);
+    let (mut b, seen) = pages.open(ApproveMode::Ask);
+    b.click(find(&seen, Role::Link, "Go")).unwrap_err();
+    let refused = b.resolve_approval(true).unwrap_err();
+    assert_eq!(refused.code(), "approval_denied");
+    // They can say yes to it by itself.
+    let asked = b.navigate(third).unwrap_err();
+    assert_eq!(asked.code(), "approval_pending");
+}
+
+#[test]
 fn what_the_gate_refuses_keeps_nothing_else_back() {
     // A form for the page itself: the link goes.
     let pages = serve(&[
@@ -617,10 +654,7 @@ fn a_wait_is_for_the_tab_it_began_in() {
             "/",
             "<p>Finished</p><button onclick=\"window.open('/two')\">Go</button>",
         ),
-        (
-            "/two",
-            "<p>Two</p><script>setTimeout(() => window.close(), 9)</script>",
-        ),
+        ("/two", "<p>Two</p>"),
     ]);
     let (mut b, seen) = pages.open(ApproveMode::Ask);
     b.click(button(&seen)).unwrap();
@@ -1368,6 +1402,12 @@ fn a_replay_opens_the_tabs_whatever_their_opener_asks_for() {
             url: Some(url),
             opener: (number > 1).then_some(1),
             awaits: None,
+            popup: false,
+            arriving: false,
+            linked: false,
+            unheard: false,
+            name: String::new(),
+            renamed: None,
         };
         let was = mb_agent::StartTabs {
             open: vec![
@@ -1453,6 +1493,12 @@ fn a_replays_start_tabs_leave_no_refusal_behind() {
         url: Some(format!("{}{at}", pages.base)),
         opener: (number > 1).then_some(1),
         awaits: None,
+        popup: false,
+        arriving: false,
+        linked: false,
+        unheard: false,
+        name: String::new(),
+        renamed: None,
     };
     let was = mb_agent::StartTabs {
         open: vec![tab(1, "/"), tab(2, "/moved")],
@@ -1528,6 +1574,12 @@ fn a_replays_first_tab_sends_nothing_and_comes_from_nowhere() {
         site: None,
         opener: None,
         awaits: None,
+        popup: false,
+        arriving: false,
+        linked: false,
+        unheard: false,
+        name: String::new(),
+        renamed: None,
     };
     let start = |first, approve, allow_origins| {
         let mut b = AgentBrowser::new(AgentConfig {
@@ -1605,7 +1657,8 @@ fn an_emptied_tab_waits_for_the_page_that_emptied_it() {
         // (As it was when a recording began, too.)
         let was = b.start_tabs();
         assert_eq!(was.open[1].awaits, Some((vec![3], true)));
-        assert_eq!(was.open[1].opener, Some(1));
+        // (It is a popup of that one now.)
+        assert_eq!(was.open[1].opener, Some(3));
         let mut again = AgentBrowser::new(AgentConfig {
             approve: ApproveMode::Auto,
             ..AgentConfig::default()

@@ -239,6 +239,7 @@ fn the_menu_offers_appearance_and_everything_paints_in_the_theme() {
         recording: None,
         record_failed: false,
         theme: ThemeChoice::Dark,
+        hand_over: None,
         hover: None,
     };
     let dark = p::with_theme(p::Theme::Dark, || menu(&info, 900.0));
@@ -315,7 +316,10 @@ fn the_menu_offers_appearance_and_everything_paints_in_the_theme() {
     assert_eq!(label(&dark_button.1), Some(p::DARK.page));
 }
 
-fn narrow_info<'a>(timeline: &'a [TimelineEntry], waiting: Option<&'a Waiting>) -> PanelInfo<'a> {
+pub(super) fn narrow_info<'a>(
+    timeline: &'a [TimelineEntry],
+    waiting: Option<&'a Waiting>,
+) -> PanelInfo<'a> {
     PanelInfo {
         approve: ApproveMode::Ask,
         paused: None,
@@ -324,12 +328,15 @@ fn narrow_info<'a>(timeline: &'a [TimelineEntry], waiting: Option<&'a Waiting>) 
         allow_origins: &[],
         timeline,
         waiting,
+        alone: false,
         card_ready: true,
         waited: Duration::ZERO,
         page_wait: None,
         attach: None,
         copied: false,
         refusal: None,
+        status: "",
+        no_tab: false,
         recording: None,
     }
 }
@@ -378,6 +385,23 @@ fn the_bar_says_who_needs_what_and_toggles_the_sheet() {
     );
     assert!(texts(&asking).contains(&"Needs you".to_string()));
     assert!(texts(&asking).iter().any(|t| t.contains("1 approval")));
+    // What the page's own status line has no room for here, unless the person
+    // is needed.
+    let status = "not sent: POST http://127.0.0.1/";
+    for (waiting, shown) in [(None, true), (Some(&waiting), false)] {
+        let info = PanelInfo {
+            status,
+            ..narrow_info(&timeline, waiting)
+        };
+        let bar = agent_bar(&info, None, false, 480.0);
+        let there = texts(&bar).iter().any(|t| t.contains("not sent"));
+        assert_eq!(there, shown, "{:?}", texts(&bar));
+    }
+    let loaded = PanelInfo {
+        status: "loaded",
+        ..narrow_info(&timeline, None)
+    };
+    assert_eq!(texts(&agent_bar(&loaded, None, false, 480.0)), texts(&idle));
     // Orange: the person tint fills it.
     assert!(asking.commands.iter().any(|c| matches!(
         c,

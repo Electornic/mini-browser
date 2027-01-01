@@ -17,10 +17,10 @@ use mb_page::js::{FixedClock, JsOptions};
 use mb_page::net::Url;
 use mb_page::render::{DisplayCommand, FrameScene};
 use mb_page::state::policy::AgentPolicy;
-use mb_page::state::{BrowserState, Routed, Session, Shown, Tabs, agent_tab, discard};
+use mb_page::state::{BrowserState, HandOver, Routed, Session, Shown, Tabs, agent_tab, discard};
 use mb_page::view::DocumentView;
 
-use crate::browser::{AgentBrowser, AgentConfig};
+use crate::browser::{AgentBrowser, AgentConfig, TabCrash};
 
 /// The tabs, as the agent has them: the page in its own.
 pub(crate) struct AgentTabs(pub(crate) Tabs);
@@ -37,13 +37,13 @@ impl AgentTabs {
         }))
     }
 
-    /// The tab the agent works in.
+    /// The tab the agent works in, or did before the person closed them all.
     pub(crate) fn used(&self) -> u32 {
         self.0.used_tab().expect(STAYS)
     }
 }
 
-const STAYS: &str = "the agent's tab stays open";
+const STAYS: &str = "the agent has a page, if only an empty one";
 
 impl Deref for AgentTabs {
     type Target = BrowserState;
@@ -158,6 +158,26 @@ impl AgentBrowser {
         self.state.0.land_front();
     }
 
+    /// Whether the person can give the agent the address in front
+    /// (`Tabs::may_hand_over`).
+    pub fn may_hand_over(&self) -> Option<Result<(), HandOver>> {
+        self.state.0.may_hand_over()
+    }
+
+    /// They do: it opens in a new tab of the agent's, which comes to the front.
+    pub fn hand_over(&mut self, input: &mut WindowInput) -> bool {
+        let size = self.window_size();
+        let done = self.state.0.hand_over(size, input);
+        self.follow();
+        done
+    }
+
+    /// The status text of the page in front: for where the chrome has no room
+    /// for it.
+    pub fn front_status(&self) -> &str {
+        &self.state.0.front().status_text
+    }
+
     /// The person goes to the tab the agent works in, or asks them something
     /// in. (`input`: what they did besides, as for [`Self::route`].)
     pub fn show_agent_tab(&mut self, input: &mut WindowInput) {
@@ -187,19 +207,29 @@ impl AgentBrowser {
 
     /// Whether the engine panicked in the agent's page since the last call
     /// though no call of the agent's ran it: an error page is there now.
-    /// In which tab ([`Self::tab`]), and whether what waits for the person's
-    /// answer is over with it.
-    pub fn take_crash(&mut self) -> Option<(u32, bool)> {
+    pub fn take_crash(&mut self) -> Option<TabCrash> {
         let tab = self.state.0.take_agent_crash()?;
-        let asks = self.question_tab();
-        if asks.is_some_and(|asks| asks != tab) {
-            // (That goes on in its own tab.)
+        // (A page's own card tells by itself what became of it: `question_gone`.)
+        let step = self.step_tab();
+        let asks = self.pending_approval.as_ref().map(|pending| pending.tab);
+        if asks.or(step).unwrap_or(self.tab) != tab {
+            // (That goes on in its own tab, or the agent does in its.)
             self.reported.remove(&tab);
-            return Some((tab, false));
+            return Some(TabCrash {
+                tab,
+                ends_question: false,
+                was_sent: false,
+            });
         }
+        let was_sent = self.pending_approval.is_some() && self.question_was_sent();
         self.drop_question();
         self.forget_page();
-        Some((tab, true))
+        self.reported.remove(&tab);
+        Some(TabCrash {
+            tab,
+            ends_question: true,
+            was_sent,
+        })
     }
 
     /// After the frame is shown: the tabs behind get their turn.

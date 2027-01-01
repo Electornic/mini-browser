@@ -158,6 +158,10 @@ pub enum AgentError {
         call: CallWas,
         observation: Box<Observation>,
     },
+    /// The person closed all the agent's tabs.
+    NoTab {
+        call: CallWas,
+    },
     /// The agent has no tab with this number.
     NoSuchTab {
         number: u32,
@@ -189,7 +193,8 @@ impl AgentError {
             AgentError::OtherTab {
                 closed_by_person: Some(true),
                 ..
-            } => "tab_closed",
+            }
+            | AgentError::NoTab { .. } => "tab_closed",
             AgentError::OtherTab { .. } => "tab_switched",
             AgentError::NoSuchTab { .. } => "unknown_tab",
             AgentError::TabStays { .. } => "tab_stays_open",
@@ -259,6 +264,7 @@ impl AgentError {
             }
             AgentError::NothingPending => "No action is waiting for approval.".into(),
             AgentError::InvalidUrl { url } => format!("{url:?} is not a valid http(s) URL."),
+            AgentError::NoTab { .. } => NO_TAB.into(),
             AgentError::OtherTab {
                 from,
                 closed_by_person,
@@ -283,7 +289,9 @@ impl AgentError {
                 None => format!("You have no tab t{number}."),
             },
             AgentError::TabStays { number } => {
-                format!("Tab t{number} is the one you began in; it stays open.")
+                format!(
+                    "Tab t{number} stays open: it is the one you began in, or your last."
+                )
             }
             AgentError::TooManyTabs => "You have as many tabs open as you can.".into(),
         }
@@ -316,7 +324,9 @@ impl AgentError {
         }
         let hint = self.static_hint();
         match self {
-            AgentError::OtherTab { call, .. } => format!("{} {hint}", call.told()),
+            AgentError::OtherTab { call, .. } | AgentError::NoTab { call } => {
+                format!("{} {hint}", call.told())
+            }
             _ => hint.to_string(),
         }
     }
@@ -352,6 +362,7 @@ impl AgentError {
             } => {
                 "They may want you to leave that page alone: if you still need it, ask them before you open it again."
             }
+            AgentError::NoTab { .. } => NO_TAB_HINT,
             AgentError::OtherTab { .. } => {
                 "Read the observation (earlier ids are invalid) and go on from it; `tabs` with `select` goes back to a tab that is still open."
             }
@@ -432,9 +443,15 @@ pub enum CallWas {
     Waiting,
     /// It ran, and the person was to answer something for it.
     Asking,
+    /// The same, and they sent that themselves on the page.
+    Sent,
     /// It ran, and the person was doing something for it themselves.
     Theirs,
 }
+
+/// What [`AgentError::NoTab`] says, and what to do then.
+pub const NO_TAB: &str = "The person closed your tabs: you have none, and no page.";
+pub const NO_TAB_HINT: &str = "They may want you to stop: ask them. If you have to go on, `tabs` with `open` and the address asks for a new tab, which waits until they come to it.";
 
 impl CallWas {
     fn told(self) -> &'static str {
@@ -443,6 +460,9 @@ impl CallWas {
             Self::Waiting => "Your wait ended there.",
             Self::Theirs => {
                 "Your call did run, up to a step the person was doing themselves in that tab. Whether they finished it can't be seen from here: look for what came of it, or ask them. Don't simply repeat the call."
+            }
+            Self::Sent => {
+                "Your call did run, up to what the person was asked: they sent that themselves, on the page. Do not send it again."
             }
             Self::Asking => {
                 "Your call did run, up to what the person was asked: that was not sent or done. Don't simply repeat the call."

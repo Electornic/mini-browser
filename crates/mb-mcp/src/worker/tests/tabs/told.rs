@@ -377,7 +377,7 @@ fn a_step_of_theirs_in_a_tab_they_close_may_be_done() {
 }
 
 #[test]
-fn a_wait_that_ends_in_a_crash_leaves_nobody_to_ask() {
+fn a_wait_that_ends_in_a_crash_is_asked_nothing_more() {
     let two = format!(
         "<p id=p>Two</p><button onclick=\"document.getElementById('p').textContent =
             '{}'\">Boom</button>",
@@ -404,7 +404,8 @@ fn a_wait_that_ends_in_a_crash_leaves_nobody_to_ask() {
     assert!(window.reply(&mut wait).starts_with("engine_crashed"));
     window.key(TabKey::Nth(1));
     window.frames(700);
-    assert!(window.worker.browser().held_action().is_none());
+    // (It is a question of the page's own.)
+    assert!(window.worker.asks_alone());
 }
 
 #[test]
@@ -859,26 +860,36 @@ fn a_held_call_that_comes_again_is_for_the_page_it_knows_now() {
 
 #[test]
 fn what_was_not_sent_is_told_after_a_page_that_crashes_again() {
+    // (In a tab behind: in front it would have been refused in its own call's
+    // sight, or asked.)
     let bad = format!("<p>{}</p>", crashing_text());
-    let late = "<form id=f method=post action='/order'></form><script>setTimeout(() =>
-        document.getElementById('f').submit(), 800)</script>";
+    let late = "<button onclick=\"window.open('/two')\">Go</button>";
+    let two = "<a href='http://ads.test/x'>x</a><script>setTimeout(() =>
+        document.querySelector('a').click(), 1500)</script>";
     let pages = [
         ("/", "<p>Home</p>"),
         ("/bad", &*bad.leak()),
         ("/late", late),
+        ("/two", two),
     ];
     let (base, _) = serve(Box::leak(Box::new(pages)));
     let mut window = Window::with_fonts(&base, true);
+    let sites = vec![base.clone()];
+    window.worker.browser().set_allow_origins(sites);
     let url = format!("{base}/bad");
     let mut rx = window.call(Request::Navigate { url });
     assert!(window.reply(&mut rx).starts_with("engine_crashed"));
     let url = format!("{base}/late");
     let mut rx = window.call(Request::Navigate { url });
     assert!(window.reply(&mut rx).starts_with("ok"));
-    window.frames(1_500);
+    let mut rx = window.click("Go");
+    window.reply(&mut rx);
+    window.select(1);
+    window.frames(3_000);
     let mut rx = window.call(observe());
     let said = window.reply(&mut rx);
-    assert!(said.contains("dialog: not sent \"POST"), "{said}");
+    let refused = "a navigation in tab t2 was refused";
+    assert_eq!(said.matches(refused).count(), 1, "{said}");
 }
 
 #[test]
@@ -1410,6 +1421,46 @@ fn a_tab_that_crashes_behind_is_not_the_persons_doing() {
     assert!(!said.contains(THEIRS), "{said}");
     let note = "the page of this tab crashed since your last result";
     assert!(said.contains(note), "{said}");
+}
+
+#[test]
+fn a_tab_moved_under_a_card_whose_page_left_is_told_as_theirs() {
+    const HOME: &str = "<p>One</p><button onclick=\"window.open('/two', 'pay')\">First</button>
+        <form id=f method=post action='/order'></form>
+        <button onclick=\"document.getElementById('f').submit(); window.open('/four', 'pay')\">Go</button>
+        <a href='/away'>Away</a>";
+    let (base, asked) = serve(&[
+        ("/", HOME),
+        ("/two", "<p>Two</p>"),
+        ("/four", "<p>Four</p><a href='/five'>Five</a>"),
+        ("/five", "<p>Fifth</p>"),
+        ("/away|900", "<p>Gone</p>"),
+        ("/order", "<p>Ordered</p>"),
+    ]);
+    let mut window = Window::on(&base);
+    let mut rx = window.click("First");
+    window.reply(&mut rx);
+    window.select(1);
+    let mut rx = window.click("Go");
+    window.frames(1_200);
+    window.key(TabKey::Nth(2));
+    window.frames(50);
+    window.press("Five", false);
+    window.frames(300);
+    window.key(TabKey::Nth(1));
+    window.frames(50);
+    window.press("Away", false);
+    window.key(TabKey::Nth(2));
+    window.frames(1_500);
+    let said = window.reply(&mut rx);
+    assert!(said.contains("Fifth") && said.contains(THEIRS), "{said}");
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.contains("/order"))
+    );
 }
 
 #[test]
