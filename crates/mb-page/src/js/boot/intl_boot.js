@@ -179,7 +179,7 @@
             if (indexOf(s, 'e') >= 0) s = call(nToFixed, NumberCtor(s), 0);
             var dot = indexOf(s, '.');
             var int = dot < 0 ? s : slice(s, 0, dot), frac = dot < 0 ? '' : slice(s, dot + 1);
-            var sig = (int === '0' ? 0 : int.length);
+            var sig = int === '0' && x !== 0 ? 0 : int.length;
             var minFrac = o.minSig - sig;
             while (frac.length > 0 && frac.length > minFrac && slice(frac, frac.length - 1) === '0') {
                 frac = slice(frac, 0, frac.length - 1);
@@ -201,6 +201,21 @@
         while (f2.length > o.minFrac && slice(f2, f2.length - 1) === '0') f2 = slice(f2, 0, f2.length - 1);
         while (i2.length < o.minInt) i2 = '0' + i2;
         return [i2, f2];
+    }
+    // The same of a big integer, whose last digits a number would lose.
+    var BigIntCtor = g.BigInt, bValueOf = BigIntCtor.prototype.valueOf, bToString = BigIntCtor.prototype.toString;
+    function bigDigits(big, o) {
+        if (big < 0n) big = -big;
+        if (o.style === 'percent') big *= 100n;
+        var s = call(bToString, big), frac = '';
+        if (o.maxSig !== undefined && s.length > o.maxSig) {
+            var unit = 10n ** BigIntCtor(s.length - o.maxSig);
+            s = call(bToString, (big + unit / 2n) / unit * unit);
+        }
+        var fracLength = o.maxSig === undefined ? o.minFrac : o.minSig - s.length;
+        while (frac.length < fracLength) frac += '0';
+        while (s.length < o.minInt) s = '0' + s;
+        return [s, frac];
     }
     var CURRENCY_SYMBOLS = {
         USD: '$', EUR: '€', GBP: '£', JPY: '¥', KRW: '₩', CNY: 'CN¥',
@@ -273,7 +288,7 @@
         return self;
     }
     function numberParts(o, value) {
-        var x = typeof value === 'bigint' ? NumberCtor(value) : NumberCtor(value);
+        var x = NumberCtor(value);
         var parts = [];
         function add(type, v) { parts[parts.length] = { type: type, value: v }; }
         var negative = x < 0 || (x === 0 && 1 / x < 0);
@@ -281,7 +296,9 @@
         if (o.style === 'percent') mag = mag * 100;
         var compactSuffix = '';
         var digits;
-        if (isNaNNum(x)) {
+        if (typeof value === 'bigint' && o.notation !== 'compact') {
+            digits = bigDigits(value, o);
+        } else if (isNaNNum(x)) {
             digits = null;
         } else if (!isFiniteNum(mag)) {
             digits = null;
@@ -923,25 +940,18 @@
     // ---- `toLocaleString` ----------------------------------------------------
     // (QuickJS's own ones have no commas and fixed patterns. What the page
     // asks for most, no options, is made once.)
-    var nValueOf = np.valueOf, bValueOf = g.BigInt.prototype.valueOf, bToString = g.BigInt.prototype.toString;
-    var plain = nfSlots.get(new NumberFormat());
-    function numberSlots(locales, options) {
-        if (options !== undefined) return nfSlots.get(new NumberFormat(locales, options));
-        canonicalLocales(locales);
-        return plain;
+    var nValueOf = np.valueOf, plain = nfSlots.get(new NumberFormat());
+    function localeNumber(x, locales, options) {
+        var o = plain;
+        if (options !== undefined) o = nfSlots.get(new NumberFormat(locales, options));
+        else canonicalLocales(locales);
+        return joinParts(numberParts(o, x));
     }
     install(np, 'toLocaleString', function toLocaleString(locales, options) {
-        var x = call(nValueOf, this);
-        return joinParts(numberParts(numberSlots(locales, options), x));
+        return localeNumber(call(nValueOf, this), locales, options);
     });
-    install(g.BigInt.prototype, 'toLocaleString', function toLocaleString(locales, options) {
-        var x = call(bValueOf, this), o = numberSlots(locales, options);
-        if (o !== plain) return joinParts(numberParts(o, x));
-        // (As a number it would lose its last digits.)
-        var digits = call(bToString, x), minus = digits[0] === '-';
-        var groups = groupInt(minus ? slice(digits, 1) : digits, true), out = minus ? '-' : '';
-        for (var i = 0; i < groups.length; i++) out += (i ? ',' : '') + groups[i];
-        return out;
+    install(BigIntCtor.prototype, 'toLocaleString', function toLocaleString(locales, options) {
+        return localeNumber(call(bValueOf, this), locales, options);
     });
     // ECMA-402 `CreateDateTimeFormat(…, required, defaults)`: what is added
     // when the options name none of the parts the method is about.
@@ -966,13 +976,14 @@
         var usual;
         install(dp, name, { f(locales, options) {
             var t = call(getTime, this), o;
+            if (!isFiniteNum(t)) return 'Invalid Date';
             if (options === undefined) {
                 canonicalLocales(locales);
                 o = usual || (usual = slots());
             } else {
                 o = slots(locales, options);
             }
-            return isFiniteNum(t) ? joinParts(dateParts(o, t)) : 'Invalid Date';
+            return joinParts(dateParts(o, t));
         } }.f);
         defineProperty(dp[name], 'name', { value: name, configurable: true });
     }

@@ -3110,13 +3110,27 @@ fn to_locale_string_is_intls() {
               [1234, 5].toLocaleString(), d.toLocaleString('en-US', u), d.toLocaleDateString('en-US', u),\
               d.toLocaleTimeString('en-US', u), d.toLocaleDateString('en-US', t({ month: 'long', day: 'numeric' })),\
               d.toLocaleDateString('en-US', t({ hour: 'numeric' })), d.toLocaleTimeString([], t({ hour: '2-digit', minute: '2-digit' })),\
-              d.toLocaleString('en-US', t({ dateStyle: 'medium' })), new Date(NaN).toLocaleDateString(),\
+              d.toLocaleString('en-US', t({ dateStyle: 'medium' })), new Date(NaN).toLocaleDateString('en', null),\
               d.toLocaleTimeString() === new Intl.DateTimeFormat('en', { hour: 'numeric', minute: 'numeric', second: 'numeric' }).format(d)]\
              .concat(errs).join('|').replace(/\\u202f/g, ' ')"
         ),
         "\"1,234,567.891|-1,234|26%|₩39,900|1,234.50|12,345,678,901,234,567,890|1,234,5|1/2/2027, 3:04:05 PM|\
          1/2/2027|3:04:05 PM|January 2|1/2/2027, 3 PM|03:04 PM|Jan 2, 2027|Invalid Date|true|\
          1,234,567|TypeError|NaN|RangeError|TypeError\""
+    );
+    // A big integer keeps every digit, whatever the options.
+    assert_eq!(
+        run(
+            &mut b,
+            "var n = 12345678901234567890n, f = new Intl.NumberFormat('en', { style: 'currency', currency: 'USD' });\
+             [n.toLocaleString('en', {}), (-n).toLocaleString('en', { useGrouping: false }), f.format(n),\
+              n.toLocaleString('en', { maximumSignificantDigits: 3 }), 995n.toLocaleString('en', { maximumSignificantDigits: 2 }),\
+              [7n, 0n, 0, 0.5].map(function (x) { return x.toLocaleString('en', { minimumSignificantDigits: 3 }); }), 7n.toLocaleString('en', { minimumIntegerDigits: 3 }),\
+              n.toLocaleString('en', { style: 'percent' }), 0n.toLocaleString(), (10n ** 400n).toLocaleString('en', {}).length,\
+              1234567n.toLocaleString('en', { notation: 'compact' })].join('|')"
+        ),
+        "\"12,345,678,901,234,567,890|-12345678901234567890|$12,345,678,901,234,567,890.00|\
+         12,300,000,000,000,000,000|1,000|7.00,0.00,0.00,0.500|007|1,234,567,890,123,456,789,000%|0|534|1.2M\""
     );
 }
 
