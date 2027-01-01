@@ -85,8 +85,24 @@ pub fn masked(token: &str) -> String {
 
 type Body = BoxBody<Bytes, Infallible>;
 
-/// Accept connections until the listener fails; each request passes
-/// [`gate`] before reaching rmcp.
+/// The next connection. One that couldn't be taken — its client was gone
+/// again, or this program has as many files open as it may — is no end of
+/// the server, nor of the person's window in the same program.
+async fn next<T>(mut accept: impl AsyncFnMut() -> std::io::Result<T>) -> T {
+    loop {
+        match accept().await {
+            Ok(connection) => return connection,
+            Err(error) => {
+                eprintln!("[mb-mcp] http accept: {error}");
+                // (Until a file is closed it fails at once, every time.)
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
+
+/// Accept connections for good; each request passes [`gate`] before reaching
+/// rmcp.
 pub async fn serve(
     listener: tokio::net::TcpListener,
     token: String,
@@ -103,7 +119,7 @@ pub async fn serve(
     );
     let token: Arc<str> = token.into();
     loop {
-        let (stream, _) = listener.accept().await?;
+        let (stream, _) = next(async || listener.accept().await).await;
         let (service, token) = (service.clone(), token.clone());
         tokio::spawn(async move {
             let handler = hyper::service::service_fn(move |request: Request<Incoming>| {
@@ -254,5 +270,20 @@ mod tests {
         );
         assert_eq!(a.len(), 64);
         assert_ne!(a, b);
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_cannot_be_taken_does_not_end_the_server() {
+        // Code audit 2027-01: one "too many open files" ended the program, the
+        // person's window with it.
+        let mut tries = 0;
+        let taken = next(async || {
+            tries += 1;
+            match tries {
+                1..3 => Err(std::io::Error::other("too many open files")),
+                _ => Ok(tries),
+            }
+        });
+        assert_eq!(taken.await, 3);
     }
 }

@@ -15,6 +15,7 @@
     var ErrorCtor = Error;
     var TypeErrorCtor = TypeError;
     var StringCtor = String;
+    var WeakMapCtor = WeakMap, weakGet = WeakMap.prototype.get, weakSet = WeakMap.prototype.set;
 
     var collectIds = globalThis.__mb_collect;
     var treeRevision = globalThis.__mb_tree_revision;
@@ -79,9 +80,9 @@
     // spin forever. Tag-name collections key on the tree's shape, class /
     // name collections on every DOM write.
     function isIndex(key) {
-        if (typeof key !== 'string' || key === '') return false;
+        if (typeof key !== 'string') return false;
         var n = +key;
-        return n >>> 0 === n && StringCtor(n) === key && n !== 4294967295;
+        return n >>> 0 === n && '' + n === key && n !== 4294967295;
     }
 
     var collectionProto = create(Object.prototype);
@@ -100,74 +101,123 @@
         }
         return null;
     };
-    collectionProto[iteratorSymbol] = function* () {
-        for (var i = 0; i < this.length; i++) yield this[i];
-    };
+    // (The array's own ones, as WebIDL has it. They ask for `length` and the
+    // next index each time, so they go along with a live list.)
+    var arrayProto = Array.prototype;
+    collectionProto[iteratorSymbol] = arrayProto[iteratorSymbol];
     defineCtor('HTMLCollection', collectionProto);
 
     var nodeListProto = create(Object.prototype);
     nodeListProto.item = collectionProto.item;
-    nodeListProto.forEach = function (fn, thisArg) {
-        for (var i = 0; i < this.length; i++) apply(fn, thisArg, [this[i], i, this]);
-    };
+    nodeListProto.forEach = arrayProto.forEach;
     nodeListProto[iteratorSymbol] = collectionProto[iteratorSymbol];
-    nodeListProto.values = collectionProto[iteratorSymbol];
-    nodeListProto.keys = function* () { for (var i = 0; i < this.length; i++) yield i; };
-    nodeListProto.entries = function* () { for (var i = 0; i < this.length; i++) yield [i, this[i]]; };
+    nodeListProto.values = arrayProto.values;
+    nodeListProto.keys = arrayProto.keys;
+    nodeListProto.entries = arrayProto.entries;
     defineCtor('NodeList', nodeListProto);
 
+    // The handler object has the collection's root and the ids it last had.
+    // The rest is shared, between all `childNodes` too: a page reads those of
+    // every node it walks over.
+    var liveTraps = {
+        rootId: null, key: -1, list: null,
+        ids: function () {
+            var now = this.revision();
+            if (now !== this.key) {
+                this.list = collectIds(this.kind, this.rootId, this.arg);
+                this.key = now;
+            }
+            return this.list;
+        },
+        get: function (target, prop, receiver) {
+            if (prop === 'length') return this.ids().length;
+            if (isIndex(prop)) {
+                var list = this.ids(), i = +prop;
+                return i < list.length ? this.make(list[i]) : undefined;
+            }
+            if (this.named && typeof prop === 'string' && !reflectHas(target, prop)) {
+                var hit = apply(collectionProto.namedItem, receiver, [prop]);
+                if (hit !== null) return hit;
+            }
+            return reflectGet(target, prop, receiver);
+        },
+        has: function (target, prop) {
+            if (prop === 'length') return true;
+            if (isIndex(prop)) return +prop < this.ids().length;
+            return reflectHas(target, prop);
+        },
+        set: function (target, prop, value, receiver) {
+            if (prop === 'length' || isIndex(prop)) return true;
+            return reflectSet(target, prop, value, receiver);
+        },
+        ownKeys: function (target) {
+            var keys = [], n = this.ids().length;
+            for (var i = 0; i < n; i++) apply(push, keys, [StringCtor(i)]);
+            var own = reflectOwnKeys(target);
+            for (var j = 0; j < own.length; j++) apply(push, keys, [own[j]]);
+            return keys;
+        },
+        getOwnPropertyDescriptor: function (target, prop) {
+            if (isIndex(prop)) {
+                var list = this.ids(), i = +prop;
+                if (i >= list.length) return undefined;
+                return {
+                    value: this.make(list[i]), writable: false,
+                    enumerable: true, configurable: true,
+                };
+            }
+            return reflectGetOwn(target, prop);
+        },
+    };
+
+    function trapsFor(kind, arg, proto, revision) {
+        var traps = create(liveTraps);
+        traps.kind = kind;
+        traps.arg = arg;
+        traps.revision = revision;
+        traps.named = proto === collectionProto;
+        traps.make = kind === CHILD_NODES ? makeNode : makeElement;
+        return traps;
+    }
+
     function liveCollection(kind, rootId, arg, proto, revision) {
-        var key = -1, ids = [];
-        function current() {
-            var now = revision();
-            if (now !== key) { ids = collectIds(kind, rootId, arg); key = now; }
-            return ids;
-        }
-        var named = proto === collectionProto;
-        return new ProxyCtor(create(proto), {
-            get: function (target, prop, receiver) {
-                if (prop === 'length') return current().length;
-                if (isIndex(prop)) {
-                    var list = current(), i = +prop;
-                    return i < list.length ? makeElement(list[i]) : undefined;
-                }
-                if (named && typeof prop === 'string' && !reflectHas(target, prop)) {
-                    var hit = apply(collectionProto.namedItem, receiver, [prop]);
-                    if (hit !== null) return hit;
-                }
-                return reflectGet(target, prop, receiver);
-            },
-            has: function (target, prop) {
-                if (prop === 'length') return true;
-                if (isIndex(prop)) return +prop < current().length;
-                return reflectHas(target, prop);
-            },
-            set: function (target, prop, value, receiver) {
-                if (prop === 'length' || isIndex(prop)) return true;
-                return reflectSet(target, prop, value, receiver);
-            },
-            ownKeys: function (target) {
-                var keys = [], n = current().length;
-                for (var i = 0; i < n; i++) apply(push, keys, [StringCtor(i)]);
-                var own = reflectOwnKeys(target);
-                for (var j = 0; j < own.length; j++) apply(push, keys, [own[j]]);
-                return keys;
-            },
-            getOwnPropertyDescriptor: function (target, prop) {
-                if (isIndex(prop)) {
-                    var list = current(), i = +prop;
-                    if (i >= list.length) return undefined;
-                    return {
-                        value: makeElement(list[i]), writable: false,
-                        enumerable: true, configurable: true,
-                    };
-                }
-                return reflectGetOwn(target, prop);
-            },
-        });
+        var handler = trapsFor(kind, arg, proto, revision);
+        handler.rootId = rootId;
+        return new ProxyCtor(create(proto), handler);
     }
 
     var BY_TAG = 0, BY_CLASS = 1, BY_NAME = 2;
+    var CHILD_ELEMENTS = 4, CHILD_NODES = 5;
+
+    // `childNodes` and `children`, the same object at every read. A page
+    // empties a node with `while (kids.length) kids[0].remove()`.
+    function defineChildren(proto, name, kind, listProto) {
+        var lists = new WeakMapCtor();
+        var traps = trapsFor(kind, '', listProto, treeRevision);
+        defineProperty(proto, name, {
+            get: function () {
+                var list = apply(weakGet, lists, [this]);
+                if (list === undefined) {
+                    var handler = create(traps);
+                    handler.rootId = this._nodeId;
+                    list = new ProxyCtor(create(listProto), handler);
+                    apply(weakSet, lists, [this, list]);
+                }
+                return list;
+            },
+            configurable: true, enumerable: true,
+        });
+    }
+    defineChildren(globalThis.Node.prototype, 'childNodes', CHILD_NODES, nodeListProto);
+    // (Texts and comments share one: they have none, and are half of a page.)
+    var noNodes = liveCollection(CHILD_NODES, null, '', nodeListProto, function () { return 0; });
+    defineProperty(charProto, 'childNodes', {
+        get: function () { return noNodes; },
+        configurable: true, enumerable: true,
+    });
+    defineChildren(htmlProto, 'children', CHILD_ELEMENTS, collectionProto);
+    defineChildren(fragProto, 'children', CHILD_ELEMENTS, collectionProto);
+
     function byTag(rootId, name) {
         return liveCollection(BY_TAG, rootId, StringCtor(name), collectionProto, treeRevision);
     }

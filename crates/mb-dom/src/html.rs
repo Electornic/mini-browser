@@ -260,8 +260,9 @@ fn build_into_arena(document: &mut Document, handle: &Handle) -> Option<NodeId> 
 /// A `<template>`'s parsed content (html5ever's `template_contents`) goes
 /// into a fresh `DocumentFragment` recorded as its content
 /// ([`Document::set_template_content`]); the template element itself has
-/// no children (compat round 6 1b). Content nodes count from the fragment
-/// (a root, depth 1).
+/// no children (compat round 6 1b). The fragment counts as one level below
+/// the template; past the cap the content is dropped, not flattened: it
+/// would be live outside of the template.
 ///
 /// Iterative, and depth-capped at [`MAX_DOM_DEPTH`]: the children of a node
 /// at the cap are attached to that node's parent instead, right after it
@@ -311,7 +312,9 @@ fn build_nodes(
         {
             let fragment = document.create_fragment();
             document.set_template_content(id, fragment);
-            push_children(&mut stack, contents, Some(fragment), 2);
+            if depth + 2 <= MAX_DOM_DEPTH {
+                push_children(&mut stack, contents, Some(fragment), depth + 2);
+            }
         }
         if depth < MAX_DOM_DEPTH {
             push_children(&mut stack, &handle, Some(id), depth + 1);

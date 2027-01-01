@@ -293,6 +293,8 @@ pub struct Document {
     /// lazily by [`Self::ensure_template_content`]; follows tombstoning and
     /// deep clones.
     template_contents: BTreeMap<NodeId, NodeId>,
+    /// The other way round: content fragment → its `<template>`.
+    template_hosts: BTreeMap<NodeId, NodeId>,
     /// Host → its shadow root, and root → host ([`Self::attach_shadow`]).
     /// Follow tombstoning; never cloned (DOM `clonable` defaults to false).
     shadow_roots: BTreeMap<NodeId, ShadowRoot>,
@@ -750,17 +752,26 @@ impl Document {
         self.settle_apart(apart);
     }
 
+    /// The parent, or from a shadow root or a `<template>`'s content its
+    /// host (DOM "host-including" ancestry).
+    fn host_including_parent(&self, id: NodeId) -> Option<NodeId> {
+        self.shadow_including_parent(id)
+            .or_else(|| self.template_hosts.get(&id).copied())
+    }
+
     /// The depth of `id` in its tree (attached or detached): 1 for a root.
-    /// Walks up — at most [`MAX_DOM_DEPTH`] steps while the cap holds.
+    /// Walks up — at most [`MAX_DOM_DEPTH`] steps while the cap holds —
+    /// through a shadow root or a `<template>`'s content to its host too:
+    /// what walks a tree down goes into those.
     pub fn depth(&self, id: NodeId) -> usize {
         let mut depth = 1;
-        let mut current = self.get(id).and_then(|n| n.parent);
+        let mut current = self.host_including_parent(id);
         while let Some(node) = current {
             depth += 1;
             if depth > self.nodes.len() {
                 break; // a cycle; can't happen through the checked methods
             }
-            current = self.get(node).and_then(|n| n.parent);
+            current = self.host_including_parent(node);
         }
         depth
     }
@@ -783,8 +794,8 @@ impl Document {
 
     /// Whether `child` may become a child of `parent`: not a cycle, and
     /// `depth(parent) + height(child) <= MAX_DOM_DEPTH` — both counted
-    /// across shadow boundaries (a root sits one level below its host, 4a). Moving a subtree
-    /// moves every descendant, so the subtree's height counts, not just the
+    /// from a shadow root or a `<template>`'s content on to its host, one
+    /// level up. Moving a subtree moves every descendant, so the subtree's height counts, not just the
     /// node. Cost: the walk up from `parent` (≤ the cap) plus a walk of
     /// `child`'s subtree, cut off as soon as it is too tall — O(1) for the
     /// common leaf / new node.
@@ -805,27 +816,7 @@ impl Document {
             if parent_depth > self.nodes.len() {
                 return Err(TreeError::Cycle);
             }
-            // Through a shadow root to its host (4a): a shadow tree renders
-            // under its host, so the cap counts root → host.
-            current = self.shadow_including_parent(node);
-        }
-        // DOM's "host-including inclusive ancestor": a host can't go into
-        // its own shadow tree.
-        let mut current = self.tree_root(parent).and_then(|r| self.shadow_host(r));
-        let mut steps = 0;
-        while let Some(host) = current {
-            steps += 1;
-            if steps > self.nodes.len() {
-                return Err(TreeError::Cycle);
-            }
-            let mut node = Some(host);
-            while let Some(n) = node {
-                if n == child {
-                    return Err(TreeError::Cycle);
-                }
-                node = self.get(n).and_then(|d| d.parent);
-            }
-            current = self.tree_root(host).and_then(|r| self.shadow_host(r));
+            current = self.host_including_parent(node);
         }
         // Room left below `parent`: `child` sits at parent_depth + 1.
         let room = MAX_DOM_DEPTH.saturating_sub(parent_depth);
@@ -847,9 +838,15 @@ impl Document {
             if let Some(data) = self.get(node) {
                 stack.extend(data.children.iter().map(|c| (*c, level + 1)));
             }
-            // A host's shadow tree hangs one level below it (4a).
+            // A host's shadow tree hangs one level below it (4a), and so does a
+            // `<template>`'s content. (An empty one holds nothing that is too
+            // deep.)
             if let Some(shadow) = self.shadow_roots.get(&node) {
                 stack.push((shadow.root, level + 1));
+            }
+            let content = self.template_content(node);
+            if let Some(content) = content.and_then(|content| self.get(content)) {
+                stack.extend(content.children.iter().map(|c| (*c, level + 2)));
             }
         }
         false
@@ -914,9 +911,7 @@ impl Document {
     /// `id` is some `<template>`'s content fragment (its nodes are inert —
     /// `js/images.rs` loads no image in one).
     pub fn is_template_content(&self, id: NodeId) -> bool {
-        self.template_contents
-            .values()
-            .any(|&content| content == id)
+        self.template_hosts.contains_key(&id)
     }
 
     pub fn template_content(&self, template: NodeId) -> Option<NodeId> {
@@ -934,13 +929,14 @@ impl Document {
             return Some(content);
         }
         let content = self.create_fragment();
-        self.template_contents.insert(id, content);
+        self.set_template_content(id, content);
         Some(content)
     }
 
     /// Make `content` (a fragment) `template`'s content — the parser.
     pub fn set_template_content(&mut self, template: NodeId, content: NodeId) {
         self.template_contents.insert(template, content);
+        self.template_hosts.insert(content, template);
     }
 
     /// DOM `attachShadow`: give `host` a new, empty shadow root. From then
@@ -1051,6 +1047,9 @@ impl Document {
         };
         for child in children {
             self.tombstone_subtree(child);
+        }
+        if let Some(template) = self.template_hosts.remove(&id) {
+            self.template_contents.remove(&template);
         }
         if let Some(content) = self.template_contents.remove(&id) {
             self.tombstone_subtree(content);
@@ -1341,7 +1340,7 @@ impl Document {
             && let Some(content) = self.template_content(id)
             && let Some(content_clone) = self.clone_node(content, true)
         {
-            self.template_contents.insert(new_id, content_clone);
+            self.set_template_content(new_id, content_clone);
         }
         Some(new_id)
     }
@@ -1952,5 +1951,39 @@ mod tests {
         assert!(doc.replace_child(parent, b, b).is_ok());
         assert_eq!(doc.get(parent).unwrap().children, vec![a, b]);
         assert!(doc.get(b).is_some(), "not tombstoned");
+    }
+
+    #[test]
+    fn what_is_in_templates_counts_as_deep_and_holds_no_host_of_its_own() {
+        // Code audit 2027-01: each `<template>`'s content counted from 1, so a
+        // script could nest them without end. What walks a tree down goes into
+        // them: cloning, freeing or serialising 15,000 ended the program.
+        let mut doc = Document::new();
+        let outer = doc.create_element("template", AttrMap::new());
+        let (mut at, mut levels) = (outer, 1);
+        loop {
+            let content = doc.ensure_template_content(at).unwrap();
+            let next = doc.create_element("template", AttrMap::new());
+            match doc.append_child(content, next) {
+                Ok(()) => (at, levels) = (next, levels + 1),
+                Err(error) => break assert_eq!(error, TreeError::TooDeep),
+            }
+        }
+        assert_eq!(levels, MAX_DOM_DEPTH / 2);
+        // And what is in them counts where the whole goes.
+        let div = doc.create_element("div", AttrMap::new());
+        let holder = doc.create_element("div", AttrMap::new());
+        doc.append_child(div, holder).unwrap();
+        assert_eq!(doc.append_child(holder, outer), Err(TreeError::TooDeep));
+
+        let template = doc.create_element("template", AttrMap::new());
+        let content = doc.ensure_template_content(template).unwrap();
+        let inner = doc.create_element("p", AttrMap::new());
+        doc.append_child(content, inner).unwrap();
+        assert_eq!(doc.append_child(inner, template), Err(TreeError::Cycle));
+        assert_eq!(doc.append_child(content, template), Err(TreeError::Cycle));
+        assert!(doc.is_template_content(content));
+        doc.tombstone_subtree(template);
+        assert!(!doc.is_template_content(content));
     }
 }

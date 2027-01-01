@@ -15,7 +15,7 @@
 
 ### 평탄 트리 — 새 걷기는 `flat_children`/`flat_parent` (호환성 6차 4a·4b)
 - 아레나는 DOM 을 쓴 그대로 둔다: host 의 light 자식은 여전히 `children`, shadow root 는 부모 없는 조각(`Document::shadow_root(host)`). **그려지고 관찰되고 눌리는 것은 평탄 트리**다 — host 의 평탄 자식 = shadow root 의 자식, `<slot>` 의 평탄 자식 = 배정된 노드(없으면 자기 자식 = 대체 내용), 어느 슬롯도 안 받은 light 자식은 평탄 트리에 없다. 스타일 걷기·관찰 색인·활성화·링크 판정·히트 사슬·`inert`/`aria-hidden`/`lang`·포커스 순서가 모두 `Document::flat_children`/`flat_parent` 를 쓴다. **화면·입력·관찰에 닿는 새 걷기는 `node.children`/`node.parent` 가 아니라 이 둘을 쓸 것** — 안 그러면 shadow 안이 안 보이거나 안 붙은 light 자식이 보인다.
-- "붙어 있음"은 shadow-including(`Document::is_connected` — shadow root → host 를 건넘), 깊이 상한(`MAX_DOM_DEPTH`)도 root → host 를 건너 센다. 평탄 걷기는 `MAX_FLAT_DEPTH`(= `MAX_DOM_DEPTH + 32`)에서 멈춘다(슬롯을 거치면 DOM 깊이보다 깊어질 수 있다).
+- "붙어 있음"은 shadow-including(`Document::is_connected` — shadow root → host 를 건넘), 깊이 상한(`MAX_DOM_DEPTH`)도 root → host 를 건너 센다. `<template>` 의 내용도 그 템플릿의 한 단계 아래다(2027-01-01 전수 점검 A2: 따로 세던 때에는 스크립트가 템플릿을 끝없이 겹쳤고, 복제·해제·직렬화가 그 안으로 내려가다 스택이 넘쳐 프로그램이 꺼졌다). 안으로 내려가는 걷기를 새로 만들면 `host_including_parent` 로 셀 수 있는 곳만 내려갈 것. 평탄 걷기는 `MAX_FLAT_DEPTH`(= `MAX_DOM_DEPTH + 32`)에서 멈춘다(슬롯을 거치면 DOM 깊이보다 깊어질 수 있다).
 - 슬롯 배정은 `revision` 마다 한 번(모든 host 를 한꺼번에) 메모 — 속성을 `element_data_mut` 로 바꾸면 `touch()` 를 불러야 배정이 다시 계산된다.
 - `id`·`label for` 는 **트리 범위별**(mb-agent `DomIndex::by_id_attr`·`label_for`) — shadow 안 `id="input"` 과 문서의 `id="input"` 은 다른 것.
 - 이벤트 경로는 `Document::event_path`(슬롯 → shadow root → host, `composed` 가 아니면 대상 자신의 root 에서 멈춤, 항목마다 다시 겨눈 대상). JS 디스패처의 모든 진입점(`__mb_dispatch_chain`·`__mb_fire_internal`·`dispatchEvent`)이 이것을 쓴다 — 새 진입점도 `pathOf` 를 거칠 것.
