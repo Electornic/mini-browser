@@ -29,7 +29,7 @@
     var makeElement = globalThis.__mb_make_element;
     var reportError = globalThis.__mb_report_error;
     // Round 6 P2: reactions run under the script that defined the element.
-    var survey = globalThis.__mb_survey;
+    var survey = globalThis.__mb_survey, stops = globalThis.__mb_stops;
     var doc = globalThis.document;
 
     function domError(name, message) {
@@ -107,14 +107,18 @@
         rec.state = 'custom';
         definedHook(id);
         // Reactions queued by the upgrade, in order.
-        for (var i = 0; i < def.observed.length; i++) {
-            var v = getAttr(id, def.observed[i]);
-            if (v != null) call(def, el, 'attributeChangedCallback', [def.observed[i], null, v]);
-        }
-        if (connectedHook(id)) {
-            rec.connected = true;
-            call(def, el, 'connectedCallback', []);
-        }
+        var reactions = [];
+        for (var i = 0; i < def.observed.length; i++) apply(push, reactions, [def.observed[i]]);
+        apply(push, reactions, [null]);
+        stops.each(reactions, function (name) {
+            if (name !== null) {
+                var v = getAttr(id, name);
+                if (v != null) call(def, el, 'attributeChangedCallback', [name, null, v]);
+            } else if (connectedHook(id) && !rec.connected) {
+                rec.connected = true;
+                call(def, el, 'connectedCallback', []);
+            }
+        });
     }
 
     function tryUpgrade(id, needConnected) {
@@ -179,18 +183,17 @@
     }
     function settle(ids) {
         var seen = create(null);
-        for (var i = 0; i < ids.length; i++) {
-            var id = ids[i];
-            if (seen[id]) continue;
+        stops.each(ids, function (id) {
+            if (seen[id]) return;
             seen[id] = true;
             var rec = apply(mapGet, records, [id]);
-            if (!rec || rec.state === 'undefined') { tryUpgrade(id, true); continue; }
-            if (rec.state !== 'custom') continue;
+            if (!rec || rec.state === 'undefined') { tryUpgrade(id, true); return; }
+            if (rec.state !== 'custom') return;
             var now = connectedHook(id);
-            if (now === rec.connected) continue;
+            if (now === rec.connected) return;
             rec.connected = now;
             call(rec.def, makeElement(id), now ? 'connectedCallback' : 'disconnectedCallback', []);
-        }
+        });
     }
     // `roots(self, args)` → the nodes whose subtrees the call may move.
     function wrapTree(proto, name, roots) {
@@ -514,6 +517,19 @@
     function CustomElementRegistry() { throw new TypeErrorCtor('Illegal constructor'); }
     var registry = create(CustomElementRegistry.prototype);
     var defining = false;
+    function settleWaiting(name) {
+        var resolvers = waiting[name];
+        if (!resolvers) return;
+        delete waiting[name];
+        for (var r = 0; r < resolvers.length; r++) resolvers[r](byName[name].ctor);
+    }
+    stops.onStop(function () {
+        defining = false;
+        for (var name in byName) {
+            byName[name].construction.length = 0;
+            settleWaiting(name);
+        }
+    });
     CustomElementRegistry.prototype.define = function (name, ctor, options) {
         name = StringCtor(name);
         if (typeof ctor !== 'function' || ctor.prototype === undefined) {
@@ -565,16 +581,11 @@
         // Upgrade the connected elements of this name, in document order,
         // before returning.
         if (!extendsName) {
-            var ids = documentHook();
-            for (var j = 0; j < ids.length; j++) {
-                if (localNameOf(ids[j]) === name) tryUpgrade(ids[j], true);
-            }
+            stops.each(documentHook(), function (id) {
+                if (localNameOf(id) === name) tryUpgrade(id, true);
+            });
         }
-        var resolvers = waiting[name];
-        if (resolvers) {
-            delete waiting[name];
-            for (var r = 0; r < resolvers.length; r++) resolvers[r](ctor);
-        }
+        settleWaiting(name);
     };
     CustomElementRegistry.prototype.get = function (name) {
         var def = byName[StringCtor(name)];
@@ -597,8 +608,7 @@
     };
     CustomElementRegistry.prototype.upgrade = function (root) {
         if (!root || typeof root._nodeId !== 'number') return;
-        var ids = subtreeHook(root._nodeId);
-        for (var i = 0; i < ids.length; i++) tryUpgrade(ids[i], false);
+        stops.each(subtreeHook(root._nodeId), function (id) { tryUpgrade(id, false); });
     };
     // `document.write` (10th survey A6): the host put these subtrees in
     // without a tree method — upgrade and connect what is in them, as the

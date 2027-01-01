@@ -192,7 +192,9 @@ fn card(worker: &mut Worker, site: &Site) -> String {
 /// Of what a page asked for, `/next` went out, and nothing besides. In a new
 /// tab: the page stays, and what it sends itself goes as well.
 fn goes(seen: &[String], new_tab: bool) -> bool {
-    let next = |asked: &String| asked.starts_with("GET") && asked.ends_with(" /next");
+    let next = |asked: &String| {
+        asked.starts_with("GET") && asked.trim_end_matches('?').ends_with(" /next")
+    };
     seen.iter().any(next) && (new_tab || seen.len() == 1)
 }
 

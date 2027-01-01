@@ -1,4 +1,10 @@
+use std::time::Instant;
+
+use super::limits::MAX_DRAIN;
 use super::*;
+
+/// How often what a stopped script left half done is gone at.
+const MAX_PUT_RIGHT: u32 = 3;
 
 /// Jobs one microtask checkpoint may run (compat round 6 D11): a promise
 /// or MutationObserver loop that never empties the queue stops here, and
@@ -122,7 +128,7 @@ impl JsRuntime {
         let previous = self.current_script.replace(None);
         let document_url = self.location_url.borrow().clone();
         survey::enter_script(script.label());
-        let outcome = self.context.with(|ctx| {
+        let outcome = self.with_page(|ctx| {
             let promise = match script {
                 ModuleScript::External { body: None, .. } => return Err(None),
                 ModuleScript::External {
@@ -187,14 +193,14 @@ impl JsRuntime {
     /// map (compat round 5 3d).
     pub(crate) fn register_import_map(&self, text: &str) {
         let document_url = self.location_url.borrow().clone();
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             modules::register_import_map(&ctx, &self.modules, text, &document_url);
         });
     }
 
     /// Fire `load` (`ok`) or `error` at a script element, then drain.
     pub(crate) fn settle_script(&mut self, node: NodeId, ok: bool) {
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             if let Ok(settled) = ctx.globals().get::<_, Function<'_>>("__mb_script_settled") {
                 let _ = crate::js::survey_hooks::keep_stop(
                     &ctx,
@@ -205,6 +211,41 @@ impl JsRuntime {
         self.drain_pending_jobs();
     }
 
+    /// Until when to wait for what is out, where the host waits at all.
+    fn waits_until(&self) -> Option<Instant> {
+        let waits = self.wait_for_downloads.get();
+        waits.then(|| self.patience.until()).flatten()
+    }
+
+    /// Every call into the page's scripts: what one that was stopped left
+    /// half done is put right before anything else runs.
+    pub(super) fn with_page<R>(&self, call: impl FnOnce(rquickjs::Ctx<'_>) -> R) -> R {
+        let result = self.context.with(call);
+        self.after_a_stop();
+        result
+    }
+
+    /// Put right what a stopped script left as it was (`limits.rs`): none of
+    /// its `finally` blocks ran, nor the engine's own around it.
+    fn after_a_stop(&self) {
+        // (That can come to the page's own code: a promise asks what it is
+        // given for its `then`. So it may be stopped too, and goes on with
+        // the rest, but not forever.)
+        for _ in 0..MAX_PUT_RIGHT {
+            if !self.script_limit.take_stopped() {
+                return;
+            }
+            survey::no_script_runs();
+            self.context.with(|ctx| {
+                if let Ok(hook) = ctx.globals().get::<_, Function<'_>>("__mb_after_stop") {
+                    let _ = hook.call::<_, ()>(()).catch(&ctx);
+                }
+            });
+        }
+        self.script_limit.take_stopped();
+        survey::no_script_runs();
+    }
+
     /// Hand finished `fetch()` / async XHR requests back to the page
     /// (compat round 7 4c — `requests.rs`): every one in flight, waiting,
     /// unless the shell said not to wait. Returns whether any settled.
@@ -212,16 +253,17 @@ impl JsRuntime {
         if !self.requests.borrow().has_inflight() {
             return false;
         }
-        let finished = self
-            .requests
-            .borrow_mut()
-            .take_finished(self.wait_for_downloads.get());
+        let until = self.waits_until();
+        let finished = self.requests.borrow_mut().take_finished(until);
+        if until.is_some() {
+            self.patience.waited();
+        }
         if finished.is_empty() {
             return false;
         }
         for (id, answer) in finished {
             let (response, error) = requests::settle_args(answer);
-            self.context.with(|ctx| {
+            self.with_page(|ctx| {
                 if let Ok(settle) = ctx.globals().get::<_, Function<'_>>("__mb_net_settle") {
                     let _ = crate::js::survey_hooks::keep_stop(
                         &ctx,
@@ -242,7 +284,7 @@ impl JsRuntime {
     /// [`Self::drain_pending_jobs`] loop, never from inside a JS call.
     fn run_script_tasks(&mut self) -> bool {
         let mut tasks = self.dynamic_scripts.borrow_mut().take_tasks();
-        if !self.wait_for_downloads.get() {
+        if self.waits_until().is_none() {
             // The shell (compat round 7 4b): run the ones whose bodies are
             // here, in order, up to the first still downloading; that one
             // and the rest wait for a later frame.
@@ -286,7 +328,7 @@ impl JsRuntime {
                     }
                 };
                 if !ok || task.external {
-                    self.context.with(|ctx| {
+                    self.with_page(|ctx| {
                         if let Ok(settled) =
                             ctx.globals().get::<_, Function<'_>>("__mb_script_settled")
                         {
@@ -329,7 +371,7 @@ impl JsRuntime {
                     }
                 }
             }
-            self.context.with(|ctx| {
+            self.with_page(|ctx| {
                 if let Ok(settled) = ctx.globals().get::<_, Function<'_>>("__mb_script_settled") {
                     let _ = crate::js::survey_hooks::keep_stop(
                         &ctx,
@@ -347,7 +389,7 @@ impl JsRuntime {
     /// Returns whether any fired.
     fn run_image_tasks(&mut self) -> bool {
         self.refresh_images();
-        self.images.borrow_mut().poll(self.wait_for_downloads.get());
+        self.images.borrow_mut().poll(self.waits_until());
         // The ones queued now (handlers may queue more: the next turn of
         // the loop takes those).
         let queued = self.images.borrow().queued_events();
@@ -361,7 +403,7 @@ impl JsRuntime {
             let Some(task) = self.images.borrow_mut().next_event() else {
                 break;
             };
-            self.context.with(|ctx| {
+            self.with_page(|ctx| {
                 let globals = ctx.globals();
                 let _ = match task {
                     images::ImageTask::Settled {
@@ -396,7 +438,7 @@ impl JsRuntime {
         source: &str,
         options: EvalOptions,
     ) -> Result<String, CaughtMessage> {
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             let value: Value = ctx
                 .eval_with_options::<Value, _>(source.as_bytes().to_vec(), options)
                 .catch(&ctx)
@@ -423,6 +465,8 @@ impl JsRuntime {
         let mut progress = false;
         let mut jobs = 0;
         let mut slot_rounds = 0;
+        // All of them together are a run, or a part of the script's they end.
+        let ends_run = limits::begin_run_if_none();
         loop {
             match self.runtime.execute_pending_job() {
                 Ok(true) => {
@@ -453,7 +497,7 @@ impl JsRuntime {
                     // A job that ended in an exception nothing could catch
                     // (`MB_JS_STOP_AT_CHECK`): its "Uncaught" line says
                     // where.
-                    let caught = self.context.with(|ctx| {
+                    let caught = self.with_page(|ctx| {
                         format_caught_error(CaughtError::from_error(
                             &ctx,
                             rquickjs::Error::Exception,
@@ -462,9 +506,14 @@ impl JsRuntime {
                     if caught.stack.is_some() {
                         self.report_host_call_failure(caught);
                     }
+                    // (The jobs after it have their turn in the next frame.)
+                    self.microtasks_left.set(self.runtime.is_job_pending());
                     break;
                 }
             }
+        }
+        if ends_run {
+            limits::end_run();
         }
         progress
     }
@@ -505,13 +554,10 @@ impl JsRuntime {
         if changed.is_empty() {
             return false;
         }
-        self.context.with(|ctx| {
-            if let Ok(fire) = ctx.globals().get::<_, Function<'_>>("__mb_fire_slotchange") {
-                for slot in &changed {
-                    let _ = crate::js::survey_hooks::keep_stop(&ctx, fire.call::<_, ()>((*slot,)));
-                }
-            }
-        });
+        // (A call each: the one after one that was stopped has its own time.)
+        for slot in changed {
+            self.call_hook("__mb_fire_slotchange", (slot,));
+        }
         true
     }
 
@@ -546,10 +592,16 @@ impl JsRuntime {
     }
 
     fn drain_pending_jobs_inner(&mut self) {
-        self.report_kept_stops();
+        self.patience.begin();
+        let started = Instant::now();
         let mut iterations = 0;
         loop {
             self.report_kept_stops();
+            // (Counted or not: 1,024 turns of a slow timer are half an hour.)
+            if iterations > 0 && started.elapsed() > MAX_DRAIN {
+                page_log!("[jobs] gave up draining after {MAX_DRAIN:?}");
+                break;
+            }
             iterations += 1;
             // Microtasks first. At the job cap the rest waits for the
             // next frame (D11) — no timers or tasks after it either.
@@ -570,7 +622,7 @@ impl JsRuntime {
                 continue;
             }
             // Then any due timers.
-            let timers_fired: u32 = match self.context.with(|ctx| {
+            let timers_fired: u32 = match self.with_page(|ctx| {
                 let runner: Function<'_> = match ctx.globals().get("__mb_run_timers") {
                     Ok(f) => f,
                     Err(_) => return Ok(0),
@@ -619,7 +671,7 @@ impl JsRuntime {
     /// drain after the snapshot completes.
     pub fn run_animation_frame_callbacks(&mut self) {
         let timestamp = self.clock.now_ms() as f64;
-        let failed = self.context.with(|ctx| {
+        let failed = self.with_page(|ctx| {
             let runner: Function<'_> = match ctx.globals().get("__mb_run_raf") {
                 Ok(f) => f,
                 Err(_) => return None,

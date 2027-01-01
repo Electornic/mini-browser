@@ -258,8 +258,8 @@ impl<'a> selectors::Element for MatchingElement<'a> {
                 Self::ancestor_chain_engaged(self.doc, self.state.focus, self.id)
             }
             NonTSPseudoClass::Checked => self.is_checked(elem),
-            NonTSPseudoClass::Disabled => is_form_control(elem) && self.is_disabled(elem),
-            NonTSPseudoClass::Enabled => is_form_control(elem) && !self.is_disabled(elem),
+            NonTSPseudoClass::Disabled => self.doc.is_disabled(self.id),
+            NonTSPseudoClass::Enabled => is_form_control(elem) && !self.doc.is_disabled(self.id),
             // Without a visited set we treat every `<a href>` as unvisited
             // (the fresh-eyes default), which mirrors what the previous
             // hand-rolled matcher exposed.
@@ -663,25 +663,6 @@ impl MatchingElement<'_> {
         }
     }
 
-    /// `disabled` on the control, or inside a `<fieldset disabled>` (the
-    /// spec's exception for the fieldset's first `<legend>` is not
-    /// modelled).
-    fn is_disabled(&self, elem: &ElementData) -> bool {
-        if elem.attributes.contains_key("disabled") {
-            return true;
-        }
-        let mut cur = self.parent_id();
-        while let Some(id) = cur {
-            if self.doc.element_data(id).is_some_and(|e| {
-                e.tag_name.eq_ignore_ascii_case("fieldset") && e.attributes.contains_key("disabled")
-            }) {
-                return true;
-            }
-            cur = self.doc.get(id).and_then(|n| n.parent);
-        }
-        false
-    }
-
     /// A control's current value (this engine keeps it in `value`); a
     /// `<textarea>` without one shows its text.
     fn current_value(&self, elem: &ElementData) -> String {
@@ -701,7 +682,7 @@ impl MatchingElement<'_> {
                 TEXT_INPUTS.contains(&t.as_str()) || DATE_INPUTS.contains(&t.as_str())
             });
         if control {
-            return !elem.attributes.contains_key("readonly") && !self.is_disabled(elem);
+            return !elem.attributes.contains_key("readonly") && !self.doc.is_disabled(self.id);
         }
         let mut cur = Some(self.id);
         while let Some(id) = cur {
@@ -776,7 +757,7 @@ impl MatchingElement<'_> {
     /// an unchecked checkbox, a radio group with nothing checked — among
     /// candidates for validation (not disabled, not `readonly`).
     fn is_invalid(&self, elem: &ElementData) -> bool {
-        if !elem.attributes.contains_key("required") || self.is_disabled(elem) {
+        if !elem.attributes.contains_key("required") || self.doc.is_disabled(self.id) {
             return false;
         }
         let textarea = elem.tag_name.eq_ignore_ascii_case("textarea");

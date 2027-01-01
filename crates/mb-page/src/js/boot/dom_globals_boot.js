@@ -164,7 +164,7 @@
             this.defaultPrevented = false;
             this.target = null;
             this.currentTarget = null;
-            this.timeStamp = 0;
+            this.timeStamp = globalThis.__mb_elapsed();
             this.eventPhase = 0;
         };
         globalThis.Event.prototype.constructor = globalThis.Event;

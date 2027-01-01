@@ -30,7 +30,7 @@ fn walk_form_subtree(
     };
     if let NodeType::Element(elem) = &node.node_type
         && Some(node_id) == submitter
-        && !elem.attributes.contains_key("disabled")
+        && !document.is_disabled(node_id)
     {
         let image = elem.tag_name == "input"
             && elem
@@ -52,7 +52,7 @@ fn walk_form_subtree(
         }
     } else if let NodeType::Element(elem) = &node.node_type
         && let Some(name) = elem.attributes.get("name")
-        && !elem.attributes.contains_key("disabled")
+        && !document.is_disabled(node_id)
     {
         match elem.tag_name.as_str() {
             "input" => {
@@ -173,11 +173,6 @@ pub(super) fn url_encode(input: &str) -> String {
     out
 }
 
-// Build the GET-form submission URL: `action` with the encoded query
-// appended. If `action` already has a `?`, fields append with `&`;
-// otherwise we introduce `?`. An empty data list returns `action`
-// unchanged so a buttonless form with no fields still routes through
-// the navigator (rare, but exercises the same path).
 /// `name=value&...` in `application/x-www-form-urlencoded`. Shared by the
 /// GET query string and the POST body.
 pub(super) fn encode_form_body(data: &[(String, String)]) -> String {
@@ -187,13 +182,13 @@ pub(super) fn encode_form_body(data: &[(String, String)]) -> String {
         .join("&")
 }
 
+/// The GET-form submission URL (HTML "mutate action URL"): the fields are
+/// the query, in place of the action's own.
 pub(super) fn build_form_submit_url(action: &str, data: &[(String, String)]) -> String {
-    let query = encode_form_body(data);
-    if query.is_empty() {
-        return action.to_string();
-    }
-    let separator = if action.contains('?') { '&' } else { '?' };
-    format!("{action}{separator}{query}")
+    let at = action.find('#').unwrap_or(action.len());
+    let (action, fragment) = action.split_at(at);
+    let path = action.split('?').next().unwrap_or_default();
+    format!("{path}?{}{fragment}", encode_form_body(data))
 }
 
 // Walks a stored hover/focus path back to its NodeId. The path is a

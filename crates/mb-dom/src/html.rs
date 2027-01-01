@@ -137,6 +137,15 @@ pub fn parse_fragment_in(
     fragment_nodes(source, document, depth, context, false)
 }
 
+/// The context `innerHTML` of `id` is parsed in: the element itself
+/// (`<tr>` in a `<tbody>` stays one; in `<textarea>` nothing is a tag), or
+/// for a shadow root its host.
+pub fn fragment_context(document: &Document, id: NodeId) -> String {
+    let element = document.shadow_host(id).unwrap_or(id);
+    let tag = document.element_data(element).map(|e| &e.tag_name);
+    tag.map_or_else(|| "body".to_string(), |tag| tag.to_ascii_lowercase())
+}
+
 /// A document source without `<html>`/`<head>`/`<body>` (test fixtures,
 /// snippets): parsed as a fragment, but it *is* the document — so its
 /// declarative shadow roots attach, unlike an `innerHTML` fragment's.

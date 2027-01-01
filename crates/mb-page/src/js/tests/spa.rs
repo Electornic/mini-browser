@@ -161,6 +161,40 @@ fn history_push_state_updates_stack_and_location_without_refetch() {
 }
 
 #[test]
+fn an_address_given_to_push_state_is_resolved_as_any_other() {
+    let mut rt = fresh();
+    rt.set_location_url("https://example.com/a/b?q#h");
+    let said = rt
+        .execute(
+            "var out = []; ['../c/./d', '/login?next=https://b.test/x', '?u=http://b.test/', '#://', \
+             '', '/한글 1', '//example.com:443/e', ' /f ', 'https://EXAMPLE.com'].forEach(function (to) { \
+             history.replaceState(null, '', to); out.push(location.href.slice(19)); }); out.join(' ')",
+        )
+        .unwrap();
+    assert_eq!(
+        said,
+        "\"/c/d /login?next=https://b.test/x /login?u=http://b.test/ /login?u=http://b.test/#:// \
+         /login?u=http://b.test/ /%ED%95%9C%EA%B8%80%201 /e /f /\""
+    );
+    for to in [
+        "https://example.com:444/",
+        "http://example.com/",
+        "https://bank.test@example.com/",
+        "//b.test/",
+        "\\\\\\\\b.test",
+        "https://",
+        "javascript:1",
+    ] {
+        let said = rt
+            .execute(&format!(
+                "try {{ history.pushState(null, '', '{to}'); location.href }} catch (e) {{ e.name }}"
+            ))
+            .unwrap();
+        assert_eq!(said, "\"SecurityError\"", "{to}");
+    }
+}
+
+#[test]
 fn push_state_refuses_another_origin() {
     // The browser mirrors location into the agent's trusted `url:` line,
     // so a page must not be able to claim another site's address.
@@ -188,7 +222,7 @@ fn push_state_refuses_another_origin() {
         "history.pushState({}, '', 'https://EXAMPLE.com/a'); history.pushState({}, '', 'b')",
     )
     .unwrap();
-    assert_eq!(rt.location_href(), "https://EXAMPLE.com/b");
+    assert_eq!(rt.location_href(), "https://example.com/b");
     assert!(rt.can_traverse_history(-2));
     assert!(!rt.can_traverse_history(1));
 }

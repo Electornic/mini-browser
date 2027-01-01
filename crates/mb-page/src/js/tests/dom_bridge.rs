@@ -388,3 +388,41 @@ fn templates_in_templates_have_a_depth() {
         .unwrap();
     assert_eq!(said, "\"true,true\"");
 }
+
+#[test]
+fn markup_is_parsed_as_what_it_goes_into_and_given_back_as_written() {
+    // Code audit 2027-01: parsed as a `<body>`'s, `<tr>` and `<td>` were
+    // dropped; a `<style>`'s text came back with `&gt;`.
+    let mut rt = rt_with_html("<table><tbody id=b></tbody></table><div id=d></div>");
+    let said = rt
+        .execute(
+            "var b = document.getElementById('b'), out = []; \
+             b.innerHTML = '<tr id=r><td>1</td></tr>'; out.push(b.innerHTML); \
+             document.getElementById('r').insertAdjacentHTML('beforeend', '<td>2</td>'); \
+             document.getElementById('r').insertAdjacentHTML('afterend', '<tr><th>3</th></tr>'); \
+             out.push(b.innerHTML); \
+             var t = document.createElement('table'); t.innerHTML = '<tr><td>4'; out.push(t.innerHTML); \
+             var s = document.createElement('select'); s.innerHTML = '<option>5'; out.push(s.innerHTML); \
+             var a = document.createElement('textarea'); a.innerHTML = '<b>6&lt;'; out.push(a.textContent); \
+             var c = document.createElement('style'); c.innerHTML = 'a > b { content: \"&\" }'; \
+             out.push(c.innerHTML, c.outerHTML); \
+             var d = document.getElementById('d'); d.textContent = 'a > b'; out.push(d.innerHTML); \
+             d.insertAdjacentHTML('beforeend', '<tr><td>7</td></tr>'); out.push(d.lastChild.nodeType); \
+             out.join('|').replace(/\"/g, '`')",
+        )
+        .unwrap();
+    assert_eq!(
+        said.trim_matches('"').split('|').collect::<Vec<_>>(),
+        [
+            "<tr id=`r`><td>1</td></tr>",
+            "<tr id=`r`><td>1</td><td>2</td></tr><tr><th>3</th></tr>",
+            "<tbody><tr><td>4</td></tr></tbody>",
+            "<option>5</option>",
+            "<b>6<",
+            "a > b { content: `&` }",
+            "<style>a > b { content: `&` }</style>",
+            "a &gt; b",
+            "3",
+        ]
+    );
+}

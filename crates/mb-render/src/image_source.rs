@@ -125,8 +125,7 @@ fn reads_viewport_height(sizes: &str) -> bool {
 }
 
 /// The image-map key of `raw` (a chosen source): a `data:` URL as itself
-/// (trimmed), an absolute URL as written, anything else resolved against
-/// `base`. `None` for an empty value or one that doesn't resolve.
+/// (trimmed), anything else resolved against `base`. `None` for an empty value or one that doesn't resolve.
 pub fn image_key(raw: &str, base: Option<&Url>) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -135,10 +134,7 @@ pub fn image_key(raw: &str, base: Option<&Url>) -> Option<String> {
     if is_data_url(trimmed) {
         return Some(trimmed.to_string());
     }
-    if raw.contains("://") {
-        return Some(raw.to_string());
-    }
-    Some(base?.resolve(raw).ok()?.to_string())
+    Some(Url::from_page(base, trimmed).ok()?.to_string())
 }
 
 /// `text` starts with `data:` (any case). By `get`, which is `None` rather

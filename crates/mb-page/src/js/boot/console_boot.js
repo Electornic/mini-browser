@@ -73,6 +73,60 @@
     var surveySrc = globalThis.__mb_survey_src;
     var surveyEnter = globalThis.__mb_survey_enter;
     var surveyLeave = globalThis.__mb_survey_leave;
+    // A script that never ends is stopped (js/limits.rs) with an error that
+    // skips every `finally`, the boot scripts' own too. What they keep beyond
+    // one call is put right here before anything else runs. (The page never
+    // sees `__mb_stops`: mod.rs takes it away after the last boot script.)
+    var onStop = [], underway = [];
+    var jobs = Promise.resolve(), then = Promise.prototype.then, apply = Reflect.apply;
+    // (So that `then` makes its promise without asking the page's Promise.)
+    Object.defineProperty(jobs, 'constructor', { value: undefined });
+    function always(run, done) {
+        underway[underway.length] = done;
+        try {
+            return run();
+        } finally {
+            underway.length--;
+            done();
+        }
+    }
+    Object.defineProperty(globalThis, '__mb_stops', {
+        value: {
+            onStop: function (putRight) { onStop[onStop.length] = putRight; },
+            // `finally` for a call into the page's own code: `done` is called
+            // after a stop too.
+            always: always,
+            // `visit` for each of `list`, which calls into the page's code:
+            // the one that was stopped is over, the ones after it have their
+            // turn in a job.
+            each: function (list, visit) {
+                var at = 0;
+                function rest() {
+                    always(function () {
+                        while (at < list.length) visit(list[at++]);
+                        at = -1;
+                    }, function () {
+                        if (at >= 0 && at < list.length) apply(then, jobs, [rest]);
+                    });
+                }
+                rest();
+            },
+        },
+        enumerable: false, configurable: true,
+    });
+    Object.defineProperty(globalThis, '__mb_after_stop', {
+        value: function () {
+            while (underway.length > 0) {
+                var done = underway[underway.length - 1];
+                underway.length--;
+                try { done(); } catch (e) {}
+            }
+            for (var i = 0; i < onStop.length; i++) {
+                try { onStop[i](); } catch (e) {}
+            }
+        },
+        enumerable: false,
+    });
     Object.defineProperty(globalThis, '__mb_survey', {
         value: Object.freeze({
             src: function () { return surveySrc(); },

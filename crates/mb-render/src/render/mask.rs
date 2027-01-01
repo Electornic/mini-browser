@@ -118,11 +118,7 @@ fn mask_image(raw: &str, ctx: &PaintContext) -> Option<Decoded> {
         let image = crate::image_source::data_image(raw)?;
         return Some((image.width, image.height, image.pixels));
     }
-    let key = if raw.contains("://") {
-        raw.to_string()
-    } else {
-        ctx.base_url?.resolve(raw).ok()?.to_string()
-    };
+    let key = crate::image_source::image_key(raw, ctx.base_url)?;
     let image = ctx.images.get(&key)?;
     Some((image.width, image.height, image.pixels.clone()))
 }
