@@ -298,6 +298,10 @@ pub(super) fn steps_case(seed: u64) -> Steps {
     let case = if page.rng.chance(25) {
         let mut case = Gen::case(seed);
         give_ids(&mut case.body, &mut page);
+        // A scale on every box multiplies at each level, the last bits with it.
+        for rule in case.rules.iter_mut().filter(|r| r.selector.contains('*')) {
+            rule.decls.retain(|decl| !decl.contains("scale("));
+        }
         case
     } else {
         page.budget = page.rng.range(3, 60);

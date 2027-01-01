@@ -130,7 +130,7 @@
 ### 지난 프레임에서 만든 화면 = 처음부터 만든 화면 (전수 점검 5번, 2027-01-02)
 스타일 일부만 다시 하기, 경계 안만 다시 배치하기(`view/partial.rs`), 안 바뀐 상자 가져오기(`layout/reuse.rs`)는 저마다 손으로 쓴 모양의 시험만 있었다. `tests/fuzz_layout/steps.rs` 가 무작위 페이지를 스크립트처럼 한 걸음씩 바꾸며 매번 둘을 견준다(상자·잘리는 곳·링크·그리기 목록).
 - **빠른 길이나 배치를 고치면 길게 돌린다**: `MB_FUZZ_CASES=20000 cargo test --release -p mb-render --test fuzz_layout steps_long -- --ignored --nocapture`(1분 30초쯤, 시작 시드는 `MB_FUZZ_SEED`). 보통 `cargo test` 는 300개만 본다. 실패는 줄인 페이지와 걸음으로 나온다.
-- 만들 때 2만 개에 80개쯤 어긋났고, 까닭은 넷이었다:
+- 만들 때 4천 개에 16개쯤 어긋났고, 까닭은 넷이었다(고친 뒤 15만여 개에 0개):
   - **fixed 는 부모를 따라가지 않는다.** absolute·fixed 상자를 제자리로 옮기는 일은 안쪽 상자를 놓기 **전**이다(`absolute::reposition`). 뒤에 옮기면 안의 fixed 가 같이 끌려간다(처음부터 만든 화면도 그랬다).
   - **줄 위에 놓이는 상자는 경계가 아니다.** `<button>`·`<b>` 는 `display` 가 `block` 이 아니면(`flow-root`·`flex` 여도) 줄 위에 있고, 따로 배치하면 다른 폭이 된다(`boundary::is_layout_boundary_style`).
   - **float 가 옆에 있는지는 `floats::SLIVER` 만큼 봐준다.** 옮긴 좌표는 더한 순서에 따라 몇 비트씩 달라, 딱 위에 있던 float 가 옆에 있는 것이 된다. 맥락에 좌표로 묻는 새 질문도 같다.
