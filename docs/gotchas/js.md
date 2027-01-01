@@ -42,6 +42,11 @@
 - 부를 때마다 배열을 새로 만들던 때에는 변수에 담아 둔 목록으로 비우는 `while (kids.length) kids[0].remove()` 가 끝나지 않았다(2027-01-01 전수 점검 B3). 지금은 노드마다 목록 하나(`boot/dom_api_boot.js` `defineChildren`)이고 트리가 바뀌면 다시 읽는다. 그래서 **돌면서 옮기거나 지우는 심은 `i++` 로 돌지 말 것** — 하나 걸러 빠진다. 글자와 주석은 빈 목록 하나를 나눠 쓴다.
 - 배열 메서드(`map`·`filter`)는 없다. 반복자와 `forEach` 는 배열의 것이라 길이를 매번 다시 묻는다.
 
+### 처리기 자리와 꺼진 칸은 한 곳에서 (전수 점검 B1·B12, 2027-01-01)
+- `el.onclick = f` 와 마크업의 `onclick="…"` 은 **같은 자리**다(`boot/event_boot.js` `handlerSlot`, 창·문서의 것과 같은 코드). 리스너 하나가 자리를 지키므로 바꿔 넣어도 순서가 그대로고, `false` 를 돌려주면 기본 동작을 막는다. 같은 함수를 `addEventListener` 로 또 넣으면 두 번 돈다.
+- 칸이 꺼졌는지는 늘 `Document::is_disabled` 에 묻는다 — 제 `disabled`, `<fieldset disabled>`(첫 `<legend>` 안은 빼고), `<optgroup disabled>`. `disabled` 속성만 보는 코드를 새로 쓰면 화면엔 꺼져 보이는데 눌리고 제출된다.
+- `innerHTML`·`insertAdjacentHTML` 은 들어갈 요소를 문맥으로 파싱한다(`html::fragment_context`): `<tbody>` 안의 `<tr>` 이 남는다.
+
 ### 스크립트 에러 위치
 - 페이지 스크립트는 `EvalOptions::filename` 에 **라벨**을 달고 평가된다: 외부 = 원래 `src` 속성 값, 인라인 = `{쿼리 뺀 문서 URL}#inline-{n}`(0부터, 문서 순서). 에러 줄은 `js/error_location.rs` 한 곳에서 만든다 — `{message} (near "callee") at {url}:{line}:{col}`(URL 은 쿼리·프래그먼트 제거, `#inline-n` 만 유지). 최상위 에러는 `execute_with_url` 의 `ScriptError` → `install_document` 가 콘솔 버퍼에 `Uncaught in script: …`, 리스너·타이머·rAF 는 `__mb_report_error` 가 `err.stack` 을 Rust 로 넘겨 같은 함수를 탄다. 새 에러 경로를 만들면 이 둘 중 하나로 — `String(err)` 만 남기지 말 것.
 - quickjs-ng 의 열 번호는 줄 안 **1부터 세는 UTF-8 바이트** 오프셋이다(글자·UTF-16 아님 — 실측). 소스에서 위치를 찾을 땐 `error_location::char_index_at_byte` 처럼 바이트 → 글자로 바꿀 것(안 바꾸면 앞에 한글이 있는 줄에서 엉뚱한 토큰을 자른다 — 4차 2단계 daum 의 가짜 `this.ws.removeEventListener`). 표시하는 `:line:col` 은 QuickJS 값 그대로.

@@ -318,6 +318,9 @@ impl BrowserState {
                                 node_id_for_dom_path(&self.parsed_document.borrow(), path)
                             })
                         });
+                        // (Nothing is typed into a disabled control.)
+                        let node =
+                            node.filter(|&id| !self.parsed_document.borrow().is_disabled(id));
                         self.set_focus(node, FocusCause::Pointer);
                     }
                     self.pointer.press = Some(Press {

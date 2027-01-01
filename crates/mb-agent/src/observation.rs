@@ -538,7 +538,7 @@ fn describe_element(
     if is_password {
         flags.push(Flag::Password);
     }
-    if index.has_attr(id, "disabled") {
+    if index.document.is_disabled(id) {
         flags.push(Flag::Disabled);
     }
     if index.is_aria_hidden(id) {

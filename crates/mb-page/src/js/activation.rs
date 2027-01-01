@@ -150,12 +150,7 @@ pub(super) fn register_activation(
     let dom_g = dom.clone();
     globals.set(
         "__mb_act_disabled",
-        Func::from(move |id: u32| -> bool {
-            dom_g
-                .borrow()
-                .element_data(NodeId::from_raw(id))
-                .is_some_and(is_disabled_control)
-        }),
+        Func::from(move |id: u32| -> bool { dom_g.borrow().is_disabled(NodeId::from_raw(id)) }),
     )?;
     let dom_g = dom.clone();
     globals.set(
@@ -373,13 +368,6 @@ fn is_button_like(element: &crate::dom::ElementData) -> bool {
             ))
 }
 
-fn is_disabled_control(element: &crate::dom::ElementData) -> bool {
-    matches!(
-        element.tag_name.as_str(),
-        "button" | "input" | "select" | "textarea"
-    ) && element.attributes.contains_key("disabled")
-}
-
 /// The `<summary>` that is `details`'s summary: its first `<summary>`
 /// element child.
 fn summary_of(document: &Document, details: NodeId) -> Option<NodeId> {
@@ -417,6 +405,7 @@ fn find_activation(document: &Document, id: NodeId) -> Vec<u32> {
         }
     };
     let mut cur = Some(element);
+    let mut in_button = false;
     while let Some(node_id) = cur {
         let Some(node) = document.get(node_id) else {
             break;
@@ -432,6 +421,9 @@ fn find_activation(document: &Document, id: NodeId) -> Vec<u32> {
                         return found(SUMMARY, 0);
                     }
                 }
+                // A click on a button in it is the button's (HTML: not for
+                // "interactive content" inside the label).
+                "label" if in_button => return vec![element.raw()],
                 "label" => return found(LABEL, 0),
                 "select" | "textarea" => return vec![element.raw()],
                 "input" if !is_button_like(e) => {
@@ -442,7 +434,7 @@ fn find_activation(document: &Document, id: NodeId) -> Vec<u32> {
                     };
                 }
                 _ if is_button_like(e) => {
-                    if is_disabled_control(e) {
+                    if document.is_disabled(node_id) {
                         return vec![element.raw()];
                     }
                     if is_submit_button(e)
@@ -455,6 +447,7 @@ fn find_activation(document: &Document, id: NodeId) -> Vec<u32> {
                     }
                     // A button that does nothing lets its ancestors act
                     // (Blink: a `type=button` inside a link follows it).
+                    in_button = true;
                 }
                 _ => {}
             }
@@ -566,7 +559,7 @@ pub(crate) fn invalid_controls(
         .filter(|&id| {
             document.element_data(id).is_some_and(|e| {
                 e.attributes.contains_key("required")
-                    && !is_disabled_control(e)
+                    && !document.is_disabled(id)
                     && !e.attributes.contains_key("readonly")
                     && missing_value(document, id, e)
             }) && form_owner(document, id) == Some(form)
@@ -657,7 +650,7 @@ fn radio_group(document: &Document, radio: NodeId) -> Vec<NodeId> {
 /// show, 2 hide) — compat round 4 step 4a′.
 fn popover_target(document: &Document, button: NodeId) -> Option<(NodeId, u32)> {
     let element = document.element_data(button)?;
-    if !is_button_like(element) || is_disabled_control(element) {
+    if !is_button_like(element) || document.is_disabled(button) {
         return None;
     }
     let target = element_by_id(document, element.attributes.get("popovertarget")?)?;

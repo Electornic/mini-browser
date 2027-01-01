@@ -529,3 +529,101 @@ fn active_element_retargets_out_of_a_shadow_tree() {
         "\"a,\""
     );
 }
+
+// ---- Code audit 2027-01 ----
+
+#[test]
+fn an_on_handler_can_cancel_and_keeps_its_place() {
+    let mut b = act_page(
+        r##"<a id="l" href="#next">Next</a><a id="m" href="#more" onclick="log.push('markup'); return false">More</a>
+        <form id="f" action="#sent"><button id="s">Send</button></form>
+        <script>function id(id) { return document.getElementById(id); }
+        var l = id('l'), m = id('m'), f = id('f'), s = id('s'), log = []; function both() { log.push('both'); }
+        l.onclick = function () { log.push('first'); };
+        l.addEventListener('click', function () { log.push('listener'); });
+        l.onclick = function () { log.push('on'); return false; };
+        m.addEventListener('click', both); m.addEventListener('mousedown', both);
+        f.onsubmit = function () { log.push('submit'); return false; };
+        s.addEventListener('click', both); s.onclick = both;</script>"##,
+    );
+    for id in ["l", "m", "s"] {
+        act_click(&mut b, id);
+    }
+    assert!(!act_url(&b).contains('#'), "{}", act_url(&b));
+    // (`both` is a listener of its own beside the handler.)
+    assert_eq!(
+        act_js(&mut b, "log.join()"),
+        "\"on,listener,both,markup,both,both,both,submit\""
+    );
+    act_js(
+        &mut b,
+        "log = []; m.onclick = function () { log.push('new'); return false; }",
+    );
+    act_click(&mut b, "m");
+    assert_eq!(act_js(&mut b, "log.join()"), "\"both,new,both\"");
+    assert_eq!(
+        act_js(&mut b, "m.onclick = null; typeof m.onclick"),
+        "\"object\""
+    );
+}
+
+#[test]
+fn an_event_has_the_time_it_was_made_at() {
+    // Vue 2.6 leaves a click on what is inside a button alone unless
+    // `event.timeStamp` is at or after the time it added the listener.
+    let mut b = act_page(
+        "<button id=b><span id=s>x</span></button><script>var b = document.getElementById('b'), at = performance.now(), times = []; \
+         b.addEventListener('click', function (e) { times.push(e.timeStamp); });</script>",
+    );
+    act_click(&mut b, "s");
+    assert_eq!(
+        act_js(
+            &mut b,
+            "b.dispatchEvent(new Event('click')); times.length === 2 && \
+             times.every(function (t) { return t >= at && t <= performance.now(); })"
+        ),
+        "true"
+    );
+}
+
+#[test]
+fn a_button_in_a_label_is_not_the_labels() {
+    let mut b = act_page(
+        "<label><input id=c type=checkbox> <button id=b type=button>What is this?</button> \
+         <span id=s>I agree</span></label>",
+    );
+    act_click(&mut b, "b");
+    assert!(!act_checked(&mut b, "c"));
+    act_click(&mut b, "s");
+    assert!(act_checked(&mut b, "c"));
+}
+
+#[test]
+fn a_disabled_fieldset_disables_what_is_in_it() {
+    let mut b = act_page(&format!(
+        r#"<form id="f"><fieldset disabled><legend><input id="l" type="checkbox" name="l"></legend>
+        <legend><input id="m" type="checkbox"></legend><input id="c" type="checkbox" checked name="c">
+        <button id="b">Send</button></fieldset><button id="o">Or</button></form>{ACT_LOG}"#
+    ));
+    for id in ["l", "m", "b", "c"] {
+        act_click(&mut b, id);
+    }
+    assert_eq!(act_js(&mut b, "log.join() + submits"), "\"l0\"");
+    assert!(act_checked(&mut b, "l") && act_checked(&mut b, "c"));
+    for (id, focused) in [("b", false), ("l", true)] {
+        act_js(&mut b, &format!("document.getElementById('{id}').focus()"));
+        let _ = b.display_list(800, 600, &input::WindowInput::default());
+        assert_eq!(b.focused_element().is_some(), focused, "{id}");
+    }
+    assert_eq!(
+        act_js(&mut b, "document.querySelectorAll(':disabled').length"),
+        "4"
+    );
+    act_js(
+        &mut b,
+        "f.action = '#sent'; f.method = 'get'; f.addEventListener('submit', function (e) { \
+         log.push(new URLSearchParams(new FormData(f)).toString()); }); log = []; 0",
+    );
+    act_click(&mut b, "o");
+    assert_eq!(act_js(&mut b, "log.join()"), "\"o,l=on\"");
+}

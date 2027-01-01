@@ -11,15 +11,6 @@
     var charProto = globalThis.CharacterData.prototype;
     var fragProto = globalThis.DocumentFragment.prototype;
 
-    // `el.onclick = fn` style event-handler IDL attributes store the
-    // current handler here, keyed by nodeId then event type, so the getter
-    // can return it and a re-assignment can unregister the previous one.
-    // The handler is also a normal entry in the event.rs listener registry
-    // (added/removed via the same hooks), so dispatch treats it like any
-    // addEventListener handler. Not pruned on node removal (same bounded
-    // leak as the listener registry itself).
-    var onHandlers = Object.create(null);
-
     // ---- Node.prototype: node-level tree traversal -------------------
     // Inherited by BOTH element and text wrappers (their protos chain to
     // Node.prototype). Returns are routed through makeNode so a text child
@@ -367,8 +358,7 @@
     // Event-handler IDL attributes (`onclick`, `oninput`, ...). Assigning a
     // function registers it for that event type (replacing any previous
     // on-handler); assigning null/non-function clears it. Reads return the
-    // current handler or null. Wired through the same listener registry as
-    // addEventListener, so dispatch/bubble/preventDefault all just work.
+    // current handler or null (event_boot.js `handlerSlot`).
     // `<body>`/`<frameset>` forward these to the window (HTML
     // "Window-reflecting body element event handler set" +
     // `WindowEventHandlers` — the same list as `state/editing.rs`
@@ -396,25 +386,14 @@
         Object.defineProperty(elemProto, prop, {
             get: function () {
                 if (forwardsToWindow(this._nodeId, type)) return globalThis.__mb_window_handler_get(type);
-                var byNode = onHandlers[this._nodeId];
-                return (byNode && byNode[type]) || null;
+                return globalThis.__mb_element_handler_get(this._nodeId, type);
             },
             set: function (fn) {
                 if (forwardsToWindow(this._nodeId, type)) {
                     globalThis.__mb_window_handler_set(type, fn);
                     return;
                 }
-                var nodeId = this._nodeId;
-                var byNode = onHandlers[nodeId] || (onHandlers[nodeId] = Object.create(null));
-                if (byNode[type]) {
-                    globalThis.__mb_listener_remove(nodeId, type, byNode[type]);
-                }
-                if (typeof fn === 'function') {
-                    byNode[type] = fn;
-                    globalThis.__mb_listener_add(nodeId, type, fn);
-                } else {
-                    byNode[type] = null;
-                }
+                globalThis.__mb_element_handler_set(this._nodeId, type, fn);
             },
             configurable: true, enumerable: true,
         });

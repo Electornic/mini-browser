@@ -11,11 +11,6 @@
             globalThis.__mb_window_handler_set(events[i], fn);
             continue;
         }
-        (function (id, type, handler) {
-            globalThis.__mb_listener_add(id, type, function (event) {
-                var result = handler.call(this, event);
-                if (result === false && event && event.preventDefault) event.preventDefault();
-            });
-        })(ids[i], events[i], fn);
+        globalThis.__mb_element_handler_set(ids[i], events[i], fn);
     }
 })

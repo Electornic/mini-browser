@@ -30,7 +30,7 @@ fn walk_form_subtree(
     };
     if let NodeType::Element(elem) = &node.node_type
         && Some(node_id) == submitter
-        && !elem.attributes.contains_key("disabled")
+        && !document.is_disabled(node_id)
     {
         let image = elem.tag_name == "input"
             && elem
@@ -52,7 +52,7 @@ fn walk_form_subtree(
         }
     } else if let NodeType::Element(elem) = &node.node_type
         && let Some(name) = elem.attributes.get("name")
-        && !elem.attributes.contains_key("disabled")
+        && !document.is_disabled(node_id)
     {
         match elem.tag_name.as_str() {
             "input" => {

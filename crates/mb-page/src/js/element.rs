@@ -225,18 +225,15 @@ pub(super) fn register_element_hooks(
                 return Err(stale_node(&ctx));
             }
             quota_g.check(&ctx, &document, "innerHTML", 1)?;
-            // A `<template>`'s markup is its content fragment's, parsed
-            // in the template context (`<tr>` survives) — compat round
-            // 6 1b.
-            let (nid, context) = match document.ensure_template_content(nid) {
-                Some(content) => (content, "template"),
-                None => (nid, "body"),
-            };
+            // A `<template>`'s markup is its content fragment's (compat
+            // round 6 1b).
+            let context = html::fragment_context(&document, nid);
+            let nid = document.ensure_template_content(nid).unwrap_or(nid);
             // Parse first, at the element's depth, so content past
             // MAX_DOM_DEPTH flattens like a document parse — and so a
             // refusal (element already at the cap) changes nothing.
             let depth = document.depth(nid);
-            let parsed = html::parse_fragment_in(&html, &mut document, depth + 1, context)
+            let parsed = html::parse_fragment_in(&html, &mut document, depth + 1, &context)
                 .map_err(|err| {
                     Exception::throw_syntax(
                         &ctx,
@@ -1587,6 +1584,7 @@ fn serialize_node(document: &Document, id: NodeId, buf: &mut String) {
     };
     match &node.node_type {
         NodeType::DocumentFragment => serialize_children(document, id, buf),
+        NodeType::Text(text) if is_raw_text(document, node.parent) => buf.push_str(text),
         NodeType::Text(text) => escape_html_text(text, buf),
         // HTML "serialising HTML fragments": comment data is written as-is.
         NodeType::Comment(data) => {
@@ -1614,6 +1612,17 @@ fn serialize_node(document: &Document, id: NodeId, buf: &mut String) {
             buf.push('>');
         }
     }
+}
+
+/// What the parser reads back as it is written (HTML "serialising HTML
+/// fragments"): `el.innerHTML` of a `<style>` is its CSS.
+fn is_raw_text(document: &Document, parent: Option<NodeId>) -> bool {
+    let raw = [
+        "style", "script", "xmp", "iframe", "noembed", "noframes", "noscript",
+    ];
+    parent
+        .and_then(|parent| document.element_data(parent))
+        .is_some_and(|e| raw.contains(&e.tag_name.as_str()))
 }
 
 fn escape_html_text(text: &str, buf: &mut String) {
