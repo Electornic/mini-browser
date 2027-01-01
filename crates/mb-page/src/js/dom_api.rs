@@ -123,8 +123,12 @@ pub(super) fn register_dom_api(
                 }
                 quota.check(&ctx, &document, "insertAdjacentHTML", 1)?;
                 let depth = document.depth(cid);
-                let parsed =
-                    html::parse_fragment_at(&source, &mut document, depth + 1).map_err(|err| {
+                let within = match html::fragment_context(&document, cid) {
+                    html if html == "html" => "body".to_string(),
+                    within => within,
+                };
+                let parsed = html::parse_fragment_in(&source, &mut document, depth + 1, &within)
+                    .map_err(|err| {
                         Exception::throw_syntax(
                             &ctx,
                             &format!(

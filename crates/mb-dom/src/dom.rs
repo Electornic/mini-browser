@@ -907,6 +907,48 @@ impl Document {
         )
     }
 
+    /// HTML "disabled" of a form control: its own attribute, an `<option>`'s
+    /// `<optgroup disabled>`, or a `<fieldset disabled>` around the control —
+    /// except in that one's first `<legend>` (the checkbox there is what
+    /// turns the rest on). `false` for anything that is no control.
+    pub fn is_disabled(&self, id: NodeId) -> bool {
+        let tag_is = |id: NodeId, tags: &[&str]| {
+            self.element_data(id)
+                .is_some_and(|e| tags.iter().any(|tag| e.tag_name.eq_ignore_ascii_case(tag)))
+        };
+        let marked = |id: NodeId| {
+            self.element_data(id)
+                .is_some_and(|e| e.attributes.contains_key("disabled"))
+        };
+        let parent = |id: NodeId| self.get(id).and_then(|node| node.parent);
+        if tag_is(id, &["option", "optgroup"]) {
+            let group = parent(id).filter(|&p| tag_is(id, &["option"]) && tag_is(p, &["optgroup"]));
+            return marked(id) || group.is_some_and(marked);
+        }
+        if !tag_is(id, &["button", "input", "select", "textarea", "fieldset"]) {
+            return false;
+        }
+        if marked(id) {
+            return true;
+        }
+        let mut child = id;
+        while let Some(around) = parent(child) {
+            if tag_is(around, &["fieldset"]) && marked(around) {
+                // (Looked for only from a legend: a fieldset may have
+                // thousands of controls.)
+                let is_first = |legend: NodeId| {
+                    let children = self.get(around).map_or(&[][..], |node| &node.children);
+                    children.iter().find(|&&c| tag_is(c, &["legend"])) == Some(&legend)
+                };
+                if !tag_is(child, &["legend"]) || !is_first(child) {
+                    return true;
+                }
+            }
+            child = around;
+        }
+        false
+    }
+
     /// A `<template>`'s content fragment, if it has one yet.
     /// `id` is some `<template>`'s content fragment (its nodes are inert —
     /// `js/images.rs` loads no image in one).
