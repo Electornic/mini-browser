@@ -44,15 +44,7 @@
         get: function () { return makeNode(globalThis.__mb_node_prev_sibling(this._nodeId)); },
         configurable: true, enumerable: true,
     });
-    Object.defineProperty(nodeProto, 'childNodes', {
-        get: function () {
-            var ids = globalThis.__mb_node_child_nodes(this._nodeId);
-            var out = [];
-            for (var i = 0; i < ids.length; i++) out.push(makeNode(ids[i]));
-            return out;
-        },
-        configurable: true, enumerable: true,
-    });
+    // (`childNodes` and `children` are live: dom_api_boot.js.)
 
     // ---- HTMLElement.prototype: accessors ----------------------------
     Object.defineProperty(elemProto, 'nodeType', {
@@ -68,15 +60,6 @@
             return globalThis.__mb_elem_text_content(this._nodeId);
         },
         set: function (v) { globalThis.__mb_elem_set_text_content(this._nodeId, String(v)); },
-        configurable: true, enumerable: true,
-    });
-    Object.defineProperty(elemProto, 'children', {
-        get: function () {
-            var ids = globalThis.__mb_elem_children(this._nodeId);
-            var out = [];
-            for (var i = 0; i < ids.length; i++) out.push(makeElement(ids[i]));
-            return out;
-        },
         configurable: true, enumerable: true,
     });
     Object.defineProperty(elemProto, 'parentElement', {
@@ -860,7 +843,7 @@
         get: function () { return null; }, set: function () {},
         configurable: true, enumerable: true,
     });
-    var shared = ['textContent', 'children', 'appendChild', 'removeChild', 'insertBefore',
+    var shared = ['textContent', 'appendChild', 'removeChild', 'insertBefore',
         'replaceChild', 'querySelector', 'querySelectorAll'];
     for (var si = 0; si < shared.length; si++) {
         Object.defineProperty(fragProto, shared[si],
@@ -975,8 +958,7 @@
         get: function () { return makeNode(globalThis.__mb_template_content(this._nodeId)); },
         configurable: true, enumerable: true,
     });
-    // `table.tBodies` — the `<tbody>` children (a snapshot array, like
-    // `children` here).
+    // `table.tBodies` — the `<tbody>` children (a snapshot array).
     Object.defineProperty(globalThis.HTMLTableElement.prototype, 'tBodies', {
         get: function () {
             var kids = this.children, out = [];
