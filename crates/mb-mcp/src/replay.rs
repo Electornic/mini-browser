@@ -14,6 +14,7 @@ use mb_agent::{
 };
 use mb_page::dom::NodeId;
 use mb_page::input::WindowInput;
+use mb_page::state::HIDDEN_SECRET;
 use serde_json::{Value, json};
 
 use crate::cli::ReplayOptions;
@@ -302,6 +303,19 @@ impl Replayer {
 
 fn start_browser(header: &Value, options: &ReplayOptions) -> Result<AgentBrowser, Stop> {
     let mut config = config_from(header)?;
+    // The dots in place of the password would go to the site as one.
+    let tabs = header["tabs"].as_array().into_iter().flatten();
+    let mut starts = tabs.map(|tab| &tab["url"]).chain([&header["start_url"]]);
+    let is_hidden = |url: &Value| url.as_str().is_some_and(|url| url.contains(HIDDEN_SECRET));
+    if let Some(url) = starts.find(|url| is_hidden(url)) {
+        let what = "this recording begins on a page whose address had a password in it";
+        return Err(stop(
+            BAD_INPUT,
+            format!(
+                "replay: {what}, which no log keeps ({url}). Record again from the page before"
+            ),
+        ));
+    }
     // Real text for a person to read; the comparison doesn't depend on
     // fonts (no rects in the log).
     config.system_fonts = options.window || options.preview.is_some();

@@ -706,12 +706,17 @@ impl Worker {
         }
         let dir = self.record_dir();
         let page = self.browser.state();
+        let session = page.session().clone();
         let url = page.current_url.as_ref().map(|url| url.to_string());
         // (Or the one it failed to open. An empty page has none.)
         let url = url.or_else(|| page.address());
+        let url = url.map(|url| session.hide_secrets(&url));
         // (Then it is the person coming there that lets the call go on: a replay
         // begins with no tab, as before that call.)
-        let (waits, start) = (self.browser.waits_in_new_tab(), self.browser.start_tabs());
+        let (waits, mut start) = (self.browser.waits_in_new_tab(), self.browser.start_tabs());
+        for tab in &mut start.open {
+            tab.url = tab.url.take().map(|url| session.hide_secrets(&url));
+        }
         let url = url.filter(|_| self.browser.has_tab() && !waits);
         let log = SessionLog::create(&dir, &self.options)
             .map_err(|error| format!("{}: {error}", dir.display()))?
@@ -2273,12 +2278,18 @@ impl Worker {
         let missed = context.not_run
             || matches!(reply, Reply::Error(report)
                 if ["stale_element", "page_changed"].contains(&report.code.as_str()));
-        let target = context.target.as_ref().filter(|_| !missed);
+        let typed_a_secret =
+            matches!(request, Request::Type { .. }) && self.browser.typed_a_secret();
+        let target = context.target.clone().filter(|_| !missed);
+        let target = target.map(|target| Target {
+            password: target.password || typed_a_secret,
+            ..target
+        });
         if let Some(log) = &mut self.log {
             log.step(
                 request,
                 StepRecord {
-                    target,
+                    target: target.as_ref(),
                     person_moved,
                     not_run: context.not_run,
                     tab: context.tab,

@@ -1375,3 +1375,57 @@ fn a_call_refused_in_two_tabs_replays_as_recorded() {
     window.replayed().unwrap();
     window.recorded(&dir);
 }
+
+#[test]
+fn what_went_into_a_password_field_is_in_no_recording() {
+    const PAGE: &str = "<input aria-label=Key onfocus=\"this.type='password'\">
+        <form action='/in'><input name=pw type=password aria-label=Password><button>Go</button></form>";
+    let (base, seen) = serve(&[("/", PAGE), ("/in?pw=hunter2", "<p>In</p>")]);
+    let mut window = Window::on(&base);
+    let dir = window.record("secrets");
+    // A field that only becomes one as the agent presses it.
+    let id = window.id("Key");
+    let mut typed = window.call(Request::Type {
+        id,
+        text: "hunter2".into(),
+        clear: false,
+        submit: false,
+    });
+    assert_eq!(window.reply(&mut typed), "");
+    assert!(matches!(
+        window.worker.waiting(),
+        Some(Waiting::Handoff { .. })
+    ));
+    rests(&mut window);
+    window.worker.answer(Answer::HandoffCancel);
+    assert!(!window.reply(&mut typed).is_empty());
+    // One the person fills in, and a form that puts it in the address.
+    window.press("Password", false);
+    window.input(WindowInput {
+        typed: "hunter2".into(),
+        ..WindowInput::default()
+    });
+    let mut sent = window.click("Go");
+    let said = window.reply(&mut sent);
+    assert!(said.contains("/in?pw=•••"), "{said}");
+    assert!(!said.contains("hunter2"), "{said}");
+    assert_eq!(seen.lock().unwrap().last().unwrap(), "/in?pw=hunter2");
+    let log = window.recorded(&dir);
+    assert!(!log.contains("hunter2"), "{log}");
+    assert!(log.contains("/in?pw=•••"), "{log}");
+
+    // One that begins on that page.
+    window.worker.stop_recording();
+    let dir = window.record("secrets");
+    window.run(observe());
+    // The dots don't go to the site as if they were the password.
+    let asked = seen.lock().unwrap().len();
+    let (_, why) = window.replayed().unwrap_err();
+    assert!(why.contains("had a password in it"), "{why}");
+    assert_eq!(seen.lock().unwrap().len(), asked);
+    let log = window.recorded(&dir);
+    assert!(
+        log.contains("/in?pw=•••") && !log.contains("hunter2"),
+        "{log}"
+    );
+}

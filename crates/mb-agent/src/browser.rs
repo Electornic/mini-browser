@@ -4,7 +4,7 @@
 // takes — no DOM shortcuts (AGENTS.md "Agent-track Rules"). After each
 // action the page is settled and a fresh observation is returned.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::{Duration, Instant};
 
 use mb_page::chrome::CHROME_HEIGHT;
@@ -13,11 +13,11 @@ use mb_page::input::{ScrollMove, ScrollMoveTarget, WindowInput};
 use mb_page::js::{ConsoleMessage, DialogRecord, FixedClock};
 use mb_page::layout::Rect;
 use mb_page::net::Url;
-use mb_page::render::rasterize;
+use mb_page::render::{field_display_value, mask_text, rasterize};
 use mb_page::state::policy::{ApproveMode, GatedAction, GatedKind, PolicyDecision, PolicyEvent};
 use mb_page::state::{
     AgentTabInfo, BrowserState, ByPerson, CRASHED, GoneTab, MAX_FONT_ROUNDS, MESSAGE_HOPS, MovedBy,
-    discard,
+    Session, discard,
 };
 use mb_page::view;
 
@@ -127,6 +127,8 @@ pub struct AgentBrowser {
     // The same with no call running (`set_between_calls`).
     pub(crate) asked_alone: Option<AskedAlone>,
     between_calls: bool,
+    /// [`Self::typed_a_secret`].
+    typed_a_secret: bool,
     approval_went_out: bool,
     // Why the running action stopped halfway (`cut_short`).
     cut: Option<&'static str>,
@@ -351,11 +353,22 @@ pub fn without_query(action: &str) -> &str {
     action.split(['?', '#']).next().unwrap_or_default()
 }
 
+// What the password fields of `page` and its frames show in plain.
+fn shown_secrets(page: &BrowserState, out: &mut HashSet<String>) {
+    let document = page.parsed_document.borrow();
+    let secret = document.elements().filter(|element| element.is_secret());
+    out.extend(secret.filter_map(field_display_value));
+    for frame in page.frames().filter_map(|frame| frame.page) {
+        shown_secrets(frame, out);
+    }
+}
+
 /// "POST http://…/signup" / "Navigation to http://…" — browser-computed.
-fn describe_action(action: &mb_page::state::policy::GatedAction) -> String {
+fn describe_action(action: &mb_page::state::policy::GatedAction, session: &Session) -> String {
+    let target = session.hide_secrets(&action.target.to_string());
     match action.kind {
-        GatedKind::Submit => format!("{} {}", action.method, action.target),
-        GatedKind::Navigate => format!("Navigation to {}", action.target),
+        GatedKind::Submit => format!("{} {target}", action.method),
+        GatedKind::Navigate => format!("Navigation to {target}"),
     }
 }
 
@@ -448,6 +461,7 @@ impl AgentBrowser {
             pending_approval: None,
             asked_alone: None,
             between_calls: false,
+            typed_a_secret: false,
             approval_went_out: false,
             had_question: false,
             last_words: 0,
@@ -1087,6 +1101,7 @@ impl AgentBrowser {
                 document: &document,
                 layout_root: &view.layout_root,
                 url: self.state.current_url.as_ref(),
+                session: self.state.session(),
                 scroll_y: self.state.scroll_offset,
                 document_height: view.document_height,
                 viewport_width: self.config.viewport_width as f32,
@@ -1270,29 +1285,20 @@ impl AgentBrowser {
         submit: bool,
     ) -> Result<Observation, AgentError> {
         self.agent_target_rect(id)?;
-        let (is_text_field, is_password) = {
+        self.typed_a_secret = false;
+        let is_text_field = {
             let Some((scope, node)) = self.scope(id) else {
                 return Err(self.not_interactable(id, Why::NotRendered));
             };
             let document = scope.parsed_document.borrow();
             let element = document.element_data(node);
-            let input_type = element
-                .and_then(|e| e.attributes.get("type"))
-                .map(|t| t.trim().to_ascii_lowercase())
-                .unwrap_or_default();
             // The engine's own rule — the field its keystrokes edit.
-            let text_field = element.is_some_and(mb_page::state::is_text_field);
-            (text_field, input_type == "password")
+            element.is_some_and(mb_page::state::is_text_field)
         };
         if !is_text_field {
             return Err(AgentError::NotATextField { id });
         }
-        if is_password && !self.may_type_password() {
-            return Err(AgentError::HandoffRequired {
-                id,
-                reason: "password fields are filled by the human unless this is a local test site in auto-approve mode",
-            });
-        }
+        self.check_password(id)?;
         self.act(|browser| {
             let tab = browser.tab;
             browser.click_raw(id)?;
@@ -1308,14 +1314,16 @@ impl AgentBrowser {
             else {
                 return Err(browser.not_interactable(id, Why::NoFocus));
             };
+            let length = scope
+                .parsed_document
+                .borrow()
+                .element_data(node)
+                .and_then(|e| e.attributes.get("value"))
+                .map(|v| v.chars().count())
+                .unwrap_or(0);
+            // (Focus alone makes some a password field.)
+            browser.check_password(id)?;
             if clear {
-                let length = scope
-                    .parsed_document
-                    .borrow()
-                    .element_data(node)
-                    .and_then(|e| e.attributes.get("value"))
-                    .map(|v| v.chars().count())
-                    .unwrap_or(0);
                 // The runtime applies one Backspace per frame.
                 for _ in 0..length {
                     browser.frame(WindowInput {
@@ -1329,6 +1337,8 @@ impl AgentBrowser {
                     typed: text.to_string(),
                     ..WindowInput::default()
                 });
+                // (Or the first letter does.)
+                browser.typed_a_secret |= browser.is_secret(id);
             }
             if submit {
                 browser.frame(WindowInput {
@@ -1338,6 +1348,32 @@ impl AgentBrowser {
             }
             Ok(())
         })
+    }
+
+    fn is_secret(&self, id: NodeId) -> bool {
+        self.scope(id).is_some_and(|(scope, node)| {
+            let document = scope.parsed_document.borrow();
+            document.element_data(node).is_some_and(|e| e.is_secret())
+        })
+    }
+
+    // Whether the agent may type into `id` as far as passwords go.
+    fn check_password(&mut self, id: NodeId) -> Result<(), AgentError> {
+        let secret = self.is_secret(id);
+        self.typed_a_secret |= secret;
+        if secret && !self.may_type_password() {
+            return Err(AgentError::HandoffRequired {
+                id,
+                reason: "password fields are filled by the human unless this is a local test site in auto-approve mode",
+            });
+        }
+        Ok(())
+    }
+
+    /// The last [`Self::type_text`] was for a password field, if only one by
+    /// then: a log leaves out its text.
+    pub fn typed_a_secret(&self) -> bool {
+        self.typed_a_secret
     }
 
     pub fn press(&mut self, key: &str) -> Result<Observation, AgentError> {
@@ -1730,9 +1766,13 @@ impl AgentBrowser {
             mouse_position: self.pointer,
             ..WindowInput::default()
         };
-        let commands = mb_page::palette::with_theme(light, || {
+        let mut commands = mb_page::palette::with_theme(light, || {
             self.state.display_list(width, window_height, &input)
         });
+        // (The person's window shows what "show password" does, this does not.)
+        let mut secrets = HashSet::new();
+        shown_secrets(&self.state, &mut secrets);
+        mask_text(&mut commands, &secrets);
         let mut full = rasterize(&commands, width, window_height);
         // A field's text is first measured when it is painted: only then is it
         // known which files of the page's fonts it needs (docs/font-family.md
@@ -1743,9 +1783,10 @@ impl AgentBrowser {
                 let state = &mut self.state;
                 state.display_list_with_new_fonts(width, window_height, &input)
             });
-            let Some(commands) = again else {
+            let Some(mut commands) = again else {
                 break;
             };
+            mask_text(&mut commands, &secrets);
             full = rasterize(&commands, width, window_height);
         }
         Screenshot {
@@ -2344,7 +2385,9 @@ impl AgentBrowser {
     // The page holds a navigation: `call` waits for the person's answer.
     fn ask(&mut self, mut call: Asking) -> AgentError {
         call.came_to = Some((self.tab, self.page_key()));
-        let held = self.held_action().map(describe_action);
+        let session = self.state.session();
+        let held = self.held_action();
+        let held = held.map(|held| describe_action(held, session));
         let Some((action, tab)) = held.zip(self.held_tab()) else {
             return AgentError::NothingPending;
         };
@@ -2378,7 +2421,7 @@ impl AgentBrowser {
                 self.on_page(tab, BrowserState::block_held);
                 continue;
             }
-            let action = describe_action(&held);
+            let action = describe_action(&held, self.state.session());
             let asked = AskedAlone {
                 tab,
                 action: action.clone(),
@@ -2558,11 +2601,12 @@ impl AgentBrowser {
                     "{what} of this action was refused, too (by the approval policy, or outside the allowed sites)"
                 ));
             }
-            let target = event.action.target.to_string();
+            let session = self.state.session();
+            let target = session.hide_secrets(&event.action.target.to_string());
             match event.decision {
                 PolicyDecision::Denied { remembered } => {
                     return Err(AgentError::ApprovalDenied {
-                        action: describe_action(&event.action),
+                        action: describe_action(&event.action, session),
                         remembered,
                         observation: Box::new(observation),
                     });
@@ -3328,7 +3372,7 @@ impl AgentBrowser {
             .map(|url| {
                 let page = self.scope(id).and_then(|(s, _)| s.current_url.as_ref());
                 Box::new(PageLink {
-                    url,
+                    url: self.state.session().hide_secrets(&url),
                     origin: page.map(observation::origin_of),
                 })
             });

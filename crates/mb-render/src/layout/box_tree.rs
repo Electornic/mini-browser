@@ -643,10 +643,7 @@ fn text_item(children: Vec<StyledNode>) -> StyledNode {
     });
     StyledNode {
         node_id: first.node_id,
-        node_type: NodeType::Element(ElementData {
-            tag_name: Pseudo::Text.tag().into(),
-            attributes: Default::default(),
-        }),
+        node_type: NodeType::Element(ElementData::new(Pseudo::Text.tag(), Default::default())),
         specified_values: values,
         contents_ancestors: Vec::new(),
         generated: None,
