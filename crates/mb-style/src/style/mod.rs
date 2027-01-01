@@ -426,6 +426,7 @@ impl PassSetup<'_> {
             var_memo: &var_memo,
             viewport: Viewport::new(media, readers),
             ancestor_filter: RefCell::new(root_ancestor_filter(document, root)),
+            selector_caches: RefCell::default(),
             counters: RefCell::new(counters::CounterState::default()),
             media_context: media,
             shadow_scopes: RefCell::new(HashMap::new()),
@@ -554,6 +555,9 @@ pub(super) struct Cascade<'a> {
     /// pass fast-reject selectors with it. Starts with the pass root's own
     /// ancestors ([`root_ancestor_filter`]).
     pub ancestor_filter: RefCell<selectors::bloom::BloomFilter>,
+    /// What matching has worked out in this pass: each row's place under
+    /// `:nth-child` from the one before it, what `:has()` found.
+    pub selector_caches: RefCell<selectors::context::SelectorCaches>,
     /// The counters and list styles in scope at the node being styled
     /// (compat round 6 3c) — new for every pass: a pass over a node inside
     /// the tree (`getComputedStyle`) starts with none.

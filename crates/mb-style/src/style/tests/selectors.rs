@@ -557,3 +557,41 @@ fn comments_are_invisible_to_structural_pseudo_classes() {
     );
     assert_eq!(marks_of(&marks), "a1 b2 c1");
 }
+
+/// Striped tables. Each row's place used to be counted from the first, and
+/// each step of the count looked for the row among all of them.
+#[test]
+fn a_long_striped_table_is_styled_row_by_row() {
+    const ROWS: usize = 2_000;
+    let rows = "<tr><td>a</td><td>b</td></tr>\n".repeat(ROWS);
+    let start = std::time::Instant::now();
+    let styled = style_page(
+        &format!("<html><body><table><tbody>{rows}</tbody></table></body></html>"),
+        "tr { color: #000001 } tr:nth-child(even) { color: #000002 } \
+         tr:nth-last-child(3) { color: #000003 } tr:nth-of-type(5) { color: #000004 } \
+         td:nth-child(2) { color: #000005 }",
+    );
+    let took = start.elapsed();
+    let body = find_tag(&styled, "tbody").unwrap();
+    let rows: Vec<&style::StyledNode> = body
+        .children
+        .iter()
+        .filter(|n| !n.children.is_empty())
+        .collect();
+    assert_eq!(rows.len(), ROWS);
+    for (i, row) in rows.iter().enumerate() {
+        let expected = match i + 1 {
+            n if n == ROWS - 2 => 3,
+            5 => 4,
+            n => 1 + (n + 1) as u8 % 2,
+        };
+        assert_eq!(
+            row.value("color").cloned(),
+            rgb(0, 0, expected),
+            "row {}",
+            i + 1
+        );
+        assert_eq!(row.children[1].value("color").cloned(), rgb(0, 0, 5));
+    }
+    assert!(took.as_secs() < 5, "{took:?}");
+}

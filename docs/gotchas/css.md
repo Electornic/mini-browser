@@ -52,6 +52,7 @@
 
 ### 셀렉터 규칙 색인 (호환성 3차 후속 F4)
 - 캐스케이드는 노드마다 `Stylesheet::index`(`css/rule_index.rs`)가 주는 후보 셀렉터만 시험한다 — 오른쪽 끝 복합의 id/클래스/태그 버킷 + 범용 목록. 키는 `dom_select` 의 매칭 규칙과 같아야 한다(id·클래스 대소문자 구분, 클래스는 `split_whitespace`, 태그는 ASCII 대소문자 무시): **`dom_select` 의 `has_id`/`has_class`/`has_local_name` 을 바꾸면 색인 키도 같이**. 파싱 뒤 `rules` 를 고치면 `reindex()`. 동등성은 `with_flat_index()`(전부 범용) 와 비교하는 테스트·퍼저(`IndexMismatch`)가 지킨다.
+- `:nth-child` 들의 몇 번째인지는 `Cascade::selector_caches` 가 **스타일 패스 하나 동안** 든다(D4). 노드마다 새로 만들면 긴 표가 행 수의 세제곱이 된다(4,000행 7.9초 → 27 ms). 앞뒤 형제로 가는 걸음은 `Document::{previous,next}_{sibling,element_sibling}` 로 한다: 부모의 목록에서 자기를 찾는 `position` 을 걸음마다 부르면 제곱이다.
 
 ### 상태 의사 클래스 = 속성 + 포커스 원인 (호환성 3차 4b)
 - `:checked`·`:disabled`/`:enabled` 는 **속성**을 읽는다(`checked`·`selected`·`disabled`, `fieldset[disabled]` 자손, 단일 선택 `<select>` 에 `selected` 가 없으면 첫 option). 그래서 토글은 `Document::touch()` 로 리비전을 올려야 다음 프레임이 재스타일한다 — 새 상태 변경 경로(JS `.checked =` 같은 IDL 반사를 넣을 때)도 속성을 바꾸고 `touch()`. `:focus-visible` 은 `BrowserState::focus_from_keyboard`(포커스 이동 원인 `FocusCause`, Tab = 키보드)가 정하고 **뷰 캐시 키**에 들어 있다 — 포커스를 옮기는 새 경로는 `set_focus_path(경로, 원인)` 를 지나게. 텍스트 입력류는 원인과 무관하게 참(Chrome). `:focus-within` 은 포커스가 없으면 첫 비교에서 거짓.

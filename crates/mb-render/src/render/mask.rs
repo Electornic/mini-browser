@@ -11,6 +11,7 @@
 
 use crate::css::{BackgroundSize, SizeAxis, Value};
 use crate::layout::{LayoutBox, Rect};
+use crate::resource::Pixels;
 
 use super::display_list::{PaintContext, apply_alpha, background_tile_size};
 use super::{DisplayCommand, ImageCommand};
@@ -42,7 +43,8 @@ fn tinted(
         Some(Value::Color(color)) if color.a > 0 => apply_alpha(*color, alpha),
         _ => return None,
     };
-    let (width, height, pixels) = mask_image(raw, ctx)?;
+    let pixels = mask_image(raw, ctx)?;
+    let (width, height) = (pixels.width() as f32, pixels.height() as f32);
     // `mask-origin` / `mask-clip` are `border-box` initially (not the
     // background's padding box).
     let area = layout_box.dimensions.border_box();
@@ -53,8 +55,7 @@ fn tinted(
         Some(Value::BackgroundSize(size)) => *size,
         _ => BackgroundSize::Size(SizeAxis::Auto, SizeAxis::Auto),
     };
-    let (tile_w, tile_h) =
-        background_tile_size(size, area.width, area.height, width as f32, height as f32)?;
+    let (tile_w, tile_h) = background_tile_size(size, area.width, area.height, width, height)?;
     let offset = |name: &str, free: f32| match crate::layout::length_like(node, name) {
         Some(length) => length.resolve(free),
         None => 0.0,
@@ -95,8 +96,6 @@ fn tinted(
         y,
         width: w,
         height: h,
-        source_width: width,
-        source_height: height,
         pixels,
         source_x: 0.0,
         source_y: 0.0,
@@ -107,18 +106,16 @@ fn tinted(
     }))
 }
 
-type Decoded = (usize, usize, std::sync::Arc<Vec<u32>>);
-
 /// The mask image: a fetched one from the page's image map (keyed like
 /// `background-image`), or a `data:` URL decoded here — the fetcher only
 /// speaks http(s), and the daum / naver / kakaocorp masks are `data:`
 /// SVGs, often behind `var()`.
-fn mask_image(raw: &str, ctx: &PaintContext) -> Option<Decoded> {
+fn mask_image(raw: &str, ctx: &PaintContext) -> Option<Pixels> {
     if crate::image_source::is_data_url(raw) {
         let image = crate::image_source::data_image(raw)?;
-        return Some((image.width, image.height, image.pixels));
+        return Some(image.pixels);
     }
     let key = crate::image_source::image_key(raw, ctx.base_url)?;
     let image = ctx.images.get(&key)?;
-    Some((image.width, image.height, image.pixels.clone()))
+    Some(image.pixels.clone())
 }

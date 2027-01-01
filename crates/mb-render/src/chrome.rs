@@ -505,9 +505,6 @@ pub(crate) fn favicon_command(favicon: &LoadedImage, x: f32, y: f32) -> render::
         y,
         width: TAB_FAVICON_SIZE,
         height: TAB_FAVICON_SIZE,
-        source_width: favicon.width,
-        source_height: favicon.height,
-        // Shares the pixels (`Arc`).
         pixels: favicon.pixels.clone(),
         source_x: 0.0,
         source_y: 0.0,
@@ -696,8 +693,6 @@ fn refresh_button_commands(rect: layout::Rect, hovered: bool) -> Vec<render::Dis
             y: rect.y + (rect.height - REFRESH_ICON_SIZE) / 2.0,
             width: REFRESH_ICON_SIZE,
             height: REFRESH_ICON_SIZE,
-            source_width: REFRESH_ICON_RASTER,
-            source_height: REFRESH_ICON_RASTER,
             pixels,
             source_x: 0.0,
             source_y: 0.0,
@@ -724,12 +719,12 @@ fn hex(color: css::Color) -> String {
 /// colour pair on this thread. The key holds the colours, so a theme switch
 /// or hover picks another entry rather than a stale one (tokens are
 /// functions — AGENTS.md).
-fn refresh_icon_pixels(ink: css::Color, ground: css::Color) -> Option<std::sync::Arc<Vec<u32>>> {
+fn refresh_icon_pixels(ink: css::Color, ground: css::Color) -> Option<crate::resource::Pixels> {
+    use crate::resource::Pixels;
     use std::cell::RefCell;
-    use std::sync::Arc;
     type Key = ((u8, u8, u8), (u8, u8, u8));
     thread_local! {
-        static CACHE: RefCell<Vec<(Key, Arc<Vec<u32>>)>> = const { RefCell::new(Vec::new()) };
+        static CACHE: RefCell<Vec<(Key, Pixels)>> = const { RefCell::new(Vec::new()) };
     }
     let key: Key = ((ink.r, ink.g, ink.b), (ground.r, ground.g, ground.b));
     if let Some(hit) = CACHE.with(|cache| {
@@ -737,7 +732,7 @@ fn refresh_icon_pixels(ink: css::Color, ground: css::Color) -> Option<std::sync:
             .borrow()
             .iter()
             .find(|(k, _)| *k == key)
-            .map(|(_, pixels)| Arc::clone(pixels))
+            .map(|(_, pixels)| pixels.clone())
     }) {
         return Some(hit);
     }
@@ -771,7 +766,7 @@ fn refresh_icon_pixels(ink: css::Color, ground: css::Color) -> Option<std::sync:
         if cache.len() >= 8 {
             cache.remove(0);
         }
-        cache.push((key, Arc::clone(&pixels)));
+        cache.push((key, pixels.clone()));
     });
     Some(pixels)
 }

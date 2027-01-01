@@ -551,13 +551,8 @@ pub struct ImageCommand {
     pub y: f32,
     pub width: f32,
     pub height: f32,
-    pub source_width: usize,
-    pub source_height: usize,
-    // `Rc` so cache-hit clones of the surrounding `Vec<DisplayCommand>` only
-    // bump a refcount rather than copying every decoded pixel. The source
-    // `LoadedImage` still owns its own `Vec<u32>` — the wrap happens once
-    // at display-list construction.
-    pub pixels: std::sync::Arc<Vec<u32>>,
+    /// Shared with the loaded image: a frame copies none of it.
+    pub pixels: crate::resource::Pixels,
     // Source-pixel offset that lands at the box's top-left, used by
     // `background-position` to slice a sprite strip without scaling. When
     // both are zero the existing scale-to-fit path runs (current
