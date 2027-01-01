@@ -58,7 +58,7 @@
 - 칸의 값은 `Document::control_value`, `<select>` 가 고른 것은 `Document::chosen_options`(`mb-dom` `dom/controls.rs`) 하나가 답한다 — 스크립트, 폼 제출, `required`, `:checked`, 에이전트, 타이핑이 모두 여기서 읽는다. `attributes.get("value")` 를 직접 읽으면 아무도 안 친 `<textarea>` 의 처음 글을 놓친다.
 - 상태는 속성에 산다: 친 글은 `value`, 고른 항목은 `selected`. 하나만 고르는 `<select>` 는 `selected` 가 여럿이면 마지막, 없으면 꺼지지 않은 첫 항목이다(`size` 가 2 이상이면 없음). 스크립트가 아무것도 안 고른 상태(`selectedIndex = -1`, 없는 값)는 속성으로 적을 수 없어 `ElementData::none_chosen_of` 에 그때의 항목들을 적고, 항목이 바뀌면 다시 첫 항목이 된다(Chrome).
 - `<textarea>` 에 `value` 가 생기면 처음 글의 상자는 그리지 않는다(`painted_children`). 레이아웃은 그대로라 타이핑의 빠른 길(`repaint_field_value`)이 선다.
-- 남은 것: `<select>` 가 고른 글은 창에 안 그려진다(빈 상자). `setAttribute('selected', '')` 는 다른 항목의 `selected` 를 지우지 않는다.
+- 남은 것: `<select>` 가 고른 글은 창에 안 그려진다(빈 상자). `setAttribute('selected', '')` 는 다른 항목의 `selected` 를 지우지 않는다. 표시만 있고 안 고른 항목(`new Option(t, v, true, false)`)은 나타낼 수 없어 표시를 안 단다.
 
 ### 스크립트 에러 위치
 - 페이지 스크립트는 `EvalOptions::filename` 에 **라벨**을 달고 평가된다: 외부 = 원래 `src` 속성 값, 인라인 = `{쿼리 뺀 문서 URL}#inline-{n}`(0부터, 문서 순서). 에러 줄은 `js/error_location.rs` 한 곳에서 만든다 — `{message} (near "callee") at {url}:{line}:{col}`(URL 은 쿼리·프래그먼트 제거, `#inline-n` 만 유지). 최상위 에러는 `execute_with_url` 의 `ScriptError` → `install_document` 가 콘솔 버퍼에 `Uncaught in script: …`, 리스너·타이머·rAF 는 `__mb_report_error` 가 `err.stack` 을 Rust 로 넘겨 같은 함수를 탄다. 새 에러 경로를 만들면 이 둘 중 하나로 — `String(err)` 만 남기지 말 것.

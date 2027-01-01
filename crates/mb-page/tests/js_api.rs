@@ -3800,6 +3800,15 @@ fn a_script_fills_a_select() {
         says("s.options[0] = new Option('New', 'n'); s.length = 2; say()"),
         "2|n|New=n,="
     );
+    // By id or name; an option of another select is no place to add one.
+    assert_eq!(
+        says(
+            "s.options[0].id = 'first'; var t = document.createElement('select'); t.add(new Option('T')); var e = '';\
+             try { s.add(new Option('X'), t.options[0]); } catch (x) { e = x.name; }\
+             [s.options.first === s[0], 'nobody' in s.options, e, t.length, s.length].join()"
+        ),
+        "true,false,NotFoundError,1,2"
+    );
     assert_eq!(
         says("s.remove(); String(document.getElementById('s'))"),
         "null"

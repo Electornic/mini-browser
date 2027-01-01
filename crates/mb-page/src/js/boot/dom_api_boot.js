@@ -175,7 +175,7 @@
         traps.kind = kind;
         traps.arg = arg;
         traps.revision = revision;
-        traps.named = proto === collectionProto;
+        traps.named = proto !== nodeListProto;
         traps.make = kind === CHILD_NODES ? makeNode : makeElement;
         return traps;
     }
@@ -355,8 +355,16 @@
     }
     function placeOption(select, option, before) {
         if (typeof before === 'number') before = optionAt(select, before);
-        if (before == null) apply(elemAppend, select, [option]);
-        else apply(elemInsertBefore, parentOf(before), [option, before]);
+        if (before == null) {
+            apply(elemAppend, select, [option]);
+            return;
+        }
+        for (var at = before._nodeId; at != null && at !== select._nodeId;) at = nodeParent(at);
+        if (at == null || before._nodeId === select._nodeId) {
+            throw domError('NotFoundError', "Failed to execute 'add' on 'HTMLSelectElement': The " +
+                'node before which the new node is to be inserted is not a descendant of this node.');
+        }
+        if (before !== option) apply(elemInsertBefore, parentOf(before), [option, before]);
     }
     function removeOption(select, index) {
         var option = optionAt(select, toInt(index));
@@ -478,6 +486,8 @@
         var label = getAttr(this._nodeId, 'label');
         return label == null ? '' : label;
     }, function (label) { setAttr(this._nodeId, 'label', StringCtor(label)); });
+    // (An option marked but not chosen can't be told from a chosen one here:
+    // `defaultSelected` alone marks nothing.)
     function Option(text, value, defaultSelected, selected) {
         if (new.target === undefined) {
             throw new TypeErrorCtor("Failed to construct 'Option': Please use the 'new' operator.");
