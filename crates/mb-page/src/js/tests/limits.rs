@@ -61,6 +61,16 @@ fn what_was_to_run_after_a_stopped_callback_still_does() {
          setTimeout(function () { for (var k = 0; k < 1e5; k++) {} after++; }, 0);",
         "b.innerHTML = '<x-c></x-c>'; customElements.whenDefined('x-c').then(function () { after++; }); \
          customElements.define('x-c', class extends HTMLElement { connectedCallback() { spin(); } });",
+        "b.innerHTML = '<x-d></x-d><x-d></x-d><x-d></x-d>'; var seen = 0; \
+         customElements.define('x-d', class extends HTMLElement { \
+         connectedCallback() { if (++seen < 3) spin(); after++; } });",
+        "var seen = 0; customElements.define('x-e', class extends HTMLElement { \
+         connectedCallback() { if (++seen < 3) spin(); after++; } }); \
+         b.append(document.createElement('x-e'), document.createElement('x-e'), document.createElement('x-e'));",
+        "if (window.__mb_stops) spin(); class T extends HTMLElement { constructor() { super(); spin(); } \
+         static get then() { spin(); } } \
+         customElements.whenDefined('x-f'); b.innerHTML = '<x-f></x-f>'; \
+         setTimeout(function () { after++; }, 0); customElements.define('x-f', T);",
         "new MutationObserver(spin).observe(b, { attributes: true }); \
          new MutationObserver(function () { after++; }).observe(b, { attributes: true }); b.title = 'x';",
         "var s = document.createElement('script'); \

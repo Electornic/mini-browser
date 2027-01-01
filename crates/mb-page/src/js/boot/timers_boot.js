@@ -136,7 +136,7 @@
     };
 
     // (An interval whose callback was stopped is over.)
-    survey.onStop(function () {
+    globalThis.__mb_stops.onStop(function () {
         function left(list, from, then) {
             var all = [];
             for (; from < list.length; from++) all[all.length] = list[from];

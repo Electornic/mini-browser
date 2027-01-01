@@ -14,7 +14,7 @@
     var makeNode = globalThis.__mb_make_node;
     delete globalThis.__mb_doc_roots;
     var doc = globalThis.document;
-    var survey = globalThis.__mb_survey;
+    var stops = globalThis.__mb_stops;
 
     var NodeFilter = {
         FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3,
@@ -71,7 +71,7 @@
         var f = owner.filter;
         if (f === null || f === undefined) return ACCEPT;
         owner.__active = true;
-        return survey.always(function () {
+        return stops.always(function () {
             var result = typeof f === 'function'
                 ? apply(f, undefined, [node])
                 : f.acceptNode(node);

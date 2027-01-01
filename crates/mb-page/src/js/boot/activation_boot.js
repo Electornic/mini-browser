@@ -26,7 +26,7 @@
     var POPOVER_ACTIONS = ['toggle', 'show', 'hide'];
     // HTML's "click in progress" flag, per element.
     var inProgress = create(null);
-    g.__mb_survey.onStop(function () { inProgress = create(null); });
+    g.__mb_stops.onStop(function () { inProgress = create(null); });
 
     function has(id, name) { return getAttr(id, name) != null; }
     // Checkedness is IDL state in Chrome (no MutationObserver record);

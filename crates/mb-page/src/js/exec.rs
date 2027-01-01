@@ -3,6 +3,9 @@ use std::time::Instant;
 use super::limits::MAX_DRAIN;
 use super::*;
 
+/// How often what a stopped script left half done is gone at.
+const MAX_PUT_RIGHT: u32 = 3;
+
 /// Jobs one microtask checkpoint may run (compat round 6 D11): a promise
 /// or MutationObserver loop that never empties the queue stops here, and
 /// the frame ends.
@@ -225,10 +228,22 @@ impl JsRuntime {
     /// Put right what a stopped script left as it was (`limits.rs`): none of
     /// its `finally` blocks ran, nor the engine's own around it.
     fn after_a_stop(&self) {
-        if self.script_limit.take_stopped() {
+        // (That can come to the page's own code: a promise asks what it is
+        // given for its `then`. So it may be stopped too, and goes on with
+        // the rest, but not forever.)
+        for _ in 0..MAX_PUT_RIGHT {
+            if !self.script_limit.take_stopped() {
+                return;
+            }
             survey::no_script_runs();
-            self.call_hook("__mb_after_stop", ());
+            self.context.with(|ctx| {
+                if let Ok(hook) = ctx.globals().get::<_, Function<'_>>("__mb_after_stop") {
+                    let _ = hook.call::<_, ()>(()).catch(&ctx);
+                }
+            });
         }
+        self.script_limit.take_stopped();
+        survey::no_script_runs();
     }
 
     /// Hand finished `fetch()` / async XHR requests back to the page

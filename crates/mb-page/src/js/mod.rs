@@ -659,6 +659,8 @@ impl JsRuntime {
             .expect("windows should register");
             dom_globals::register_prototype_layout(&ctx)
                 .expect("DOM prototype layout should register");
+            // What puts a stopped script's leavings right is not the page's.
+            let _ = ctx.globals().remove("__mb_stops");
             // 10th survey diagnostics (survey only): after every engine
             // global, before any page script.
             if let Some(prelude) = &survey_hooks_config.prelude {

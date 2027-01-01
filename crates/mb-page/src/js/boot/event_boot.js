@@ -21,7 +21,7 @@
     var reportError = globalThis.__mb_report_error;
     // Round 6 P2: a listener record keeps the script that added it (`src`)
     // and runs under it — the probe's error attribution only.
-    var survey = globalThis.__mb_survey;
+    var survey = globalThis.__mb_survey, stops = globalThis.__mb_stops;
     var nativeEventPath = globalThis.__mb_event_path;
     delete globalThis.__mb_event_path;
     var EventProto = globalThis.Event.prototype;
@@ -262,7 +262,7 @@
     // keys while the walk runs.
     function runPath(event, keys, bubbles, targets) {
         hide(event, '__mb_path', keys);
-        survey.always(function () {
+        stops.always(function () {
             walk(event, keys, bubbles, targets);
         }, function () {
             hide(event, '__mb_path', null);
@@ -500,7 +500,7 @@
         hide(event, '__immediateStopped', false);
         setField(event, 'target', target);
         setField(event, 'isTrusted', false);
-        survey.always(function () {
+        stops.always(function () {
             runPath(event, keys, event.bubbles === true, targets);
         }, function () {
             hide(event, '__mb_dispatching', false);

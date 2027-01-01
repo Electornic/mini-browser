@@ -35,7 +35,7 @@
     var dispatch = ETProto.dispatchEvent;
     var reportError = globalThis.__mb_report_error;
     // Round 6 P2: observers run under the script that made them.
-    var survey = globalThis.__mb_survey;
+    var survey = globalThis.__mb_survey, stops = globalThis.__mb_stops;
     var boxMetrics = globalThis.__mb_elem_box_metrics;
     var contentBox = globalThis.__mb_elem_content_box;
     var matchMediaHook = globalThis.__mb_match_media;
@@ -726,7 +726,7 @@
             port.__scheduled = false;
             if (port.__closed || port.__queue.length === 0) return;
             var data = apply(arrayShift, port.__queue, []);
-            survey.always(function () {
+            stops.always(function () {
                 apply(dispatch, port, [new MessageEventCtor('message', { data: data })]);
             }, function () {
                 if (port.__queue.length > 0) {
