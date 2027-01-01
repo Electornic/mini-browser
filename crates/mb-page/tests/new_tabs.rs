@@ -1,6 +1,9 @@
 //! Links and forms for a new tab, and `window.open` (docs/tabs.md "새 탭
 //! 링크와 window.open").
 
+#[path = "new_tabs/messages.rs"]
+mod messages;
+
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;

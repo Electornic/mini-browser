@@ -322,6 +322,12 @@ fn start_browser(header: &Value, options: &ReplayOptions) -> Result<AgentBrowser
                 site: serde_json::from_value(tab["site"].clone()).unwrap_or_default(),
                 opener: number(&tab["opener"]),
                 awaits: serde_json::from_value(tab["awaits"].clone()).unwrap_or_default(),
+                popup: tab["popup"] == true,
+                arriving: tab["arriving"] == true,
+                linked: tab["linked"] == true,
+                unheard: tab["unheard"] == true,
+                name: tab["name"].as_str().unwrap_or_default().into(),
+                renamed: tab["renamed"].as_str().map(String::from),
             })
         });
         let order = header["tab_order"].as_array();

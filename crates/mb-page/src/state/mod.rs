@@ -33,8 +33,8 @@ mod typed_address;
 pub use ime::ImeRequest;
 pub use session::Session;
 pub use tabs::{
-    AgentTabInfo, ByPerson, CRASHED, GoneTab, HandOver, MAX_TABS, Routed, Shown, TabOwner, Tabs,
-    discard,
+    AgentTabInfo, ByPerson, CRASHED, GoneTab, HandOver, MAX_TABS, MESSAGE_HOPS, Routed, Shown,
+    TabOwner, Tabs, discard,
 };
 
 use std::{cell::RefCell, collections::HashMap, env, rc::Rc, sync::Arc, sync::mpsc};
@@ -378,6 +378,9 @@ pub struct BrowserState {
     /// Replay: only these become questions (`policy::loggable`), the rest is
     /// dropped as if nobody could be asked. `None`: any.
     pub asks_only: Option<Vec<String>>,
+    /// How often this document changed as it heard what another window's page
+    /// told it.
+    pub changed_by_told: u64,
     /// Who sent the tab where it is on its way to, and who brought it where it
     /// is. (Whoever drives it clears the second.)
     sent_by: MovedBy,
@@ -386,6 +389,9 @@ pub struct BrowserState {
     pub untold: bool,
     /// In an agent's page: the person's own hand sent it here.
     pub came_by_hand: bool,
+    /// A script had brought it here, or sent it, before a call had to do with
+    /// it ([`Self::note_sent_before`]), and the agent was not told.
+    pub came_unsaid: bool,
     // Dropped because no question could be put, since the agent layer last
     // asked (`take_unasked`): method and address, each once.
     unasked: Vec<String>,
@@ -436,6 +442,8 @@ struct PendingNavigation {
     came: Option<WorkerResult>,
     /// [`BrowserState::note_hand`].
     by_hand: bool,
+    /// [`BrowserState::note_sent_before`].
+    unsaid: bool,
 }
 
 impl PendingNavigation {
@@ -789,10 +797,12 @@ impl BrowserState {
             handed: false,
             turned_away: false,
             asks_only: None,
+            changed_by_told: 0,
             sent_by: MovedBy::default(),
             moved_by: MovedBy::default(),
             untold: false,
             came_by_hand: false,
+            came_unsaid: false,
             unasked: Vec::new(),
             frames,
             frame_patience: frames::MAX_WAIT,

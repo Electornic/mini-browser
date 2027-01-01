@@ -189,10 +189,14 @@ impl SessionLog {
         self
     }
 
-    /// The agent's tabs then, if it has had several or no page is in the one.
+    /// The agent's tabs then, if it has had several, or the one has a name or no
+    /// page.
     pub fn with_tabs(mut self, tabs: &StartTabs) -> Self {
-        let pageless = |tab: &StartTab| tab.failure.is_some() || tab.site.is_some();
-        if tabs.last > 1 || tabs.open.iter().any(pageless) {
+        let more = |tab: &StartTab| {
+            let named = !tab.name.is_empty() || tab.renamed.is_some();
+            tab.failure.is_some() || tab.site.is_some() || named
+        };
+        if tabs.last > 1 || tabs.open.iter().any(more) {
             let one = |tab: &StartTab| {
                 let mut one = json!({"tab": tab.number, "url": tab.url, "opener": tab.opener});
                 if let Some(failure) = &tab.failure {
@@ -204,6 +208,24 @@ impl SessionLog {
                 // (An empty one that a page in others is to send somewhere.)
                 if let Some(awaits) = &tab.awaits {
                     one["awaits"] = json!(awaits);
+                }
+                if tab.popup {
+                    one["popup"] = json!(true);
+                }
+                if tab.arriving {
+                    one["arriving"] = json!(true);
+                }
+                if tab.linked {
+                    one["linked"] = json!(true);
+                }
+                if tab.unheard {
+                    one["unheard"] = json!(true);
+                }
+                if !tab.name.is_empty() {
+                    one["name"] = json!(tab.name);
+                }
+                if let Some(name) = &tab.renamed {
+                    one["renamed"] = json!(name);
                 }
                 one
             };

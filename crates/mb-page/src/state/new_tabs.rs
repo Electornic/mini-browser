@@ -211,6 +211,7 @@ impl BrowserState {
             self.moved_by = by;
             self.untold = true;
             self.came_by_hand = false;
+            self.came_unsaid = false;
         }
         if self.pending_navigation.take().is_some() {
             self.set_status("", Tone::Muted);
@@ -361,7 +362,10 @@ impl BrowserState {
         };
         let request = TabRequest::Open {
             owner,
-            window: Promised::new(&windows, opener, name),
+            window: match opening.behind {
+                true => Promised::new(&windows, opener, name),
+                false => Promised::by_page(&windows, opener, name),
+            },
             load: Some(load),
             front: opening.live && !opening.behind,
         };
@@ -431,11 +435,11 @@ impl BrowserState {
         true
     }
 
-    /// Replay: an empty tab of the agent's, as `window.open` makes one.
+    /// Replay: an empty tab of the agent's. (Not yet one a page opened.)
     pub fn open_empty_agent_tab(&mut self) {
         let request = TabRequest::Open {
             owner: self.owner,
-            window: Promised::new(self.windows(), Some(self.window), ""),
+            window: Promised::new(self.windows(), None, ""),
             load: None,
             front: false,
         };
@@ -740,7 +744,7 @@ impl BrowserState {
                     self.tell_full(owner);
                     return;
                 }
-                self.open_window(owner, Promised::new(&windows, None, ""), &url);
+                self.open_window(owner, Promised::by_page(&windows, None, ""), &url);
             }
             WindowAction::Go { window: None, url } if is_about_blank(&url) => {
                 self.ask_for_tab(TabRequest::Go {

@@ -13,6 +13,7 @@ use super::*;
 
 mod alone;
 mod handed;
+mod messages;
 mod none;
 mod recorded;
 mod told;
@@ -362,7 +363,7 @@ fn a_key_does_not_go_to_a_page_the_agent_has_not_seen() {
 #[test]
 fn a_key_does_not_go_to_a_page_that_came_before_the_call_did() {
     const HOME: &str = "<a href='/next'>Next</a><script>
-        setTimeout(function () { document.querySelector('a').click(); }, 100);</script>";
+        setTimeout(function () { document.querySelector('a').click(); }, 900);</script>";
     let (base, seen) = serve(&[("/", HOME), ("/next", FORM)]);
     let mut window = Window::on(&base);
     window.key(TabKey::New);
@@ -1558,13 +1559,13 @@ fn a_step_taken_over_in_a_new_tab_tells_where_the_first_is() {
 
 #[test]
 fn a_call_that_waited_hears_nothing_of_a_card_that_is_gone() {
-    let (mut window, mut rx, _) = asks_in_a_popup(800);
+    let (mut window, mut rx, _) = asks_in_a_popup(1_500);
     window.key(TabKey::New);
     window.worker.park_reply_after = Duration::ZERO;
     assert!(window.reply(&mut rx).starts_with("person_away"));
     window.worker.park_reply_after = Duration::from_secs(45);
     let mut look = window.call(observe());
-    window.frames(2_500);
+    window.frames(2_600);
     window.key(TabKey::Nth(1));
     let said = window.reply(&mut look);
     assert!(said.starts_with("ok"), "{said}");

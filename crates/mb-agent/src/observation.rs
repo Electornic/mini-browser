@@ -182,6 +182,8 @@ pub struct TabPage {
     pub address: Option<String>,
     /// `None`: another one is on its way.
     pub document: Option<u64>,
+    /// How often that changed for what another tab's page told it.
+    pub changed_by_told: u64,
 }
 
 impl TabPage {
@@ -189,7 +191,8 @@ impl TabPage {
     pub fn is_as(&self, before: &Self) -> bool {
         // (On its way: a redirect may bring it to another address.)
         let one = self.document.zip(before.document);
-        let same = one.is_none_or(|one| one.0 == one.1 && self.address == before.address);
+        let same = one.is_none_or(|one| one.0 == one.1 && self.address == before.address)
+            && self.changed_by_told == before.changed_by_told;
         same && (self.number, self.used) == (before.number, before.used)
     }
 }
@@ -209,6 +212,19 @@ pub struct StartTab {
     /// It is empty, and waits for a page in the tabs with these numbers to send
     /// it somewhere. True: it comes up then.
     pub awaits: Option<(Vec<u32>, bool)>,
+    /// A page opened it: it may close itself. `arriving`: its page was on its way
+    /// then. (That may as it loads. One that was there had not closed: only if it
+    /// finds its opener again.)
+    pub popup: bool,
+    pub arriving: bool,
+    /// Its page reaches the one in `opener`, by `window.opener`.
+    pub linked: bool,
+    /// That one came later: it did not hear what this said as it loaded.
+    pub unheard: bool,
+    /// `window.name` as its page found it, and the one it was given since. (None
+    /// of them if it is too long to be one.)
+    pub name: String,
+    pub renamed: Option<String>,
 }
 
 /// A tab of the agent's, for the trusted block: no words of its page's (a
@@ -1002,9 +1018,10 @@ impl Observation {
             changed.write_details(&mut out);
         }
         for dialog in &self.dialogs {
-            let answer = match dialog.kind.as_str() {
-                "confirm" => " → false",
-                "prompt" | "open" => " → null",
+            // (Which tab it was in comes after that.)
+            let answer = match dialog.kind.split(' ').next() {
+                Some("confirm") => " → false",
+                Some("prompt" | "open") => " → null",
                 _ => "",
             };
             let _ = writeln!(
