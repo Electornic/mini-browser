@@ -439,15 +439,16 @@ impl PassSetup<'_> {
             active: state.active,
             focus_visible: state.focus_visible,
         };
-        // The root font-size feeds rem resolution for every descendant. Compute it up front
-        // by treating the root as if it lived inside the user-agent default font-size.
-        let raw_root = specified_values(document, root, &cascade, &matching_state);
-        let root_font_size = resolve_font_size(
-            raw_root.get("font-size"),
-            DEFAULT_FONT_SIZE,
-            DEFAULT_FONT_SIZE,
-            &cascade.viewport,
-        );
+        // The root font-size feeds rem resolution for every descendant. Compute it up front,
+        // the way the root's own pass does (`var()` and all, but nothing besides it).
+        let mut raw_root = specified_values(document, root, &cascade, &matching_state);
+        raw_root.retain(|name, _| name == "font-size" || name.starts_with("--"));
+        let scope = Rc::new(CustomScope::default());
+        let (values, _) = computed_values(raw_root, None, &scope, DEFAULT_FONT_SIZE, &cascade);
+        let root_font_size = match values.get("font-size") {
+            Some(Value::Length(px, Unit::Px)) => *px,
+            _ => DEFAULT_FONT_SIZE,
+        };
         pass(&cascade, &matching_state, root_font_size)
     }
 }
@@ -1103,10 +1104,12 @@ fn computed_values(
             _ => None,
         })
         .unwrap_or(DEFAULT_FONT_SIZE);
+    // (`rem` in the root's own is the initial size, not what it comes to.)
+    let rem = parent_values.map_or(DEFAULT_FONT_SIZE, |_| root_font_size);
     let own_font_size = saturate(resolve_font_size(
         specified_values.get("font-size"),
         parent_font_size,
-        root_font_size,
+        rem,
         &cascade.viewport,
     ));
     // `line-height` (step 5a): a length calc is folded to px against the
