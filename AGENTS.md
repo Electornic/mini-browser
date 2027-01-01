@@ -227,6 +227,7 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 - [공백은 두 군데서 접힌다](docs/gotchas/layout.md#공백은-두-군데서-접힌다-wpt-wpt-whitespace-2026-12-19) — 노드 안은 `collapsed_text`, 노드를 넘는 줄 첫머리·끝·경계 접기는 `line_flow::Packer`. 접히는 공백에 `char::is_whitespace`(`&nbsp;` 포함) 금지 — `layout::is_document_white_space`.
 - [생성 콘텐츠 = 이름 + 레이아웃 사본의 상자](docs/gotchas/layout.md#생성-콘텐츠--이름--레이아웃-사본의-상자-호환성-4차-5c-1--5차-4a)
 - [float 폭과 줄바꿈](docs/gotchas/layout.md#float-폭과-줄바꿈-호환성-3차-3d)
+- [지난 프레임에서 만든 화면 = 처음부터 만든 화면](docs/gotchas/layout.md#지난-프레임에서-만든-화면--처음부터-만든-화면-전수-점검-5번-2027-01-02) — 빠른 길이나 배치를 고치면 무작위 비교(`fuzz_layout` 의 `steps_long`)를 길게 돌린다. fixed 는 부모를 따라가지 않고, 줄 위의 상자는 경계가 아니다.
 - [`<canvas>` 는 그림처럼 놓인다](docs/gotchas/layout.md#canvas-는-그림처럼-놓인다-2026-12-22) — 원래 크기 = `width`/`height` 속성인 대체 요소, 안의 대체 글은 스타일 트리에서 빠진다.
 
 **그리기·히트·입력** — [docs/gotchas/paint.md](docs/gotchas/paint.md)

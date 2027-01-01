@@ -47,6 +47,7 @@ mod generator;
 mod images;
 mod judge;
 mod shrink;
+mod steps;
 use css_soup::*;
 use generator::*;
 use judge::*;
@@ -373,6 +374,39 @@ fn layout_fuzz_long_run() {
         report.failures.len()
     );
     fail_with(&report, hard, slow);
+}
+
+/// A view made from the last frame's is the one a whole build makes
+/// (`steps.rs`).
+#[test]
+fn a_page_changed_step_by_step_stays_what_a_whole_build_makes() {
+    let (paths, failures) = steps::run_steps(1, 300, 1);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    // Each fast path ran, or this says nothing about it.
+    let least = paths.steps / 5;
+    assert!(
+        paths.partial_layouts > least
+            && paths.layouts_with_boxes_taken > least
+            && paths.partial_styles > least,
+        "{paths:?}"
+    );
+}
+
+#[test]
+#[ignore = "long run: MB_FUZZ_CASES=100000 cargo test --release -p mb-render --test fuzz_layout steps_long -- --ignored --nocapture"]
+fn steps_long_run() {
+    maybe_install_fonts();
+    let first = env_u64("MB_FUZZ_SEED", 1);
+    let count = env_u64("MB_FUZZ_CASES", 10_000);
+    let started = Instant::now();
+    let (paths, failures) = steps::run_steps(first, count, 20);
+    eprintln!(
+        "[fuzz] steps: seeds {first}..{}, {:.1}s, {paths:?}, {} failure(s)",
+        first + count,
+        started.elapsed().as_secs_f64(),
+        failures.len()
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 // ------------------------------------------------ D1: deep nesting ----

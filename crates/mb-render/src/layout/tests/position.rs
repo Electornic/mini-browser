@@ -600,3 +600,52 @@ fn position_fixed_resolves_percent_against_viewport_size() {
     assert_eq!(fix.dimensions.content.x, 200.0);
     assert_eq!(fix.dimensions.content.y, 300.0);
 }
+
+#[test]
+fn a_fixed_box_stays_in_its_place_when_what_it_is_in_moves() {
+    // The box around it goes to the right edge, and it stays at the left one
+    // of the window.
+    for around in ["absolute", "fixed"] {
+        let styled = styled_root(
+            r#"<div id="root"><div class="menu"><div class="fix"></div><p></p></div></div>"#,
+            &format!(
+                "#root {{ width: 400px }} .menu {{ position: {around}; right: 4px; top: 90px; width: 50px }} \
+                 .fix {{ position: fixed; left: 0; width: 20px; height: 20px }} p {{ height: 10px; margin: 0 }}"
+            ),
+        );
+        let layout = layout_tree(&styled, 400.0);
+        let menu = &layout.children[0];
+        let (fix, p) = (&menu.children[0], &menu.children[1]);
+        assert_eq!(p.dimensions.content.x, 346.0, "{around}");
+        assert_eq!(fix.dimensions.content.x, 0.0, "{around}");
+        // It says no `top`: where it would be in the flow.
+        assert_eq!(fix.dimensions.content.y, 90.0, "{around}");
+    }
+}
+
+#[test]
+fn what_a_box_that_is_not_there_says_changes_nothing() {
+    let heights = |hidden: &str| {
+        let styled = styled_root(
+            &format!(
+                r#"<div id="root"><p style="display: none; {hidden}"></p><div class="odd"> <p></p></div></div>"#
+            ),
+            "#root { width: 400px } .odd > p { padding: 3px } .odd { height: 50% }",
+        );
+        let layout = layout_tree(&styled, 400.0);
+        let boxes = [
+            &layout,
+            &layout.children[0],
+            &layout.children[0].children[0],
+        ];
+        boxes.map(|b| (b.dimensions.content.y, b.dimensions.content.height))
+    };
+    for hidden in [
+        "float: left",
+        "position: absolute",
+        "clear: both",
+        "width: calc(50% - 1px)",
+    ] {
+        assert_eq!(heights(hidden), heights(""), "{hidden}");
+    }
+}

@@ -114,6 +114,11 @@ struct Rooms {
     edges: BTreeSet<Edge>,
 }
 
+/// How little of a box beside a float is none: Chrome's unit of a length. A
+/// page's coordinates are sums: a float right above a box may end a few bits below
+/// its top, and one right beside it start a few below, by the way it got there.
+const SLIVER: f32 = 1.0 / 64.0;
+
 /// What a run of floats takes at most.
 #[derive(Debug, Clone, Copy)]
 struct Span {
@@ -212,7 +217,8 @@ impl Rooms {
         let Some(span) = self.levels[level].get(at) else {
             return;
         };
-        let beside = span.bottom > y && (span.top <= y || span.top < y + height);
+        let beside =
+            span.bottom > y + SLIVER && (span.top <= y + SLIVER || span.top + SLIVER < y + height);
         if !beside || (span.left_to <= room.left && span.right_from >= room.right) {
             return;
         }
@@ -228,7 +234,7 @@ impl Rooms {
 
     fn next_edge(&self, y: f32) -> Option<f32> {
         self.edges
-            .range((Bound::Excluded(Edge(y)), Bound::Unbounded))
+            .range((Bound::Excluded(Edge(y + SLIVER)), Bound::Unbounded))
             .map(|edge| edge.0)
             .find(|&edge| edge > y)
     }
@@ -548,6 +554,34 @@ pub(super) fn escaping_sides(node: &StyledNode) -> (bool, bool) {
 #[cfg(test)]
 mod tests {
     use super::{Area, Band, Context};
+
+    /// A float that is a few bits too tall or too low for having been moved
+    /// takes the same room.
+    #[test]
+    fn rounding_puts_no_float_beside_a_box_and_takes_none_away() {
+        let room_at = |top: f32, bottom: f32, y: f32| {
+            let mut context = Context::new();
+            context.push(Area {
+                left: 0.0,
+                right: 12.0,
+                top,
+                bottom,
+                floats_right: false,
+            });
+            let mut room = Band {
+                left: 0.0,
+                right: 300.0,
+            };
+            context.rooms.narrow(y, 0.0, &mut room);
+            (room.left, context.rooms.next_edge(y).is_some())
+        };
+        // Right above the box.
+        assert_eq!(room_at(27.2, 46.4, 46.4), (0.0, false));
+        assert_eq!(room_at(27.2, 46.400005, 46.4), (0.0, false));
+        // Right beside it.
+        assert_eq!(room_at(104.0, 108.0, 104.0), (12.0, true));
+        assert_eq!(room_at(104.00001, 108.0, 104.0), (12.0, true));
+    }
 
     /// Every question, against a look at every float.
     #[test]

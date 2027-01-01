@@ -317,6 +317,9 @@ pub fn is_layout_boundary_style(node: &style::StyledNode) -> bool {
             ) || d.starts_with("table")
                 || d.starts_with("inline-table")
         })
+        // Any other `display` of a `<button>` or a `<b>` but `block`: on a line,
+        // where it is laid out another way than by itself.
+        && !layout::is_inline_level(node)
 }
 
 fn position(layout_box: &layout::LayoutBox) -> Option<String> {
@@ -563,6 +566,8 @@ fn style_misses(node: &style::StyledNode, out: &mut Vec<&'static str>) {
             || d.starts_with("inline-table")
     }) {
         out.push("inline, contents or a table part");
+    } else if layout::is_inline_level(node) {
+        out.push("on a line");
     }
 }
 
