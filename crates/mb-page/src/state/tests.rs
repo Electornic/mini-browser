@@ -39,21 +39,19 @@ fn build_form_submit_url_appends_query_with_question_mark() {
 }
 
 #[test]
-fn build_form_submit_url_appends_with_amp_when_action_has_query() {
-    // The action already carries a `?lang=en`, so the form data
-    // joins with `&` instead of introducing a second `?`.
+fn build_form_submit_url_puts_the_fields_in_place_of_the_actions_query() {
+    // HTML "mutate action URL", as Chrome: a search form sent from its own
+    // results doesn't carry the last words along.
     let data = vec![("q".to_string(), "hi".to_string())];
-    assert_eq!(
-        build_form_submit_url("/search?lang=en", &data),
-        "/search?lang=en&q=hi"
-    );
-}
-
-#[test]
-fn build_form_submit_url_returns_action_unchanged_when_no_data() {
-    // No name'd fields → no query string → action passes through.
-    let data: Vec<(String, String)> = Vec::new();
-    assert_eq!(build_form_submit_url("/search", &data), "/search");
+    for (action, sent) in [
+        ("/search?q=before&lang=en", "/search?q=hi"),
+        ("/search?q=before#results", "/search?q=hi#results"),
+        ("?", "?q=hi"),
+        ("#a?b", "?q=hi#a?b"),
+    ] {
+        assert_eq!(build_form_submit_url(action, &data), sent);
+    }
+    assert_eq!(build_form_submit_url("/search?q=before", &[]), "/search?");
 }
 
 #[test]
@@ -656,6 +654,58 @@ fn resolve_href_joins_relative_against_current_url() {
     assert_eq!(url.scheme, "https");
     assert_eq!(url.host, "example.com");
     assert_eq!(url.path, "/about");
+}
+
+#[test]
+fn an_address_with_another_in_its_query_is_still_relative() {
+    let mut state = make_state("");
+    state.current_url = Some(net::Url::parse("https://example.com/blog/post").unwrap());
+    for (href, url) in [
+        (
+            "/login?next=https://example.com/me",
+            "https://example.com/login?next=https://example.com/me",
+        ),
+        (
+            "?u=http://a.test",
+            "https://example.com/blog/post?u=http://a.test",
+        ),
+        ("#://", "https://example.com/blog/post#://"),
+        (" http://b.test/x ", "http://b.test/x"),
+    ] {
+        assert_eq!(state.resolve_href(href).unwrap().to_string(), url);
+    }
+}
+
+#[test]
+fn an_address_set_by_a_script_is_a_move_once() {
+    // Kept as it was written, it was never the same as the page's own: the
+    // page "moved" in every frame.
+    let mut state = make_state("");
+    state.current_url = Some(net::Url::parse("https://example.com/a/b").unwrap());
+    state.js.set_location_url("https://example.com/a/b");
+    state
+        .js
+        .execute("history.pushState(null, '', '../한글')")
+        .unwrap();
+    assert!(state.sync_url_from_js());
+    assert!(!state.sync_url_from_js());
+    assert_eq!(
+        state.current_url.as_ref().unwrap().to_string(),
+        "https://example.com/%ED%95%9C%EA%B8%80"
+    );
+}
+
+#[test]
+fn a_new_document_starts_with_nothing_focused() {
+    // (Its elements have the numbers the last document's had.)
+    let page = "<a id=a href='#a'>a</a><a id=b href='#b'>b</a>";
+    let mut state = make_state(page);
+    let link = state.parsed_document.borrow().roots()[0];
+    state.set_focus(Some(link), FocusCause::Keyboard);
+    assert_eq!(state.focused_element(), Some(link));
+    state.install_document(page.into(), String::new(), HashMap::new());
+    assert_eq!(state.focused_element(), None);
+    assert!(!state.focus_from_keyboard);
 }
 
 #[test]

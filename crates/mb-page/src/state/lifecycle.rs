@@ -560,15 +560,12 @@ impl BrowserState {
     }
 
     pub(super) fn resolve_href(&self, href: &str) -> Result<net::Url, String> {
-        if href.contains("://") {
-            net::Url::parse(href).map_err(|error| format!("url error: {error:?}"))
-        } else if let Some(base_url) = &self.current_url {
-            base_url
-                .resolve(href)
-                .map_err(|error| format!("url error: {error:?}"))
-        } else {
-            Err("relative link requires a loaded base url".into())
-        }
+        net::Url::from_page(self.current_url.as_ref(), href).map_err(|error| match error {
+            net::NetworkError::InvalidUrl(_) if self.current_url.is_none() => {
+                "relative link requires a loaded base url".into()
+            }
+            error => format!("url error: {error:?}"),
+        })
     }
 
     pub(super) fn reload_current(&mut self) {

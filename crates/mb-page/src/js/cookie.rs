@@ -352,12 +352,13 @@ fn parse_cookie_date(text: &str) -> Option<i64> {
             day = Some(d);
             continue;
         }
-        if month.is_none() && token.len() >= 3 {
+        if month.is_none()
+            && let Some(head) = token.get(..3)
+        {
             const MONTHS: [&str; 12] = [
                 "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
             ];
-            let head = token[..3].to_ascii_lowercase();
-            if let Some(i) = MONTHS.iter().position(|m| *m == head) {
+            if let Some(i) = MONTHS.iter().position(|m| m.eq_ignore_ascii_case(head)) {
                 month = Some(i as i64 + 1);
                 continue;
             }
@@ -535,7 +536,15 @@ mod tests {
             parse_cookie_date("Wed, 21 Oct 2015 07:28:00 GMT"),
             Some(1_445_412_480_000)
         );
-        assert_eq!(parse_cookie_date("garbage"), None);
+        // (Code audit 2027-01: the month was cut out by bytes, and the tab was
+        // gone.)
+        for text in [
+            "garbage",
+            "화, 01 1월 2030 00:00:00 GMT",
+            "01 é월 2030 00:00:00",
+        ] {
+            assert_eq!(parse_cookie_date(text), None);
+        }
     }
 
     #[test]

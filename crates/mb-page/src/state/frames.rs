@@ -492,14 +492,8 @@ impl BrowserState {
             Asked::Srcdoc(markup) => return Some(Source::Srcdoc(markup.clone())),
             Asked::Src(src) => src,
         };
-        // (`resolve_href` takes any `://` for an absolute URL — a query may
-        // hold one.)
-        match &self.current_url {
-            Some(base) => base.resolve(src),
-            None => Url::parse(src),
-        }
-        .ok()
-        .map(Source::Url)
+        let url = Url::from_page(self.current_url.as_ref(), src);
+        url.ok().map(Source::Url)
     }
 
     fn start_frame(&mut self, asked: Asked, slot: &FrameSlot) -> Frame {

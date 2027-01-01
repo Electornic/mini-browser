@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use rquickjs::{Ctx, Object, Result, prelude::Func};
 
+use super::util::resolve_against_document;
 use crate::net::Url;
 
 pub(super) fn register_window_aliases(
@@ -231,7 +232,7 @@ fn register_history(ctx: &Ctx<'_>, location_url: Rc<RefCell<String>>) -> Result<
             if !is_http_url(&current) && names_an_origin(&next) {
                 return String::new();
             }
-            let resolved = resolve_location(&current, &next);
+            let resolved = resolve_against_document(&current, &next);
             // Same-document history entries can't change the origin (the
             // spec throws SecurityError). Beyond correctness this guards
             // the agent: the browser mirrors this URL into the trusted
@@ -282,42 +283,6 @@ fn split_path_search_hash(raw_path: &str) -> (String, String, String) {
     (pathname, search, hash)
 }
 
-// Resolve a `pushState`/`replaceState` URL argument against the current
-// location href, returning a new absolute href. Pure string surgery (no
-// port-default guessing) so it round-trips losslessly through the
-// location getters.
-fn resolve_location(current: &str, next: &str) -> String {
-    if next.contains("://") {
-        return next.to_string();
-    }
-    let Some(origin) = origin_of(current) else {
-        // No base URL bound yet — best effort, store as-is.
-        return next.to_string();
-    };
-    if let Some(authority_and_path) = next.strip_prefix("//") {
-        // Scheme-relative: keeps only the current scheme.
-        let scheme = &origin[..origin.find("://").unwrap_or(0)];
-        return format!("{scheme}://{authority_and_path}");
-    }
-    let rest = &current[origin.len()..]; // "/path?q#h" or ""
-    let (cur_path, cur_search, _cur_hash) = split_path_search_hash(rest);
-    if next.starts_with('/') {
-        format!("{origin}{next}")
-    } else if next.starts_with('?') {
-        format!("{origin}{cur_path}{next}")
-    } else if next.starts_with('#') {
-        format!("{origin}{cur_path}{cur_search}{next}")
-    } else {
-        // Relative to the current directory.
-        let dir = match cur_path.rfind('/') {
-            Some(i) => &cur_path[..=i],
-            None => "/",
-        };
-        format!("{origin}{dir}{next}")
-    }
-}
-
-// Compares the `scheme://authority` prefixes, case-insensitively.
 fn is_http_url(href: &str) -> bool {
     url::Url::parse(href).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
 }
@@ -325,26 +290,19 @@ fn is_http_url(href: &str) -> bool {
 /// `next` carries its own scheme or authority (`https://…`, `//host/…`,
 /// `javascript:…`), i.e. it doesn't need a base to say where it points.
 fn names_an_origin(next: &str) -> bool {
-    let next = next.trim();
-    next.starts_with("//") || next.contains("://") || url::Url::parse(next).is_ok()
+    let slash = |c: char| c == '/' || c == '\\';
+    let after = next.trim().strip_prefix(slash);
+    after.is_some_and(|after| after.starts_with(slash))
+        || url::Url::parse(next) != Err(url::ParseError::RelativeUrlWithoutBase)
 }
 
+/// HTML "can have its URL rewritten": the same up to the path, a name and
+/// password before the host (`https://bank.test@…`) too.
 fn same_origin(a: &str, b: &str) -> bool {
-    match (origin_of(a), origin_of(b)) {
-        (Some(x), Some(y)) => x.eq_ignore_ascii_case(y),
-        _ => false,
-    }
-}
-
-// The `scheme://authority` prefix of an href, or None if there's no
-// scheme. Everything from the first '/' after the authority is the
-// path/search/hash.
-fn origin_of(href: &str) -> Option<&str> {
-    let after_scheme = href.find("://")? + 3;
-    match href[after_scheme..].find('/') {
-        Some(i) => Some(&href[..after_scheme + i]),
-        None => Some(href),
-    }
+    let (Ok(a), Ok(b)) = (url::Url::parse(a), url::Url::parse(b)) else {
+        return false;
+    };
+    a.origin() == b.origin() && a.username() == b.username() && a.password() == b.password()
 }
 
 #[cfg(test)]

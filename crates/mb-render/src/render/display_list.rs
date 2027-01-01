@@ -1247,11 +1247,7 @@ fn background_image_command(
         Some(Value::ImageUrl(url)) => url,
         _ => return None,
     };
-    let key = if raw.contains("://") {
-        raw.clone()
-    } else {
-        ctx.base_url?.resolve(raw).ok()?.to_string()
-    };
+    let key = image_source::image_key(raw, ctx.base_url)?;
     let image = ctx.images.get(&key)?;
     let rect = layout_box.dimensions.padding_box();
     if rect.width <= 0.0 || rect.height <= 0.0 {
