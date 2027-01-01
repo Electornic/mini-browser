@@ -49,6 +49,14 @@ fn what_was_to_run_after_a_stopped_callback_still_does() {
          setTimeout(function () { customElements.define('x-b', class extends HTMLElement {}); \
          document.createElement('x-b'); document.createElement('x-a'); after = 1; }, 0); \
          customElements.define('x-a', A); document.createElement('x-a');",
+        "var e = new Event('x'); b.addEventListener('x', spin, { once: true }); \
+         setTimeout(function () { b.dispatchEvent(e); }, 0); \
+         setTimeout(function () { if (e.currentTarget === null && e.eventPhase === 0 && !e.composedPath().length) \
+         b.addEventListener('x', function () { after++; }); b.dispatchEvent(e); }, 0);",
+        "var turns = 0, w = document.createTreeWalker(document, 1, function () { if (!turns++) spin(); return 1; }); \
+         setTimeout(function () { w.nextNode(); }, 0); setTimeout(function () { if (w.nextNode()) after++; }, 0);",
+        "var c = new MessageChannel(); c.port1.onmessage = function (e) { if (e.data) after++; else spin(); }; \
+         c.port2.postMessage(0); c.port2.postMessage(1);",
         "/(a+)+$/.exec('a'.repeat(40) + 'b'); ",
     ];
     for source in endless {
@@ -138,4 +146,18 @@ fn a_page_that_asks_again_at_each_answer_gives_the_call_back() {
         );
         assert!(rt.has_pending_work(), "{path}: what is out is kept");
     }
+}
+
+#[test]
+fn what_a_timer_held_is_not_kept_once_it_ran() {
+    let mut rt = fresh();
+    rt.execute(
+        "var held; (function () { var big = { all: 1 }; held = new WeakRef(big); \
+         setTimeout(function () { big.all++; }, 0); \
+         requestAnimationFrame(function () { big.all++; }); })();",
+    )
+    .unwrap();
+    rt.run_animation_frame_callbacks();
+    rt.runtime.run_gc();
+    assert_eq!(rt.execute("held.deref() === undefined").unwrap(), "true");
 }

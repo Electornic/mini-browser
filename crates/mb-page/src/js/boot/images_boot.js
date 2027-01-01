@@ -40,6 +40,7 @@
     var MapCtor = Map;
     var mapGet = MapCtor.prototype.get, mapSet = MapCtor.prototype.set;
     var mapDelete = MapCtor.prototype.delete;
+    var survey = globalThis.__mb_survey;
     var apply = Function.prototype.call.bind(Function.prototype.apply);
     var push = Array.prototype.push;
     var decodes = new MapCtor();
@@ -79,11 +80,11 @@
     // request was replaced or dropped while loading — its decodes reject.
     defineProperty(g, '__mb_image_settled', {
         value: function (id, ok, generation) {
-            try {
+            survey.always(function () {
                 fireResource(id, ok ? 'load' : 'error');
-            } finally {
+            }, function () {
                 settleDecodes(id, generation, ok);
-            }
+            });
         },
         enumerable: false,
     });

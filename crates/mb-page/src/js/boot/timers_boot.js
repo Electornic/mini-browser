@@ -97,6 +97,8 @@
                     });
                 }
             }
+            // (What the callbacks hold is not kept until the next ones.)
+            dueNow = [];
         }
         syncPending();
         return fired;
@@ -128,6 +130,7 @@
             try { entry.cb(timestamp); } catch (err) { globalThis.__mb_report_error('animation frame callback', err); }
             finally { survey.leave(); }
         }
+        rafNow = [];
         // A handler may have queued a new rAF or timer; resync after.
         syncPending();
     };

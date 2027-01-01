@@ -726,13 +726,13 @@
             port.__scheduled = false;
             if (port.__closed || port.__queue.length === 0) return;
             var data = apply(arrayShift, port.__queue, []);
-            try {
+            survey.always(function () {
                 apply(dispatch, port, [new MessageEventCtor('message', { data: data })]);
-            } finally {
+            }, function () {
                 if (port.__queue.length > 0) {
                     apply(promiseThen, resolvedPromise, [function () { pump(port); }]);
                 }
-            }
+            });
         }, 0);
     }
     function startPort(port) {

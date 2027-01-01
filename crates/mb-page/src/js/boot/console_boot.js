@@ -76,9 +76,14 @@
     // A script that never ends is stopped (js/limits.rs) with an error that
     // skips every `finally`, the boot scripts' own too. What they keep beyond
     // one call is put right here before anything else runs.
-    var onStop = [];
+    var onStop = [], underway = [];
     Object.defineProperty(globalThis, '__mb_after_stop', {
         value: function () {
+            while (underway.length > 0) {
+                var done = underway[underway.length - 1];
+                underway.length--;
+                try { done(); } catch (e) {}
+            }
             for (var i = 0; i < onStop.length; i++) {
                 try { onStop[i](); } catch (e) {}
             }
@@ -91,6 +96,17 @@
             enter: function (src) { surveyEnter(typeof src === 'string' ? src : ''); },
             leave: function () { surveyLeave(); },
             onStop: function (putRight) { onStop[onStop.length] = putRight; },
+            // `finally` for a call into the page's own code: `done` is called
+            // after a stop too.
+            always: function (run, done) {
+                underway[underway.length] = done;
+                try {
+                    return run();
+                } finally {
+                    underway.length--;
+                    done();
+                }
+            },
         }),
         enumerable: false,
     });

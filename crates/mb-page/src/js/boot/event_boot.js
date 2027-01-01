@@ -262,11 +262,11 @@
     // keys while the walk runs.
     function runPath(event, keys, bubbles, targets) {
         hide(event, '__mb_path', keys);
-        try {
+        survey.always(function () {
             walk(event, keys, bubbles, targets);
-        } finally {
+        }, function () {
             hide(event, '__mb_path', null);
-        }
+        });
     }
 
     function walk(event, keys, bubbles, targets) {
@@ -500,16 +500,16 @@
         hide(event, '__immediateStopped', false);
         setField(event, 'target', target);
         setField(event, 'isTrusted', false);
-        try {
+        survey.always(function () {
             runPath(event, keys, event.bubbles === true, targets);
-        } finally {
+        }, function () {
             hide(event, '__mb_dispatching', false);
             hide(event, '__propStopped', false);
             hide(event, '__immediateStopped', false);
             if (event.cancelBubble === true) setField(event, 'cancelBubble', false);
             setField(event, 'currentTarget', null);
             setField(event, 'eventPhase', 0);
-        }
+        });
         return event.defaultPrevented !== true;
     }
 
