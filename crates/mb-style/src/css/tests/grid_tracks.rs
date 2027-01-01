@@ -158,3 +158,18 @@ fn text_shadow_none_parses() {
     );
     assert!(decls("text-shadow: none 1px 1px").is_empty());
 }
+
+#[test]
+fn repeated_line_names_have_a_limit() {
+    // Code audit 2027-01: each repeat copies all the names of its line, so
+    // 129 KB of CSS became 1.1 GB.
+    let names = "name ".repeat(20_000);
+    let list = tracks_of(&format!("repeat(1000, [{names}] 1px)")).unwrap();
+    assert_eq!(list.tracks.len(), 1000);
+    let kept: usize = list.names.iter().map(Vec::len).sum();
+    assert!(kept < 100_000, "{kept} names");
+    // What pages write is all there.
+    let list = tracks_of("repeat(1000, [first] 1px [last])").unwrap();
+    assert_eq!(list.names[500], ["last", "first"]);
+    assert_eq!(list.names[1000], ["last"]);
+}

@@ -63,3 +63,34 @@ fn link_across_lines_has_a_client_rect_per_line() {
     );
     assert_eq!(single, vec![1.0]);
 }
+
+#[test]
+fn spaces_past_the_end_of_their_line_hang_beside_a_float() {
+    // Code audit 2027-01: on a line that the indent had used up, with a float
+    // next to the box but not in its way, a row of spaces was broken like a word.
+    // Nothing of it went on a line, so it was asked about again: the page
+    // never came back.
+    mb_page::state::install_fonts(&[]);
+    for text in [" word and more", "  \n word", "word   and"] {
+        let mut b = BrowserState::new(
+            "about:blank".into(),
+            format!(r#"<html><body><div id="f"></div><div id="p">{text}</div></body></html>"#),
+            "body { margin: 0; } #f { float: left; width: 10px; height: 10px; } \
+             #p { margin-left: 50px; white-space: pre-wrap; width: 100px; text-indent: 150px; font-size: 16px; }"
+                .into(),
+            HashMap::new(),
+            Vec::new(),
+            HashMap::new(),
+            None,
+            "",
+        );
+        for _ in 0..2 {
+            let _ = b.display_list(800, 600, &input::WindowInput::default());
+        }
+        let height =
+            b.js.execute("document.getElementById('p').getBoundingClientRect().height")
+                .unwrap();
+        let height: f32 = height.parse().unwrap();
+        assert!(height > 15.0 && height < 100.0, "{text:?}: {height}");
+    }
+}

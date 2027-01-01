@@ -14,6 +14,8 @@
 // nesting deeper than [`super::MAX_VAR_NESTING`] (Robustness Rule 2 — the
 // parser recurses per level).
 
+use std::cell::Cell;
+
 use cssparser::{Parser as CssParser, Token};
 
 use super::{MAX_VAR_NESTING, Unit, Value};
@@ -293,7 +295,12 @@ pub(super) fn is_math_function(name: &str) -> bool {
 /// Parse the inside of math function `name` (the parser is in its nested
 /// block) into a value: `Number`, `Length` or `Calc`. `None` = invalid.
 pub(super) fn parse_math_function(name: &str, input: &mut CssParser<'_>) -> Option<Value> {
-    let term = parse_function_body(&name.to_ascii_lowercase(), input, 1).ok()?;
+    let sums = Cell::new(0);
+    let within = Limits {
+        depth: 1,
+        sums: &sums,
+    };
+    let term = parse_function_body(&name.to_ascii_lowercase(), input, within).ok()?;
     match term {
         Term::Number(n) => n.is_finite().then_some(Value::Number(n)),
         Term::Length(calc) => Some(calc.into_value()),
@@ -302,17 +309,41 @@ pub(super) fn parse_math_function(name: &str, input: &mut CssParser<'_>) -> Opti
 
 type Parsed<T> = Result<T, ()>;
 
-fn parse_function_body(name: &str, input: &mut CssParser<'_>, depth: usize) -> Parsed<Term> {
+/// How many sums one math function may keep (`min(1px, 1%) + min(…) + …`:
+/// what doesn't fold into one). Each holds the one before it, and all that
+/// read a `Calc` recurse; each is also walked as the next is added. No page
+/// means it past a handful.
+const MAX_SUMS: usize = 256;
+
+/// How much of its limits a math function has used.
+#[derive(Clone, Copy)]
+struct Limits<'a> {
+    /// Nested blocks, against [`MAX_VAR_NESTING`].
+    depth: usize,
+    /// Against [`MAX_SUMS`], over all of them.
+    sums: &'a Cell<usize>,
+}
+
+impl Limits<'_> {
+    fn deeper(self) -> Self {
+        Self {
+            depth: self.depth + 1,
+            ..self
+        }
+    }
+}
+
+fn parse_function_body(name: &str, input: &mut CssParser<'_>, within: Limits<'_>) -> Parsed<Term> {
     match name {
         "calc" | "-webkit-calc" | "-moz-calc" => {
-            let term = parse_sum(input, depth)?;
+            let term = parse_sum(input, within)?;
             input.expect_exhausted().map_err(|_| ())?;
             Ok(term)
         }
         "min" | "max" | "clamp" => {
             let mut args = Vec::new();
             loop {
-                args.push(parse_sum(input, depth)?);
+                args.push(parse_sum(input, within)?);
                 match input.next() {
                     Err(_) => break,
                     Ok(Token::Comma) => {}
@@ -359,8 +390,8 @@ fn combine_min_max(is_min: bool, args: Vec<Term>) -> Parsed<Term> {
 
 /// `product ( ws [+|-] ws product )*` — `+`/`-` need whitespace on both
 /// sides. Stops before a `,` (an argument separator) or at the end.
-fn parse_sum(input: &mut CssParser<'_>, depth: usize) -> Parsed<Term> {
-    let mut acc = parse_product(input, depth)?;
+fn parse_sum(input: &mut CssParser<'_>, within: Limits<'_>) -> Parsed<Term> {
+    let mut acc = parse_product(input, within)?;
     loop {
         let before = input.state();
         match input.next_including_whitespace() {
@@ -386,14 +417,20 @@ fn parse_sum(input: &mut CssParser<'_>, depth: usize) -> Parsed<Term> {
         if !matches!(input.next_including_whitespace(), Ok(Token::WhiteSpace(_))) {
             return Err(());
         }
-        let rhs = parse_product(input, depth)?;
+        let rhs = parse_product(input, within)?;
         acc = add(acc, rhs, sign)?;
+        if matches!(acc, Term::Length(Calc::Plus(..))) {
+            within.sums.set(within.sums.get() + 1);
+            if within.sums.get() > MAX_SUMS {
+                return Err(());
+            }
+        }
     }
 }
 
 /// `value ( [*|/] value )*` (whitespace optional).
-fn parse_product(input: &mut CssParser<'_>, depth: usize) -> Parsed<Term> {
-    let mut acc = parse_value_term(input, depth)?;
+fn parse_product(input: &mut CssParser<'_>, within: Limits<'_>) -> Parsed<Term> {
+    let mut acc = parse_value_term(input, within)?;
     loop {
         let before = input.state();
         input.skip_whitespace();
@@ -405,7 +442,7 @@ fn parse_product(input: &mut CssParser<'_>, depth: usize) -> Parsed<Term> {
                 return Ok(acc);
             }
         };
-        let rhs = parse_value_term(input, depth)?;
+        let rhs = parse_value_term(input, within)?;
         acc = if divide {
             divide_term(acc, rhs)?
         } else {
@@ -414,7 +451,7 @@ fn parse_product(input: &mut CssParser<'_>, depth: usize) -> Parsed<Term> {
     }
 }
 
-fn parse_value_term(input: &mut CssParser<'_>, depth: usize) -> Parsed<Term> {
+fn parse_value_term(input: &mut CssParser<'_>, within: Limits<'_>) -> Parsed<Term> {
     input.skip_whitespace();
     let token = input.next().map_err(|_| ())?.clone();
     let term = match token {
@@ -427,7 +464,7 @@ fn parse_value_term(input: &mut CssParser<'_>, depth: usize) -> Parsed<Term> {
             Term::Length(Calc::Sum(CalcSum::unit(value, unit)))
         }
         Token::ParenthesisBlock | Token::Function(_) => {
-            if depth >= MAX_VAR_NESTING {
+            if within.depth >= MAX_VAR_NESTING {
                 return Err(());
             }
             let name = match &token {
@@ -439,7 +476,7 @@ fn parse_value_term(input: &mut CssParser<'_>, depth: usize) -> Parsed<Term> {
             }
             input
                 .parse_nested_block(|inner| {
-                    parse_function_body(&name, inner, depth + 1)
+                    parse_function_body(&name, inner, within.deeper())
                         .map_err(|()| cssparser::ParseError::<()>::custom(()))
                 })
                 .map_err(|_| ())?
