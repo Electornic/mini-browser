@@ -162,9 +162,8 @@ pub(super) fn register_element_hooks(
             match document.element_data_mut(id) {
                 // (The option that has it is chosen, or none.)
                 Some(elem) if elem.tag_name == "select" => {
-                    let options = document.select_options(id);
                     let has_it = |&option: &NodeId| document.control_value(option) == value;
-                    let option = options.into_iter().find(has_it);
+                    let option = document.select_options(id).find(has_it);
                     document.choose_option(id, option);
                     Ok(())
                 }

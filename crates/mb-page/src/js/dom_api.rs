@@ -305,7 +305,7 @@ fn collect(document: &Document, kind: u32, root: Option<NodeId>, arg: &str) -> V
         return root.map_or_else(Vec::new, |form| form_controls(document, form));
     }
     if kind == OPTIONS {
-        return root.map_or_else(Vec::new, |select| document.select_options(select));
+        return root.map_or_else(Vec::new, |select| document.select_options(select).collect());
     }
     if kind == CHOSEN_OPTIONS {
         return root.map_or_else(Vec::new, |select| document.chosen_options(select));

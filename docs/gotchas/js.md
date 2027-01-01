@@ -56,7 +56,7 @@
 ### 칸의 값과 고른 항목은 한 곳에서 (2027-01-02)
 
 - 칸의 값은 `Document::control_value`, `<select>` 가 고른 것은 `Document::chosen_options`(`mb-dom` `dom/controls.rs`) 하나가 답한다 — 스크립트, 폼 제출, `required`, `:checked`, 에이전트, 타이핑이 모두 여기서 읽는다. `attributes.get("value")` 를 직접 읽으면 아무도 안 친 `<textarea>` 의 처음 글을 놓친다.
-- 상태는 속성에 산다: 친 글은 `value`, 고른 항목은 `selected`. 하나만 고르는 `<select>` 는 `selected` 가 여럿이면 마지막, 없으면 꺼지지 않은 첫 항목이다(`size` 가 2 이상이면 없음). 스크립트가 아무것도 안 고른 상태(`selectedIndex = -1`, 없는 값)는 속성으로 적을 수 없어 `ElementData::none_chosen_of` 에 그때의 항목들을 적고, 항목이 바뀌면 다시 첫 항목이 된다(Chrome).
+- 상태는 속성에 산다: 친 글은 `value`, 고른 항목은 `selected`. 하나만 고르는 `<select>` 는 `selected` 가 여럿이면 마지막, 없으면 꺼지지 않은 첫 항목이다(`size` 가 2 이상이면 없음). 스크립트가 아무것도 안 고른 상태(`selectedIndex = -1`, 없는 값)는 속성으로 적을 수 없어 `Document::none_chosen` 에 그때의 항목들과 함께 적고, 항목이 들고 나면 지워서 다시 첫 항목이 된다(Chrome). 항목 하나가 골라졌는지는 `is_chosen` 에 묻는다: `:checked` 가 항목마다 묻는데 `chosen_options` 는 매번 전부를 걷는다.
 - `<textarea>` 에 `value` 가 생기면 처음 글의 상자는 그리지 않는다(`painted_children`). 레이아웃은 그대로라 타이핑의 빠른 길(`repaint_field_value`)이 선다.
 - 남은 것: `<select>` 가 고른 글은 창에 안 그려진다(빈 상자). `setAttribute('selected', '')` 는 다른 항목의 `selected` 를 지우지 않는다. 표시만 있고 안 고른 항목(`new Option(t, v, true, false)`)은 나타낼 수 없어 표시를 안 단다.
 

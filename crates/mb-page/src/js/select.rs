@@ -18,9 +18,9 @@ pub(super) fn register(ctx: &Ctx<'_>, dom: &Rc<RefCell<Document>>) -> Result<()>
         "__mb_select_choose",
         Func::from(move |select: u32, index: i32| {
             let mut document = document.borrow_mut();
-            let options = document.select_options(of(select));
-            let option = usize::try_from(index).ok().and_then(|i| options.get(i));
-            document.choose_option(of(select), option.copied());
+            let index = usize::try_from(index).ok();
+            let option = index.and_then(|i| document.select_options(of(select)).nth(i));
+            document.choose_option(of(select), option);
         }),
     )?;
     let document = dom.clone();
@@ -33,15 +33,7 @@ pub(super) fn register(ctx: &Ctx<'_>, dom: &Rc<RefCell<Document>>) -> Result<()>
     let document = dom.clone();
     globals.set(
         "__mb_option_selected",
-        Func::from(move |option: u32| -> bool {
-            let document = document.borrow();
-            match document.select_of(of(option)) {
-                Some(select) => document.chosen_options(select).contains(&of(option)),
-                None => document
-                    .element_data(of(option))
-                    .is_some_and(|e| e.attributes.contains_key("selected")),
-            }
-        }),
+        Func::from(move |option: u32| -> bool { document.borrow().is_chosen(of(option)) }),
     )?;
     // Its select, or -1.
     let document = dom.clone();

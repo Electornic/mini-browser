@@ -3809,6 +3809,13 @@ fn a_script_fills_a_select() {
         ),
         "true,false,NotFoundError,1,2"
     );
+    // Nothing chosen, until an option comes: that one gone again, still not.
+    assert_eq!(
+        says(
+            "s.selectedIndex = -1; var v = [s.value]; s.add(new Option('B', 'b')); v.push(s.value); s.remove(2); v.push(s.value); v.join()"
+        ),
+        ",n,n"
+    );
     assert_eq!(
         says("s.remove(); String(document.getElementById('s'))"),
         "null"

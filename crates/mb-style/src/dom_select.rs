@@ -610,10 +610,7 @@ impl MatchingElement<'_> {
         if !elem.tag_name.eq_ignore_ascii_case("option") {
             return false;
         }
-        match self.doc.select_of(self.id) {
-            Some(select) => self.doc.chosen_options(select).contains(&self.id),
-            None => elem.attributes.contains_key("selected"),
-        }
+        self.doc.is_chosen(self.id)
     }
 
     /// `:read-write`: a mutable text control (`readonly` applies, neither
