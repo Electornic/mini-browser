@@ -32,6 +32,7 @@ mod tabs;
 mod typed_address;
 
 pub use ime::ImeRequest;
+pub use secret_params::HIDDEN as HIDDEN_SECRET;
 pub use session::Session;
 pub use tabs::{
     AgentTabInfo, ByPerson, CRASHED, GoneTab, HandOver, MAX_TABS, MESSAGE_HOPS, Routed, Shown,

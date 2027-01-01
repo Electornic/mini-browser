@@ -1418,6 +1418,11 @@ fn what_went_into_a_password_field_is_in_no_recording() {
     window.worker.stop_recording();
     let dir = window.record("secrets");
     window.run(observe());
+    // The dots don't go to the site as if they were the password.
+    let asked = seen.lock().unwrap().len();
+    let (_, why) = window.replayed().unwrap_err();
+    assert!(why.contains("had a password in it"), "{why}");
+    assert_eq!(seen.lock().unwrap().len(), asked);
     let log = window.recorded(&dir);
     assert!(
         log.contains("/in?pw=•••") && !log.contains("hunter2"),

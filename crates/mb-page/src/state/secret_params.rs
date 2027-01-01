@@ -11,7 +11,8 @@ use std::hash::BuildHasher;
 
 use crate::dom::Document;
 
-const HIDDEN: &str = "•••";
+/// What stands for a password in an address ([`super::Session::hide_secrets`]).
+pub const HIDDEN: &str = "•••";
 /// An address inside a parameter, inside a parameter (`?next=/login?next=…`).
 const MAX_NESTING: usize = 3;
 
