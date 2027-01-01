@@ -934,9 +934,13 @@ impl Document {
         let mut child = id;
         while let Some(around) = parent(child) {
             if tag_is(around, &["fieldset"]) && marked(around) {
-                let children = self.get(around).map_or(&[][..], |node| &node.children);
-                let legend = children.iter().find(|&&c| tag_is(c, &["legend"]));
-                if legend != Some(&child) {
+                // (Looked for only from a legend: a fieldset may have
+                // thousands of controls.)
+                let is_first = |legend: NodeId| {
+                    let children = self.get(around).map_or(&[][..], |node| &node.children);
+                    children.iter().find(|&&c| tag_is(c, &["legend"])) == Some(&legend)
+                };
+                if !tag_is(child, &["legend"]) || !is_first(child) {
                     return true;
                 }
             }
