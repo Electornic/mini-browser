@@ -725,7 +725,9 @@ fn draw_text_through(pixmap: &mut Pixmap, text: &TextCommand, transform: Affine,
     let Some(physicals_and_images) = shape_and_images(text) else {
         return;
     };
-    let inverse = transform.inverse();
+    let Some(inverse) = transform.inverse() else {
+        return;
+    };
     for (physical, image) in &physicals_and_images {
         // Color glyphs (emoji) under transform are uncommon and would need a
         // bespoke premultiplied source-over inverse-mapped blend; defer them

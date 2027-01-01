@@ -149,7 +149,7 @@ impl BrowserState {
     pub fn point_in_frame(&self, node: NodeId, (x, y): (f32, f32)) -> Option<(f32, f32)> {
         let matrix = self.frame_matrix(node)?;
         let (x, y) = matrix
-            .inverse()
+            .inverse()?
             .apply_point(x, y - CHROME_HEIGHT + self.scroll_offset);
         Some((x, y + CHROME_HEIGHT))
     }

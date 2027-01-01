@@ -11,7 +11,8 @@
 // `resolvedOptions`), `RelativeTimeFormat`, `NumberFormat` (decimal,
 // percent, currency, unit, compact, significant digits, sign display),
 // `PluralRules` (cardinal and ordinal), `ListFormat`, `Locale`, `Collator`,
-// `getCanonicalLocales`. Not done: `Segmenter`, `DisplayNames`,
+// `getCanonicalLocales`, and the `toLocaleString` family of numbers, big
+// integers and dates. Not done: `Segmenter`, `DisplayNames`,
 // `DurationFormat`, `supportedValuesOf`, eras and non-Gregorian calendars.
 //
 // Time zones: `UTC` (and its aliases) and fixed offsets (`+09:00`,
@@ -918,4 +919,64 @@
     });
     tag(Intl, 'Intl');
     install(g, 'Intl', Intl);
+
+    // ---- `toLocaleString` ----------------------------------------------------
+    // (QuickJS's own ones have no commas and fixed patterns. What the page
+    // asks for most, no options, is made once.)
+    var nValueOf = np.valueOf, bValueOf = g.BigInt.prototype.valueOf, bToString = g.BigInt.prototype.toString;
+    var plain = nfSlots.get(new NumberFormat());
+    function numberSlots(locales, options) {
+        if (options !== undefined) return nfSlots.get(new NumberFormat(locales, options));
+        canonicalLocales(locales);
+        return plain;
+    }
+    install(np, 'toLocaleString', function toLocaleString(locales, options) {
+        var x = call(nValueOf, this);
+        return joinParts(numberParts(numberSlots(locales, options), x));
+    });
+    install(g.BigInt.prototype, 'toLocaleString', function toLocaleString(locales, options) {
+        var x = call(bValueOf, this), o = numberSlots(locales, options);
+        if (o !== plain) return joinParts(numberParts(o, x));
+        // (As a number it would lose its last digits.)
+        var digits = call(bToString, x), minus = digits[0] === '-';
+        var groups = groupInt(minus ? slice(digits, 1) : digits, true), out = minus ? '-' : '';
+        for (var i = 0; i < groups.length; i++) out += (i ? ',' : '') + groups[i];
+        return out;
+    });
+    // ECMA-402 `CreateDateTimeFormat(…, required, defaults)`: what is added
+    // when the options name none of the parts the method is about.
+    var DATE_PARTS = ['weekday', 'year', 'month', 'day'];
+    var TIME_PARTS = ['dayPeriod', 'hour', 'minute', 'second', 'fractionalSecondDigits'];
+    function numeric(options, part) { install(options, part, 'numeric'); }
+    function localeMethod(name, required, date, time) {
+        function slots(locales, options) {
+            options = create(options === undefined ? null : toOptions(options));
+            var bare = true;
+            for (var i = 0; i < required.length; i++) if (options[required[i]] !== undefined) bare = false;
+            if (options.dateStyle !== undefined || options.timeStyle !== undefined) {
+                if (options[date ? 'timeStyle' : 'dateStyle'] !== undefined && !(date && time)) {
+                    throw new TypeErrorCtor('Invalid option : ' + (date ? 'timeStyle' : 'dateStyle'));
+                }
+                bare = false;
+            }
+            if (bare && date) { numeric(options, 'year'); numeric(options, 'month'); numeric(options, 'day'); }
+            if (bare && time) { numeric(options, 'hour'); numeric(options, 'minute'); numeric(options, 'second'); }
+            return dtfSlots.get(new DateTimeFormat(locales, options));
+        }
+        var usual;
+        install(dp, name, { f(locales, options) {
+            var t = call(getTime, this), o;
+            if (options === undefined) {
+                canonicalLocales(locales);
+                o = usual || (usual = slots());
+            } else {
+                o = slots(locales, options);
+            }
+            return isFiniteNum(t) ? joinParts(dateParts(o, t)) : 'Invalid Date';
+        } }.f);
+        defineProperty(dp[name], 'name', { value: name, configurable: true });
+    }
+    localeMethod('toLocaleDateString', DATE_PARTS, true, false);
+    localeMethod('toLocaleTimeString', TIME_PARTS, false, true);
+    localeMethod('toLocaleString', call([].concat, DATE_PARTS, TIME_PARTS), true, true);
 })();

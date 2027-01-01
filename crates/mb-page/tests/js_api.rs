@@ -3093,6 +3093,34 @@ fn navigator_java_is_off_and_link_attributes_reflect() {
 /// Expected strings are Chrome's en-US (` ` before AM/PM shown as a
 /// space).
 #[test]
+fn to_locale_string_is_intls() {
+    let mut b = page("<p>x</p>");
+    assert_eq!(
+        run(
+            &mut b,
+            "var d = new Date(Date.UTC(2027, 0, 2, 15, 4, 5)), u = { timeZone: 'UTC' }, errs = [];\
+             function t(o) { return Object.assign({}, u, o); }\
+             [1234567, { valueOf: 0, toLocaleString: Number.prototype.toLocaleString }, NaN].forEach(function (n) {\
+               try { errs.push(n.toLocaleString()); } catch (e) { errs.push(e.name); } });\
+             try { (1).toLocaleString('not a tag'); } catch (e) { errs.push(e.name); }\
+             try { d.toLocaleDateString('en', { timeStyle: 'short' }); } catch (e) { errs.push(e.name); }\
+             [(1234567.891).toLocaleString(), (-1234).toLocaleString('ko-KR'), (0.256).toLocaleString('en', { style: 'percent' }),\
+              (39900).toLocaleString('ko-KR', { style: 'currency', currency: 'KRW' }),\
+              (1234.5).toLocaleString(undefined, { minimumFractionDigits: 2 }), 12345678901234567890n.toLocaleString(),\
+              [1234, 5].toLocaleString(), d.toLocaleString('en-US', u), d.toLocaleDateString('en-US', u),\
+              d.toLocaleTimeString('en-US', u), d.toLocaleDateString('en-US', t({ month: 'long', day: 'numeric' })),\
+              d.toLocaleDateString('en-US', t({ hour: 'numeric' })), d.toLocaleTimeString([], t({ hour: '2-digit', minute: '2-digit' })),\
+              d.toLocaleString('en-US', t({ dateStyle: 'medium' })), new Date(NaN).toLocaleDateString(),\
+              d.toLocaleTimeString() === new Intl.DateTimeFormat('en', { hour: 'numeric', minute: 'numeric', second: 'numeric' }).format(d)]\
+             .concat(errs).join('|').replace(/\\u202f/g, ' ')"
+        ),
+        "\"1,234,567.891|-1,234|26%|₩39,900|1,234.50|12,345,678,901,234,567,890|1,234,5|1/2/2027, 3:04:05 PM|\
+         1/2/2027|3:04:05 PM|January 2|1/2/2027, 3 PM|03:04 PM|Jan 2, 2027|Invalid Date|true|\
+         1,234,567|TypeError|NaN|RangeError|TypeError\""
+    );
+}
+
+#[test]
 fn intl_date_time_format_speaks_en_us() {
     let mut b = page("<p>x</p>");
     assert_eq!(

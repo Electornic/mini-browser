@@ -138,14 +138,14 @@ impl Affine {
             && self.f == 0.0
     }
 
-    /// Returns the matrix that undoes this one, or identity if the linear part
-    /// is degenerate (zero determinant). The hit-test path uses this to map a
+    /// Returns the matrix that undoes this one, or `None` for one that leaves
+    /// nothing to see (`scale(0)`: nothing is at any point). The hit-test path uses this to map a
     /// screen-space cursor back into the layout-tree's logical coordinates so
     /// it can compare against the un-transformed `padding_box` rectangles.
-    pub fn inverse(&self) -> Self {
+    pub fn inverse(&self) -> Option<Self> {
         let det = self.a * self.d - self.b * self.c;
         if det == 0.0 {
-            return Self::IDENTITY;
+            return None;
         }
         let inv_det = 1.0 / det;
         let a = self.d * inv_det;
@@ -154,7 +154,7 @@ impl Affine {
         let d = self.a * inv_det;
         let e = -(a * self.e + c * self.f);
         let f = -(b * self.e + d * self.f);
-        Self { a, b, c, d, e, f }
+        Some(Self { a, b, c, d, e, f })
     }
 }
 

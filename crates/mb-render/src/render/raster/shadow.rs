@@ -44,7 +44,9 @@ pub(super) fn fill_box_shadow(
         let color = shadow.color;
         let rect = shadow.rect;
         let hole = shadow.hole;
-        let inverse = transform.inverse();
+        let Some(inverse) = transform.inverse() else {
+            return;
+        };
         paint_through(pixmap, bounds, transform, inverse, scissor, |lx, ly| {
             if hole.is_some_and(|hole| in_hole(lx, ly, hole)) {
                 return None;

@@ -529,3 +529,18 @@ fn active_element_retargets_out_of_a_shadow_tree() {
         "\"a,\""
     );
 }
+
+// ---- Code audit 2027-01 ----
+
+#[test]
+fn what_is_scaled_to_nothing_takes_no_click() {
+    for transform in ["scale(0)", "scaleX(0)", "scale(1, 0)"] {
+        let mut b = act_page(&format!(
+            "<style>#m {{ position: fixed; left: 0; top: 0; width: 800px; height: 600px; \
+             transform: {transform}; }}</style><label><input id=c type=checkbox> ok</label>\
+             <div id=m><p>A closed dialog</p></div>"
+        ));
+        act_click(&mut b, "c");
+        assert!(act_checked(&mut b, "c"), "{transform}");
+    }
+}

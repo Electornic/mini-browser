@@ -41,6 +41,42 @@ fn rem_resolves_against_root_font_size_regardless_of_depth() {
 }
 
 #[test]
+fn the_roots_own_font_size_is_resolved_once() {
+    // (rem in it is the initial 16px; what it comes to is every other rem.)
+    let (document, root) =
+        parse_html(r#"<html><head></head><body><p class="leaf"></p></body></html>"#);
+    for (css, size) in [
+        ("html { font-size: 1.25rem }", 20.0),
+        ("html { font-size: calc(1rem + 2px) }", 18.0),
+        ("html { font-size: 62.5% }", 10.0),
+        ("html { --fs: 62.5%; font-size: var(--fs) }", 10.0),
+        (
+            "html { --fs: 2rem; font: 1em/1 serif; font-size: var(--fs) }",
+            32.0,
+        ),
+        ("html { font-size: var(--none, 50%) }", 8.0),
+    ] {
+        let sheet = parse_css(&format!(
+            "{css} .leaf {{ padding-left: 2rem }} html {{ padding-left: 1rem }}"
+        ));
+        let styled = style::style_tree(&document, root, &[sheet]);
+        let leaf = &styled.children[1].children[0];
+        for (node, property, px) in [
+            (&styled, "font-size", size),
+            (&styled, "padding-left", size),
+            (leaf, "font-size", size),
+            (leaf, "padding-left", size * 2.0),
+        ] {
+            assert_eq!(
+                node.value(property),
+                Some(&Value::Length(px, Unit::Px)),
+                "{css}: {property}"
+            );
+        }
+    }
+}
+
+#[test]
 fn percent_on_non_font_properties_stays_unresolved_until_layout() {
     let (document, root) = parse_html(r#"<div class="card"></div>"#);
     let stylesheet = parse_css(".card { width: 50%; }");
