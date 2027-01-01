@@ -169,17 +169,13 @@
         if (blockers(form) <= 1) queue(SUBMIT, form, '', -1, ticket);
     });
 
-    // Rust: `toggle` for details whose `open` changed — flat pairs of
-    // (node, was open).
-    hidden('__mb_details_toggled', function (pairs) {
-        for (var i = 0; i + 1 < pairs.length; i += 2) {
-            var id = pairs[i];
-            var oldState = pairs[i + 1] ? 'open' : 'closed';
-            var newState = has(id, 'open') ? 'open' : 'closed';
-            try {
-                fire(id, 'toggle', { oldState: oldState, newState: newState }, false, false, true);
-            } catch (e) { /* a stale node */ }
-        }
+    // Rust: `toggle` for a details whose `open` changed.
+    hidden('__mb_details_toggled', function (id, wasOpen) {
+        var oldState = wasOpen ? 'open' : 'closed';
+        var newState = has(id, 'open') ? 'open' : 'closed';
+        try {
+            fire(id, 'toggle', { oldState: oldState, newState: newState }, false, false, true);
+        } catch (e) { /* a stale node */ }
     });
 
     // Rust (compat round 5 1b): one pointer / mouse event at `id` — the

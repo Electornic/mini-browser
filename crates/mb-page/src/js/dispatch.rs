@@ -266,15 +266,9 @@ impl JsRuntime {
         if pending.is_empty() {
             return false;
         }
-        let pairs: Vec<u32> = pending
-            .into_iter()
-            .flat_map(|(id, was_open)| [id, u32::from(was_open)])
-            .collect();
-        self.with_page(|ctx| {
-            if let Ok(fire) = ctx.globals().get::<_, Function<'_>>("__mb_details_toggled") {
-                let _ = crate::js::survey_hooks::keep_stop(&ctx, fire.call::<_, ()>((pairs,)));
-            }
-        });
+        for (id, was_open) in pending {
+            self.call_hook("__mb_details_toggled", (id, was_open));
+        }
         true
     }
 

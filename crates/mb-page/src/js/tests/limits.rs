@@ -76,6 +76,17 @@ fn what_was_to_run_after_a_stopped_callback_still_does() {
         "var s = document.createElement('script'); \
          s.src = 'data:text/javascript,for (var k = 0; k < 1e5; k++) {} after++;'; \
          b.appendChild(s); setTimeout(spin, 0);",
+        "function busy() { for (var k = 0; k < 1e5; k++) {} after++; } \
+         var h = b.attachShadow ? document.createElement('div') : b; b.after(h); \
+         var r = h.attachShadow({ mode: 'open' }); r.innerHTML = '<slot name=p></slot><slot name=q></slot>'; \
+         r.firstChild.addEventListener('slotchange', spin); r.lastChild.addEventListener('slotchange', busy); \
+         h.innerHTML = '<i slot=p></i><i slot=q></i>';",
+        "b.innerHTML = '<details id=m><details id=n>'; var m = document.getElementById('m'), n = document.getElementById('n'); \
+         function busy() { for (var k = 0; k < 1e5; k++) {} after++; } \
+         m.addEventListener('toggle', spin); n.addEventListener('toggle', busy); m.open = n.open = true;",
+        "Object.defineProperty(Promise.prototype, 'constructor', { get: function () { throw 1; } }); \
+         new MutationObserver(spin).observe(b, { attributes: true }); \
+         new MutationObserver(function () { after++; }).observe(b, { attributes: true }); b.title = 'x';",
         "/(a+)+$/.exec('a'.repeat(40) + 'b'); ",
     ];
     for source in endless {

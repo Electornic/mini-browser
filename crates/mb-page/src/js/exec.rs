@@ -554,13 +554,10 @@ impl JsRuntime {
         if changed.is_empty() {
             return false;
         }
-        self.with_page(|ctx| {
-            if let Ok(fire) = ctx.globals().get::<_, Function<'_>>("__mb_fire_slotchange") {
-                for slot in &changed {
-                    let _ = crate::js::survey_hooks::keep_stop(&ctx, fire.call::<_, ()>((*slot,)));
-                }
-            }
-        });
+        // (A call each: the one after one that was stopped has its own time.)
+        for slot in changed {
+            self.call_hook("__mb_fire_slotchange", (slot,));
+        }
         true
     }
 

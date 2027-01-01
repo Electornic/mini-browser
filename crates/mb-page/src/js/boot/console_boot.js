@@ -79,6 +79,8 @@
     // sees `__mb_stops`: mod.rs takes it away after the last boot script.)
     var onStop = [], underway = [];
     var jobs = Promise.resolve(), then = Promise.prototype.then, apply = Reflect.apply;
+    // (So that `then` makes its promise without asking the page's Promise.)
+    Object.defineProperty(jobs, 'constructor', { value: undefined });
     function always(run, done) {
         underway[underway.length] = done;
         try {
