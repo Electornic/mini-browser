@@ -33,6 +33,11 @@ struct GridArea {
 /// author value like `grid-row: 2000000000` must not reach them as is.
 const MAX_GRID_LINES: usize = 1000;
 
+/// The rows that items over several rows may make, as in taffy. 2,000 items
+/// of 1,000 rows each took 2 GB and half a minute. Past it an item is in one
+/// row, so a list of more items than this still has a row for each.
+const MAX_SPANNED_ROWS: usize = 10_000;
+
 #[derive(Debug, Clone, Copy)]
 struct AxisHint {
     explicit_start: Option<usize>, // 0-indexed cell
@@ -1663,14 +1668,21 @@ impl Occupancy {
     }
 
     fn is_free(&self, row: usize, row_span: usize, col: usize, col_span: usize) -> bool {
-        for r in row..row + row_span {
-            for c in col..col + col_span {
-                if r < self.cells.len() && c < self.n_cols && self.cells[r][c] {
-                    return false;
-                }
-            }
-        }
-        true
+        self.last_taken_row(row, row_span, col, col_span).is_none()
+    }
+
+    /// The last of these rows with an item in one of these columns.
+    fn last_taken_row(
+        &self,
+        row: usize,
+        row_span: usize,
+        col: usize,
+        col_span: usize,
+    ) -> Option<usize> {
+        let columns = col.min(self.n_cols)..(col + col_span).min(self.n_cols);
+        let rows = row..(row + row_span).min(self.cells.len());
+        rows.rev()
+            .find(|&r| self.cells[r][columns.clone()].contains(&true))
     }
 
     fn mark(&mut self, row: usize, row_span: usize, col: usize, col_span: usize) {
@@ -1709,8 +1721,8 @@ fn place_grid_item(
         (None, Some(cs)) => {
             let cs = cs.min(n_cols.saturating_sub(col_span));
             let mut row = 0usize;
-            while !occupancy.is_free(row, row_span, cs, col_span) {
-                row += 1;
+            while let Some(taken) = occupancy.last_taken_row(row, row_span, cs, col_span) {
+                row = taken + 1;
             }
             (row, cs)
         }
@@ -1749,6 +1761,7 @@ fn place_grid_item(
         }
     };
 
+    let row_span = row_span.min(MAX_SPANNED_ROWS.saturating_sub(row_s)).max(1);
     occupancy.mark(row_s, row_span, col_s, col_span);
     GridArea {
         row_start: row_s,

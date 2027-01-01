@@ -177,10 +177,13 @@ fn grid_template_shorthand_areas_form() {
     let sheet = parse(r#".g { grid-template: "a b" 40px 'c d' / 1fr 2fr; }"#).unwrap();
     assert_eq!(
         decl(&sheet, "grid-template-areas"),
-        Some(&Value::TemplateAreas(vec![
-            vec![Some("a".into()), Some("b".into())],
-            vec![Some("c".into()), Some("d".into())],
-        ]))
+        Some(&Value::TemplateAreas(
+            vec![
+                vec![Some("a".into()), Some("b".into())],
+                vec![Some("c".into()), Some("d".into())],
+            ]
+            .into()
+        ))
     );
     assert_eq!(
         decl(&sheet, "grid-template-rows"),

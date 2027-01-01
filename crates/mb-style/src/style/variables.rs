@@ -65,21 +65,17 @@ impl CustomScope {
         if raws.is_empty() {
             return Rc::clone(parent);
         }
-        let mut resolved: BTreeMap<String, Option<Rc<str>>> = BTreeMap::new();
-        let names: Vec<String> = raws.keys().cloned().collect();
-        let too_deep = Cell::new(false);
-        for name in names {
-            let mut in_progress = Vec::new();
-            resolve_own(
-                &name,
-                &raws,
-                parent,
-                &mut resolved,
-                &mut in_progress,
-                0,
-                &too_deep,
-            );
+        let mut own = OwnProperties {
+            raws: &raws,
+            parent,
+            resolved: BTreeMap::new(),
+            too_deep_from: BTreeMap::new(),
+            in_progress: Vec::new(),
+        };
+        for name in raws.keys() {
+            own.resolve(name, 0, &Cell::new(false));
         }
+        let resolved = own.resolved;
         Rc::new(CustomScope {
             vars: resolved,
             parent: Some(Rc::clone(parent)),
@@ -120,53 +116,68 @@ impl CustomScope {
     }
 }
 
-/// Substitute one of a node's own custom properties, recursing into the
-/// node's others it references. A name met again while in progress is a
-/// cycle: guaranteed-invalid. Each link counts towards
-/// [`MAX_VAR_NESTING`] together with block and fallback nesting; a result
-/// that failed only because of how deep *this* walk started is not cached —
-/// the same name resolved from the top may fit (order-independent).
-fn resolve_own(
-    name: &str,
-    raws: &BTreeMap<String, Option<String>>,
-    parent: &CustomScope,
-    resolved: &mut BTreeMap<String, Option<Rc<str>>>,
-    in_progress: &mut Vec<String>,
-    depth: usize,
-    too_deep: &Cell<bool>,
-) -> Option<Rc<str>> {
-    if let Some(done) = resolved.get(name) {
-        return done.clone();
-    }
-    if depth > MAX_VAR_NESTING {
-        too_deep.set(true);
-        return None;
-    }
-    if in_progress.iter().any(|n| n == name) {
-        return None;
-    }
-    let Some(Some(raw)) = raws.get(name) else {
-        resolved.insert(name.to_string(), None);
-        return None;
-    };
-    in_progress.push(name.to_string());
-    let outer_too_deep = too_deep.replace(false);
-    let text = substitute(raw, depth, too_deep, &mut |reference, at| {
-        if raws.contains_key(reference) {
-            resolve_own(reference, raws, parent, resolved, in_progress, at, too_deep)
-                .map(|t| t.to_string())
-        } else {
-            parent.get(reference).map(str::to_string)
+/// A node's own custom properties while they are being substituted.
+struct OwnProperties<'a> {
+    raws: &'a BTreeMap<String, Option<String>>,
+    parent: &'a CustomScope,
+    resolved: BTreeMap<String, Option<Rc<str>>>,
+    /// Those that went past [`MAX_VAR_NESTING`], and the least depth they did
+    /// so from: from there or deeper they will again.
+    too_deep_from: BTreeMap<String, usize>,
+    in_progress: Vec<String>,
+}
+
+impl OwnProperties<'_> {
+    /// Substitute the one called `name`, recursing into the node's others it
+    /// references. A name met again while in progress is a cycle:
+    /// guaranteed-invalid. Each link counts towards [`MAX_VAR_NESTING`]
+    /// together with block and fallback nesting; a result that failed only
+    /// because of how deep *this* walk started is not cached — the same name
+    /// resolved from the top may fit (order-independent).
+    ///
+    /// Only the property the walk began with falls back for a reference that
+    /// was too deep. Were each link to try its fallback, a chain of
+    /// `--a: var(--b, var(--b))` would double the walk at every one.
+    fn resolve(&mut self, name: &str, depth: usize, too_deep: &Cell<bool>) -> Option<Rc<str>> {
+        if let Some(done) = self.resolved.get(name) {
+            return done.clone();
         }
-    });
-    in_progress.pop();
-    let hit_cap = too_deep.get();
-    too_deep.set(outer_too_deep || hit_cap);
-    let value: Option<Rc<str>> = text.map(Rc::from);
-    if !hit_cap || depth == 0 {
-        resolved.insert(name.to_string(), value.clone());
+        let fails_from = self.too_deep_from.get(name);
+        if depth > MAX_VAR_NESTING || fails_from.is_some_and(|&from| depth >= from) {
+            too_deep.set(true);
+            return None;
+        }
+        if self.in_progress.iter().any(|n| n == name) {
+            return None;
+        }
+        let Some(Some(raw)) = self.raws.get(name) else {
+            self.resolved.insert(name.to_string(), None);
+            return None;
+        };
+        let (raws, parent) = (self.raws, self.parent);
+        self.in_progress.push(name.to_string());
+        let hit_cap = Cell::new(false);
+        let text = substitute(raw, depth, &hit_cap, &mut |reference, at| {
+            if depth > 0 && hit_cap.get() {
+                return None;
+            }
+            if raws.contains_key(reference) {
+                let text = self.resolve(reference, at, &hit_cap);
+                text.map(|t| t.to_string())
+            } else {
+                parent.get(reference).map(str::to_string)
+            }
+        });
+        self.in_progress.pop();
+        if hit_cap.get() && depth > 0 {
+            too_deep.set(true);
+            self.too_deep_from.insert(name.to_string(), depth);
+            return None;
+        }
+        let value: Option<Rc<str>> = text.map(Rc::from);
+        self.resolved.insert(name.to_string(), value.clone());
+        value
     }
-    value
 }
 
 /// Re-parsed `(property or shorthand, substituted text)` → declarations,

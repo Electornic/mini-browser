@@ -33,7 +33,7 @@ use super::{
 // concurrent test runs. Snapshot at the bottom of `layout_table_children`
 // when profiling is enabled so each table prints its own breakdown.
 std::thread_local! {
-    static MEASURE_CELL_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(super) static MEASURE_CELL_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static MEASURE_CELL_NANOS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static LAYOUT_CELL_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static LAYOUT_CELL_NANOS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -958,12 +958,17 @@ fn measure_cell_max_width(cell: &StyledNode) -> f32 {
     // would *want* if no column constraint applied — that becomes the
     // cell's contribution to the column's max-content width. The probe
     // box is thrown away; the real layout in Pass E builds a fresh box at
-    // the resolved cell width.
-    let _t = std::time::Instant::now();
-    let probe = layout_inline_block_node(cell, 0.0, 0.0, MAX_PROBE_WIDTH);
-    MEASURE_CELL_CALLS.with(|c| c.set(c.get() + 1));
-    MEASURE_CELL_NANOS.with(|n| n.set(n.get() + _t.elapsed().as_nanos() as u64));
-    outer_rect(&probe).width
+    // the resolved cell width. Once in a layout pass: the probe measures the
+    // cells of a table in this one too, and so does its real layout, so a
+    // table 25 deep was measured 2^25 times.
+    memoized_size(cell, MAX_PROBE_WIDTH, SizeKind::CellMaxContent, || {
+        let _t = std::time::Instant::now();
+        let probe = layout_inline_block_node(cell, 0.0, 0.0, MAX_PROBE_WIDTH);
+        MEASURE_CELL_CALLS.with(|c| c.set(c.get() + 1));
+        MEASURE_CELL_NANOS.with(|n| n.set(n.get() + _t.elapsed().as_nanos() as u64));
+        outer_rect(&probe)
+    })
+    .width
 }
 
 fn layout_table_cell(cell: &StyledNode, x: f32, y: f32, cell_outer_width: f32) -> LayoutBox {

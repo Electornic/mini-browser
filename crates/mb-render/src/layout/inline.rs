@@ -761,6 +761,8 @@ pub(super) enum SizeKind {
     MinContentKnown,
     /// Around its margins, as one box.
     MaxContent,
+    /// Of a table cell with no column to keep to.
+    CellMaxContent,
 }
 
 thread_local! {

@@ -810,7 +810,9 @@ impl<'a> Packer<'a> {
                     part
                 };
                 let w = width_within(node, part, self.base).unwrap_or(f32::INFINITY);
-                if w > room + FIT_EPSILON {
+                // (A row of spaces hangs past the line's end. It has no word to
+                // break: that put nothing on the line, and asked again.)
+                if w > room + FIT_EPSILON && !part.is_empty() {
                     if self.move_down_for(w) {
                         rest = from_here;
                         continue 'room;
