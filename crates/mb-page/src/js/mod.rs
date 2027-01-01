@@ -108,6 +108,7 @@ mod function_api;
 mod html_api;
 pub(crate) mod images;
 mod insertion;
+mod limits;
 pub(crate) mod links;
 pub(crate) mod modules;
 mod mutation;
@@ -240,6 +241,10 @@ pub struct JsRuntime {
     // round 7 4b): yes for the probe, the agent and tests (the same result
     // every run); the shell sets no, so a frame never stalls on one.
     wait_for_downloads: Cell<bool>,
+    /// How much longer this drain waits for them.
+    patience: limits::Patience,
+    /// What stops a script that doesn't end.
+    script_limit: limits::SharedScriptLimit,
     dialogs: dialogs::DialogBuffer,
     // Script label → source, for cutting `near "callee"` out of errors
     // that surface after the top-level run (listeners, timers). Lives as
@@ -429,6 +434,7 @@ impl JsRuntime {
     ) -> Self {
         let runtime = Runtime::new().expect("rquickjs Runtime should construct");
         let survey_hooks_config = survey_hooks::SurveyHooks::from_env();
+        runtime.set_memory_limit(limits::MAX_MEMORY);
         let context = Context::full(&runtime).expect("rquickjs Context should construct");
         let location_url: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
         let layout_rects: Rc<RefCell<HashMap<NodeId, ElementRect>>> =
@@ -659,14 +665,19 @@ impl JsRuntime {
                 survey_hooks::run_prelude(&ctx, prelude, |line| page_log!("{line}"));
             }
         });
-        if survey_hooks_config.interrupts() {
-            survey_hooks::install_interrupt_hooks(
-                &runtime,
+        let script_limit = limits::ScriptLimit::new(console_buffer.clone());
+        let limit = script_limit.clone();
+        let mut hooks = survey_hooks_config.interrupts().then(|| {
+            survey_hooks::interrupt_hooks(
                 survey_hooks_config.watchdog,
                 survey_hooks_config.stop_at,
                 |line| page_log!("{line}"),
-            );
-        }
+            )
+        });
+        runtime.set_interrupt_handler(Some(Box::new(move || {
+            let hooked = hooks.as_mut().is_some_and(|stop| stop());
+            limit.is_over() || hooked
+        })));
 
         Self {
             runtime,
@@ -679,6 +690,8 @@ impl JsRuntime {
             pending_animation_frames,
             console: console_buffer,
             wait_for_downloads: Cell::new(true),
+            patience: limits::Patience::default(),
+            script_limit,
             dialogs: dialog_buffer,
             sources,
             current_script,

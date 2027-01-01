@@ -1,3 +1,6 @@
+use std::time::Instant;
+
+use super::limits::MAX_DRAIN;
 use super::*;
 
 /// Jobs one microtask checkpoint may run (compat round 6 D11): a promise
@@ -205,6 +208,21 @@ impl JsRuntime {
         self.drain_pending_jobs();
     }
 
+    /// Until when to wait for what is out, where the host waits at all.
+    fn waits_until(&self) -> Option<Instant> {
+        let waits = self.wait_for_downloads.get();
+        waits.then(|| self.patience.until()).flatten()
+    }
+
+    /// Put right what a stopped script left as it was (`limits.rs`): none of
+    /// its `finally` blocks ran, nor the engine's own around it.
+    fn after_a_stop(&self) {
+        if self.script_limit.take_stopped() {
+            survey::no_script_runs();
+            self.call_hook("__mb_after_stop", ());
+        }
+    }
+
     /// Hand finished `fetch()` / async XHR requests back to the page
     /// (compat round 7 4c — `requests.rs`): every one in flight, waiting,
     /// unless the shell said not to wait. Returns whether any settled.
@@ -212,10 +230,11 @@ impl JsRuntime {
         if !self.requests.borrow().has_inflight() {
             return false;
         }
-        let finished = self
-            .requests
-            .borrow_mut()
-            .take_finished(self.wait_for_downloads.get());
+        let until = self.waits_until();
+        let finished = self.requests.borrow_mut().take_finished(until);
+        if until.is_some() {
+            self.patience.waited();
+        }
         if finished.is_empty() {
             return false;
         }
@@ -242,7 +261,7 @@ impl JsRuntime {
     /// [`Self::drain_pending_jobs`] loop, never from inside a JS call.
     fn run_script_tasks(&mut self) -> bool {
         let mut tasks = self.dynamic_scripts.borrow_mut().take_tasks();
-        if !self.wait_for_downloads.get() {
+        if self.waits_until().is_none() {
             // The shell (compat round 7 4b): run the ones whose bodies are
             // here, in order, up to the first still downloading; that one
             // and the rest wait for a later frame.
@@ -347,7 +366,7 @@ impl JsRuntime {
     /// Returns whether any fired.
     fn run_image_tasks(&mut self) -> bool {
         self.refresh_images();
-        self.images.borrow_mut().poll(self.wait_for_downloads.get());
+        self.images.borrow_mut().poll(self.waits_until());
         // The ones queued now (handlers may queue more: the next turn of
         // the loop takes those).
         let queued = self.images.borrow().queued_events();
@@ -423,6 +442,8 @@ impl JsRuntime {
         let mut progress = false;
         let mut jobs = 0;
         let mut slot_rounds = 0;
+        // All of them together are a run, or a part of the script's they end.
+        let ends_run = limits::begin_run_if_none();
         loop {
             match self.runtime.execute_pending_job() {
                 Ok(true) => {
@@ -462,9 +483,14 @@ impl JsRuntime {
                     if caught.stack.is_some() {
                         self.report_host_call_failure(caught);
                     }
+                    // (The jobs after it have their turn in the next frame.)
+                    self.microtasks_left.set(self.runtime.is_job_pending());
                     break;
                 }
             }
+        }
+        if ends_run {
+            limits::end_run();
         }
         progress
     }
@@ -546,10 +572,17 @@ impl JsRuntime {
     }
 
     fn drain_pending_jobs_inner(&mut self) {
-        self.report_kept_stops();
+        self.patience.begin();
+        let started = Instant::now();
         let mut iterations = 0;
         loop {
             self.report_kept_stops();
+            self.after_a_stop();
+            // (Counted or not: 1,024 turns of a slow timer are half an hour.)
+            if iterations > 0 && started.elapsed() > MAX_DRAIN {
+                page_log!("[jobs] gave up draining after {MAX_DRAIN:?}");
+                break;
+            }
             iterations += 1;
             // Microtasks first. At the job cap the rest waits for the
             // next frame (D11) — no timers or tasks after it either.

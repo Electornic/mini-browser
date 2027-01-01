@@ -1,0 +1,141 @@
+// A page's scripts end, or are ended (`limits.rs`).
+
+use std::io::{Read, Write};
+use std::time::{Duration, Instant};
+
+use super::*;
+
+const SOON: Duration = Duration::from_millis(50);
+
+fn errors(rt: &JsRuntime) -> Vec<String> {
+    let said = rt.take_console_messages().into_iter();
+    said.map(|message| message.text).collect()
+}
+
+#[test]
+fn a_script_that_never_ends_is_stopped_and_the_page_goes_on() {
+    let mut rt = rt_with_html("<button id=b>x</button>");
+    rt.script_limit.allow(SOON);
+    let url = "https://example.test/loop.js?key=1";
+    let error = rt
+        .execute_with_url(
+            "var n = 0; try { for (;;) n++; } catch (e) { n = -1; }",
+            url,
+        )
+        .unwrap_err();
+    assert!(
+        error.summary().contains("interrupted"),
+        "{}",
+        error.summary()
+    );
+    let said = errors(&rt).join("\n");
+    assert!(said.contains("example.test/loop.js ran for"), "{said}");
+    assert!(!said.contains("key=1"), "{said}");
+    assert_eq!(rt.execute("n > 0").unwrap(), "true", "nothing caught it");
+}
+
+#[test]
+fn what_was_to_run_after_a_stopped_callback_still_does() {
+    // Each leaves something of the engine's own half done.
+    let endless = [
+        "setTimeout(spin, 0); setTimeout(function () { after++; }, 0);",
+        "Promise.resolve().then(spin); Promise.resolve().then(function () { after++; });",
+        "requestAnimationFrame(spin); requestAnimationFrame(function () { after++; });",
+        "b.addEventListener('click', spin, { once: true }); setTimeout(function () { b.click(); }, 0); \
+         setTimeout(function () { b.addEventListener('click', function () { after++; }); b.click(); }, 0);",
+        "new MutationObserver(spin).observe(b, { attributes: true }); b.title = 'x'; \
+         setTimeout(function () { after++; }, 0);",
+        "class A extends HTMLElement { constructor() { super(); if (!after) { after = 1; spin(); } } } \
+         setTimeout(function () { customElements.define('x-b', class extends HTMLElement {}); \
+         document.createElement('x-b'); document.createElement('x-a'); after = 1; }, 0); \
+         customElements.define('x-a', A); document.createElement('x-a');",
+        "/(a+)+$/.exec('a'.repeat(40) + 'b'); ",
+    ];
+    for source in endless {
+        let mut rt = rt_with_html("<button id=b>x</button>");
+        rt.script_limit.allow(SOON);
+        let started = Instant::now();
+        let source = format!(
+            "var after = 0, b = document.getElementById('b'); function spin() {{ for (;;) {{}} }} \
+             setTimeout(function () {{ last = 1; }}, 0); var last = 0;\n{source}"
+        );
+        let _ = rt.execute_with_url(&source, "https://example.test/a.js");
+        for _ in 0..3 {
+            rt.run_animation_frame_callbacks();
+        }
+        let said = errors(&rt).join("\n");
+        assert!(said.contains("was stopped"), "{source}: {said}");
+        assert_eq!(rt.execute("last").unwrap(), "1", "{source}: {said}");
+        if !source.contains("exec(") {
+            assert_eq!(rt.execute("after").unwrap(), "1", "{source}: {said}");
+        }
+        assert!(!rt.has_pending_work(), "{source}");
+        assert!(started.elapsed() < Duration::from_secs(5), "{source}");
+    }
+}
+
+#[test]
+fn many_short_runs_are_not_one_long_one() {
+    let mut rt = fresh();
+    rt.script_limit.allow(SOON);
+    rt.execute(
+        "var n = 0, t = Date.now(); function some() { for (var i = 0; i < 3e5; i++) {} \
+         n++; if (Date.now() - t < 150) setTimeout(some, 0); } some();",
+    )
+    .unwrap();
+    assert!(errors(&rt).is_empty());
+    assert_eq!(rt.execute("n > 3").unwrap(), "true");
+}
+
+#[test]
+fn a_page_has_only_so_much_memory() {
+    let mut rt = fresh();
+    rt.runtime.set_memory_limit(64 << 20);
+    let source = "var kept = [], said = ''; \
+        try { for (;;) kept.push(new Array(1e5).fill(1)); } catch (e) { said = String(e); } \
+        kept = null; said";
+    let said = rt.execute(source).unwrap();
+    assert!(said.contains("out of memory"), "{said}");
+    assert_eq!(rt.execute("[1, 2].length").unwrap(), "2");
+    // And one that keeps it all.
+    let _ = rt.execute("var all = []; for (;;) all.push(new Array(100).fill('x'));");
+    let _ = rt.execute("setTimeout(function () { document.title; }, 0)");
+    rt.run_animation_frame_callbacks();
+}
+
+#[test]
+fn a_page_that_asks_again_at_each_answer_gives_the_call_back() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in server.incoming() {
+            let mut stream = stream.unwrap();
+            std::thread::spawn(move || {
+                let mut asked = [0; 4096];
+                let n = stream.read(&mut asked).unwrap_or(0);
+                if asked[..n].starts_with(b"GET /held") {
+                    std::thread::sleep(Duration::from_secs(60));
+                }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 1\r\nConnection: close\r\n\r\n1",
+                );
+            });
+        }
+    });
+    for path in ["/poll", "/held"] {
+        let mut rt = fresh();
+        rt.set_location_url(format!("{base}/"));
+        let started = Instant::now();
+        rt.execute(&format!(
+            "var n = 0; function ask() {{ n++; fetch('{base}{path}').then(ask); }} ask();"
+        ))
+        .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(9), "{path}");
+        let asked: u32 = rt.execute("n").unwrap().parse().unwrap();
+        assert!(
+            asked > if path == "/poll" { 50 } else { 0 },
+            "{path}: {asked}"
+        );
+        assert!(rt.has_pending_work(), "{path}: what is out is kept");
+    }
+}

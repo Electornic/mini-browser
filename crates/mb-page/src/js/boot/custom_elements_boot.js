@@ -514,6 +514,10 @@
     function CustomElementRegistry() { throw new TypeErrorCtor('Illegal constructor'); }
     var registry = create(CustomElementRegistry.prototype);
     var defining = false;
+    survey.onStop(function () {
+        defining = false;
+        for (var name in byName) byName[name].construction.length = 0;
+    });
     CustomElementRegistry.prototype.define = function (name, ctor, options) {
         name = StringCtor(name);
         if (typeof ctor !== 'function' || ctor.prototype === undefined) {

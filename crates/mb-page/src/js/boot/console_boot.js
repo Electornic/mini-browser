@@ -73,11 +73,24 @@
     var surveySrc = globalThis.__mb_survey_src;
     var surveyEnter = globalThis.__mb_survey_enter;
     var surveyLeave = globalThis.__mb_survey_leave;
+    // A script that never ends is stopped (js/limits.rs) with an error that
+    // skips every `finally`, the boot scripts' own too. What they keep beyond
+    // one call is put right here before anything else runs.
+    var onStop = [];
+    Object.defineProperty(globalThis, '__mb_after_stop', {
+        value: function () {
+            for (var i = 0; i < onStop.length; i++) {
+                try { onStop[i](); } catch (e) {}
+            }
+        },
+        enumerable: false,
+    });
     Object.defineProperty(globalThis, '__mb_survey', {
         value: Object.freeze({
             src: function () { return surveySrc(); },
             enter: function (src) { surveyEnter(typeof src === 'string' ? src : ''); },
             leave: function () { surveyLeave(); },
+            onStop: function (putRight) { onStop[onStop.length] = putRight; },
         }),
         enumerable: false,
     });

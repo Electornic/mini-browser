@@ -8,6 +8,10 @@
     var nextId = 0;
     var nextRafId = 0;
     var cancelled = Object.create(null);
+    // The due ones whose turn is still to come. A script that was stopped
+    // for never ending (js/limits.rs) ends the loops below with it; the
+    // others fire the next time.
+    var dueNow = [], dueAt = 0, rafNow = [], rafAt = 0;
     // Round 6 P2: each entry keeps the script that registered it (`src`)
     // and runs under it — the probe's error attribution only.
     var survey = globalThis.__mb_survey;
@@ -78,8 +82,9 @@
             }
             queue = still;
             if (due.length === 0) break;
-            for (var j = 0; j < due.length; j++) {
-                var entry = due[j];
+            dueNow = due;
+            for (dueAt = 0; dueAt < dueNow.length;) {
+                var entry = dueNow[dueAt++];
                 if (cancelled[entry.id]) continue;
                 fired++;
                 survey.enter(entry.src);
@@ -113,11 +118,11 @@
     globalThis.__mb_run_raf = function (timestamp) {
         // Snapshot so a handler that re-schedules itself queues for the
         // *next* frame (browser-spec behaviour).
-        var snapshot = rafQueue;
+        rafNow = rafQueue;
         rafQueue = [];
         syncPending();
-        for (var i = 0; i < snapshot.length; i++) {
-            var entry = snapshot[i];
+        for (rafAt = 0; rafAt < rafNow.length;) {
+            var entry = rafNow[rafAt++];
             if (cancelled['raf:' + entry.id]) continue;
             survey.enter(entry.src);
             try { entry.cb(timestamp); } catch (err) { globalThis.__mb_report_error('animation frame callback', err); }
@@ -126,6 +131,21 @@
         // A handler may have queued a new rAF or timer; resync after.
         syncPending();
     };
+
+    // (An interval whose callback was stopped is over.)
+    survey.onStop(function () {
+        function left(list, from, then) {
+            var all = [];
+            for (; from < list.length; from++) all[all.length] = list[from];
+            for (var i = 0; i < then.length; i++) all[all.length] = then[i];
+            return all;
+        }
+        queue = left(dueNow, dueAt, queue);
+        rafQueue = left(rafNow, rafAt, rafQueue);
+        dueNow = [];
+        rafNow = [];
+        syncPending();
+    });
 
     // Patch `Date.now()` so it tracks the engine clock — tests using
     // FixedClock get deterministic `Date.now` reads, production runs see

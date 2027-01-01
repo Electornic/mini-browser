@@ -29,7 +29,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use rquickjs::{Ctx, Runtime, prelude::Func};
+use rquickjs::{Ctx, prelude::Func};
 
 use super::error_location::display_url;
 use super::survey;
@@ -123,20 +123,19 @@ fn current_script_label() -> String {
     }
 }
 
-/// Installs the interrupt handler on `runtime`: the watchdog (`limit`)
-/// and/or the stop at check `stop_at` (counted from 1, every check of the
-/// runtime); `report` gets each line (stderr in a survey).
-pub(crate) fn install_interrupt_hooks(
-    runtime: &Runtime,
+/// What an interrupt handler asks: the watchdog (`limit`) and/or the stop at
+/// check `stop_at` (counted from 1, every check of the runtime); `report`
+/// gets each line (stderr in a survey).
+pub(crate) fn interrupt_hooks(
     limit: Option<Duration>,
     stop_at: Option<u64>,
     mut report: impl FnMut(String) + 'static,
-) {
+) -> impl FnMut() -> bool + 'static {
     let run_start: Rc<Cell<Instant>> = Rc::new(Cell::new(Instant::now()));
     let last_check: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
     let reported = Rc::new(Cell::new(false));
     let checks = Rc::new(Cell::new(0u64));
-    runtime.set_interrupt_handler(Some(Box::new(move || {
+    move || {
         let check = checks.get() + 1;
         checks.set(check);
         if let Some(limit) = limit {
@@ -167,7 +166,19 @@ pub(crate) fn install_interrupt_hooks(
             return true;
         }
         false
-    })));
+    }
+}
+
+/// Those alone, for a test.
+#[cfg(test)]
+pub(crate) fn install_interrupt_hooks(
+    runtime: &rquickjs::Runtime,
+    limit: Option<Duration>,
+    stop_at: Option<u64>,
+    report: impl FnMut(String) + 'static,
+) {
+    let hooks = interrupt_hooks(limit, stop_at, report);
+    runtime.set_interrupt_handler(Some(Box::new(hooks)));
 }
 
 thread_local! {
