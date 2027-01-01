@@ -3737,19 +3737,25 @@ fn a_grid_column_has_room_for_what_its_items_say() {
             "{style}: {all:?}"
         );
     }
-    // (The legacy layout stacks these: as wide as the widest.)
+    // (The legacy layout stacks the ones in two rows: as wide as the widest.)
     let links = "<a>Products</a><a>Documentation</a><a>Pricing</a>";
-    for style in [
-        "grid-template-rows: auto auto",
-        "grid-auto-columns: max-content",
+    for (style, is_a_row) in [
+        ("grid-template-rows: auto auto", false),
+        ("grid-auto-columns: max-content", true),
     ] {
         let html = format!(
             "<div style=\"display: flex\"><p style=\"flex: 1\">Text</p><div id=g style=\"display: grid; grid-auto-flow: column; {style}\">{links}</div></div>"
         );
         for layout in both_ways(&html, "") {
-            let widest = texts(&layout)[2].1.width;
+            let texts = texts(&layout);
+            let widths = texts[1..4].iter().map(|(_, r)| r.width);
+            let width = if is_a_row {
+                widths.sum::<f32>()
+            } else {
+                widths.fold(0.0, f32::max)
+            };
             let g = rects(&layout, "g")[0];
-            assert!((g.width - widest).abs() < 0.3, "{style}: {g:?} {widest}");
+            assert!((g.width - width).abs() < 0.3, "{style}: {g:?} {width}");
         }
     }
     // One over some of the `fr` columns fits them, whatever the others hold.
@@ -3760,12 +3766,13 @@ fn a_grid_column_has_room_for_what_its_items_say() {
         let share = (all[0].1.width - 8.0) / 2.0;
         assert!(close(g.width, share * 3.0 + 16.0), "{g:?} {all:?}");
     }
-    // `grid-auto-columns` isn't supported: no squeezed columns in its place.
+    // The columns are as wide as `grid-auto-columns` says, more than there is room.
     let html = format!(
         "<div style=\"width: 300px; display: grid; grid-auto-flow: column; grid-auto-columns: 200px\">{cards}</div>"
     );
-    let [_, legacy] = both_ways(&html, "");
-    assert!(close(rects(&legacy, "b")[0].width, 300.0));
+    for layout in both_ways(&html, "") {
+        assert!(close(rects(&layout, "b")[0].width, 200.0));
+    }
 }
 
 #[test]
@@ -4110,8 +4117,8 @@ fn each_line_of_a_box_that_does_not_wrap_counts() {
             100.0,
             170.0,
         ),
-        // An `<a>` that is a flex box is laid out as an inline on the line.
-        (flex.to_string(), 100.0, 160.0),
+        // An `<a>` that is a flex column has its items one below another.
+        (flex.to_string(), 80.0, 125.0),
     ] {
         let html = format!(
             "<div style=\"display: flex; width: 320px\"><div id=t>{inside}</div><p id=u>Some longer comment text from the person that wraps on many lines here</p></div>"
@@ -7301,7 +7308,11 @@ fn an_inline_with_a_width_in_a_flex_link_has_it() {
     let html = "<div class=b><a style=\"display: flex\"><span id=t class=c style=\"flex: 1; width: calc(100% - 80px)\">\
                 The council approved a new budget for the harbour works</span><em id=d>11.26.</em></a></div>";
     for layout in both_ways(html, css) {
-        assert!(close(rects(&layout, "d")[0].x, 220.0));
+        let (t, d) = (rects(&layout, "t")[0], rects(&layout, "d")[0]);
+        assert!(
+            close(t.width + d.width, 300.0) && close(d.x, t.width),
+            "{t:?} {d:?}"
+        );
     }
     // A share of the row is one.
     let third = |name: &str, id: &str| {
@@ -8271,6 +8282,602 @@ fn an_item_that_got_lower_lays_out_what_is_in_it_again() {
             let t = rects(&layout, "t")[0];
             let fits = close(t.width, 100.0) && close(t.height, 100.0);
             assert!(fits, "{html}: {t:?}");
+        }
+    }
+}
+
+/// A link that is a flex or grid box fills its line, as a `<div>` does.
+#[test]
+fn a_link_that_is_a_flex_box_fills_its_line() {
+    let css = "* { margin: 0 } .b { width: 300px } .r { display: flex } li { list-style: none } \
+               .c { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }";
+    let title = "<b class=c id=c>The council approved a new budget for the harbour works</b>";
+    let row = format!("<span id=s style=\"width: 40px\">1</span>{title}<em id=e>Go</em>");
+    for display in [
+        "flex",
+        "grid",
+        "flex; flex-direction: column",
+        "flex; justify-content: space-between",
+        "flex; margin: 0 auto; width: 200px",
+        "flex; float: right",
+        "grid; grid-template-columns: auto 1fr",
+    ] {
+        for around in [
+            "<div class=b>@@</div>",
+            "<ul class=b><li>@</li><li>@</li></ul>",
+            "<div class=b>Read <i>this</i> @ and that</div>",
+            "<div class=b><span>@</span></div>",
+            "<div class=\"b r\"><div>@</div><p>Beside</p></div>",
+            "<div style=\"float: left; max-width: 300px\">@</div>",
+        ] {
+            for inside in [row.as_str(), "News", "<img width=20 height=20> News"] {
+                let page = |tag: &str| {
+                    let one = format!("<{tag} id=t style=\"display: {display}\">{inside}</{tag}>");
+                    around.replace('@', &one)
+                };
+                let boxes = |tag: &str| {
+                    both_ways(&page(tag), css)
+                        .map(|layout| ["t", "s", "c", "e"].map(|id| rects(&layout, id).to_vec()))
+                };
+                // (A text of its own is measured apart from one in a `<div>`.)
+                let near = |a: &Rect, b: &Rect| {
+                    close(a.x, b.x)
+                        && close(a.y, b.y)
+                        && close(a.width, b.width)
+                        && close(a.height, b.height)
+                };
+                let flat = |tag: &str| boxes(tag).concat();
+                let expected = flat("div");
+                for tag in ["a", "span", "label"] {
+                    let found = flat(tag);
+                    let same = found.len() == expected.len()
+                        && found.iter().zip(&expected).all(|(a, b)| {
+                            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| near(a, b))
+                        });
+                    assert!(same, "{}: {found:?} {expected:?}", page(tag));
+                }
+            }
+        }
+    }
+    let html = "<div class=b><a id=t style=\"display: flex\">News</a><a id=n style=\"display: flex\">Sport</a></div>";
+    for layout in both_ways(html, css) {
+        let (t, n) = (rects(&layout, "t")[0], rects(&layout, "n")[0]);
+        assert!(
+            close(t.width, 300.0) && close(n.x, 0.0) && n.y > 10.0,
+            "{t:?} {n:?}"
+        );
+    }
+}
+
+/// The text right in a link that is a flex box is as tall as its line, as one in
+/// a `<span>` there is.
+#[test]
+fn the_text_in_a_flex_link_is_as_tall_as_its_line() {
+    let css = "* { margin: 0 } body { line-height: 1.5 } .b { width: 300px }";
+    for (inside, height) in [
+        ("News", 24.0),
+        ("<svg width=16 height=16></svg> News", 24.0),
+        ("3<!-- --> items", 24.0),
+        ("<span>News</span>", 24.0),
+        (
+            "The council approved a new budget for the harbour works",
+            48.0,
+        ),
+    ] {
+        for display in [
+            "flex",
+            "flex; align-items: center",
+            "flex; line-height: 24px",
+        ] {
+            let html = format!(
+                "<ul class=b><li id=l><a id=t style=\"display: {display}\">{inside}</a></li></ul>"
+            );
+            for layout in both_ways(&html, css) {
+                let (l, t) = (rects(&layout, "l")[0], rects(&layout, "t")[0]);
+                assert!(close(l.height, height), "{html}: {l:?}");
+                assert!(
+                    close(t.height, height) && close(t.width, 300.0),
+                    "{html}: {t:?}"
+                );
+            }
+        }
+    }
+}
+
+/// So is the text in a flex or grid box that is an item of such a link.
+#[test]
+fn the_text_in_a_box_of_a_flex_link_is_as_tall_as_its_line() {
+    let css =
+        "* { margin: 0 } button { border: 0; padding: 0 } .b { width: 300px; line-height: 40px }";
+    for inside in [
+        "<span style=\"display: flex\">News</span>",
+        "<span style=\"display: grid\">News</span>",
+        "<span style=\"display: inline-flex\"><svg width=16 height=16></svg>News</span>",
+        "<div style=\"display: flex\">News</div>",
+        "<div><div style=\"display: flex\">News</div></div>",
+        "<button style=\"display: flex; line-height: 40px\">News</button>",
+        "<button style=\"display: inline-flex; line-height: 40px\">News</button>",
+    ] {
+        for display in ["flex", "grid", "flex; flex-direction: column"] {
+            let html =
+                format!("<div class=b><a id=t style=\"display: {display}\">{inside}</a></div>");
+            for layout in both_ways(&html, css) {
+                let t = rects(&layout, "t")[0];
+                assert!(close(t.height, 40.0), "{html}: {t:?}");
+            }
+        }
+    }
+}
+
+/// The text right in a flex link is where `text-align` puts it, at the top of a
+/// box that is stretched, and on two lines around a `<br>`.
+#[test]
+fn the_text_in_a_flex_link_is_on_lines() {
+    let css = "* { margin: 0; box-sizing: border-box } .b { width: 300px; line-height: 24px }";
+    let word = width_of("News");
+    let middle = |room: f32| (room - word) / 2.0;
+    for (style, inside, x, y) in [
+        ("display: flex", "News", 0.0, 0.0),
+        (
+            "display: grid; text-align: center",
+            "News",
+            middle(300.0),
+            0.0,
+        ),
+        (
+            "display: grid; text-align: right",
+            "News",
+            300.0 - word,
+            0.0,
+        ),
+        (
+            "display: flex; flex-direction: column; text-align: center",
+            "<svg width=16 height=16></svg>News",
+            middle(300.0),
+            16.0,
+        ),
+        (
+            "display: flex; width: 60px; height: 60px; align-items: center; justify-content: center",
+            "News",
+            middle(60.0),
+            18.0,
+        ),
+        ("display: flex; height: 60px", "News", 0.0, 0.0),
+        (
+            "display: flex; gap: 8px",
+            "<img width=60 height=60>News",
+            68.0,
+            0.0,
+        ),
+        ("display: flex", "Total<br>News", 0.0, 24.0),
+        ("display: grid", " Total <br> News ", 0.0, 24.0),
+        ("display: flex", "<i>Total</i> News", width_of("Total"), 0.0),
+    ] {
+        let html = format!("<div class=b><a style=\"{style}\">{inside}</a></div>");
+        for layout in both_ways(&html, css) {
+            let found = texts(&layout);
+            let news = found
+                .iter()
+                .find(|(text, _)| text.contains("News"))
+                .unwrap()
+                .1;
+            assert!(close(news.x, x) && close(news.y, y), "{html}: {news:?}");
+            assert!(close(news.height, 24.0), "{html}: {news:?}");
+        }
+    }
+}
+
+/// A button that is a flex box is still on a line, no wider than what is in it.
+#[test]
+fn a_button_that_is_a_flex_box_is_as_wide_as_its_text() {
+    let html = "<div><button id=t style=\"display: flex\"><span>Go</span></button></div>";
+    for layout in both_ways(html, "* { margin: 0 }") {
+        let t = rects(&layout, "t");
+        assert!(t[0].width < 100.0, "{html}: {t:?}");
+    }
+}
+
+/// A link that is an item, and a flex box itself, is as tall as its row and has
+/// its share of a padding, as an item that isn't one.
+#[test]
+fn a_flex_link_that_is_an_item_is_stretched() {
+    let css =
+        "* { margin: 0; box-sizing: border-box } body { line-height: 24px } a { display: flex }";
+    for (html, height) in [
+        (
+            "<nav style=\"display: flex; height: 50px\"><a id=t><span>News</span></a></nav>",
+            50.0,
+        ),
+        (
+            "<nav style=\"display: flex; height: 50px\"><a id=t>News</a> <a>B</a></nav>",
+            50.0,
+        ),
+        (
+            "<div style=\"display: grid; grid-template-columns: 1fr 1fr; width: 300px\">\
+             <a><img width=50 height=60></a><a id=t style=\"flex-direction: column\"><b>Short</b></a></div>",
+            60.0,
+        ),
+        (
+            "<div style=\"display: flex\"><a id=t style=\"align-items: center\">$</a>\
+             <input style=\"flex: 1; height: 40px\"></div>",
+            40.0,
+        ),
+        (
+            "<div style=\"display: flex\"><a><img width=50 height=60></a><span id=t>x</span></div>",
+            60.0,
+        ),
+        (
+            "<div style=\"display: flex; flex-direction: column; height: 200px\">\
+             <a style=\"flex: 1\">a</a><a id=t style=\"flex: 1\">b</a></div>",
+            100.0,
+        ),
+        // (So is what is beside a text in one.)
+        (
+            "<a style=\"height: 60px\"><span id=t>x</span>News</a>",
+            60.0,
+        ),
+    ] {
+        for layout in both_ways(html, css) {
+            let t = rects(&layout, "t")[0];
+            assert!(close(t.height, height), "{html}: {t:?}");
+        }
+    }
+    let html = "<div style=\"display: flex; width: 300px\"><a id=t style=\"padding: 0 5%\"><b>One</b></a></div>";
+    for layout in both_ways(html, css) {
+        assert!(close(rects(&layout, "t")[0].x, 15.0));
+    }
+}
+
+/// What makes no box is between two texts of a flex link without parting them,
+/// and so is a `<wbr>`.
+#[test]
+fn a_hidden_child_does_not_part_the_text_of_a_flex_link() {
+    let css = "* { margin: 0 } body { line-height: 24px }";
+    for (inside, words) in [
+        (
+            "Total <span style=\"display: none\">1</span>items",
+            "Total items",
+        ),
+        ("Total<script>1</script> items", "Total items"),
+        ("super<wbr>califragilistic", "supercalifragilistic"),
+    ] {
+        for display in [
+            "flex",
+            "grid",
+            "flex; flex-direction: column",
+            "flex; width: 400px",
+        ] {
+            let html = format!(
+                "<div><a id=t style=\"display: {display}; justify-content: space-between; \
+                 align-items: flex-start\">{inside}</a></div>"
+            );
+            for layout in both_ways(&html, css) {
+                let t = rects(&layout, "t")[0];
+                let found = texts(&layout);
+                let is_last = |(text, _): &&(String, Rect)| words.ends_with(text.trim());
+                let last = found.iter().find(is_last).unwrap().1;
+                assert!(close(t.height, 24.0), "{html}: {t:?}");
+                let end = right(last);
+                assert!((end - width_of(words)).abs() < 1.0, "{html}: {end}");
+            }
+        }
+    }
+    // `::before` and `::after` have the id of one element, and two widths.
+    let css = "* { margin: 0 } .k::before { content: '1'; display: inline-flex } \
+               .k::after { content: 'New arrivals'; display: inline-flex }";
+    let html =
+        "<div><a style=\"display: flex\"><span id=t class=k>Mid</span><i id=e>End</i></a></div>";
+    for layout in both_ways(html, css) {
+        let (t, e) = (rects(&layout, "t")[0], rects(&layout, "e")[0]);
+        let words = width_of("1") + width_of("Mid") + width_of("New arrivals");
+        assert!(
+            (t.width - words).abs() < 1.0 && close(e.x, right(t)),
+            "{t:?} {e:?}"
+        );
+    }
+}
+
+/// The flex boxes in a button that is one are side by side.
+#[test]
+fn flex_boxes_in_a_flex_button_are_beside_each_other() {
+    let css = "* { margin: 0 } button { border: 0; padding: 0 }";
+    for display in ["flex", "grid"] {
+        let html = format!(
+            "<div><button style=\"display: flex\"><span id=a style=\"display: {display}\">Go</span>\
+             <span id=b style=\"display: {display}\">to it</span></button></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let (a, b) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
+            assert!(
+                close(b.x, right(a)) && close(a.y, b.y),
+                "{html}: {a:?} {b:?}"
+            );
+            assert!(close(a.width, width_of("Go")), "{html}: {a:?}");
+        }
+    }
+}
+
+/// `align-self` and `justify-self`, or what the grid says of its items, put an
+/// item somewhere in its area instead of stretching it over what is there.
+#[test]
+fn an_item_of_a_grid_link_is_where_it_says() {
+    let css = "* { margin: 0 } body { line-height: 20px } .b { width: 300px }";
+    let picture = "<img style=\"grid-area: 1/1; width: 300px; height: 100px\">";
+    let new = width_of("NEW");
+    for (grid, item, [x, y, width, height]) in [
+        ("", "align-self: end", [0.0, 80.0, 300.0, 20.0]),
+        ("align-items: center", "", [0.0, 40.0, 300.0, 20.0]),
+        (
+            "place-items: center",
+            "",
+            [(300.0 - new) / 2.0, 40.0, new, 20.0],
+        ),
+        ("", "place-self: start", [0.0, 0.0, new, 20.0]),
+        ("justify-items: end", "", [300.0 - new, 0.0, new, 100.0]),
+        (
+            "justify-items: end",
+            "justify-self: stretch",
+            [0.0, 0.0, 300.0, 100.0],
+        ),
+        (
+            "",
+            "align-self: end; height: 30px",
+            [0.0, 70.0, 300.0, 30.0],
+        ),
+        ("", "", [0.0, 0.0, 300.0, 100.0]),
+    ] {
+        for tag in ["a", "div"] {
+            let html = format!(
+                "<div class=b><{tag} style=\"display: grid; {grid}\">{picture}\
+                 <span id=t style=\"grid-area: 1/1; {item}\">NEW</span></{tag}></div>"
+            );
+            for layout in both_ways(&html, css) {
+                let t = rects(&layout, "t")[0];
+                assert!(
+                    close(t.x, x)
+                        && close(t.y, y)
+                        && close(t.width, width)
+                        && close(t.height, height),
+                    "{html}: {t:?}"
+                );
+            }
+        }
+    }
+    // What is too long for its columns is as wide as its edges leave of them.
+    let text = "Loading it for a long time and more words of it";
+    for (edges, x, width) in [
+        ("padding: 0 20px", 20.0, 160.0),
+        ("margin: 0 20px", 20.0, 160.0),
+        ("border: 1px solid", 1.0, 198.0),
+        (
+            "display: block; box-sizing: border-box; padding: 0 10px",
+            10.0,
+            180.0,
+        ),
+        ("display: flex; padding: 0 10px", 10.0, 180.0),
+    ] {
+        for (tag, item) in [("a", "span"), ("div", "span"), ("div", "div")] {
+            let html = format!(
+                "<{tag} style=\"display: grid; place-items: center; width: 200px\">\
+                 <{item} id=t style=\"{edges}\">{text}</{item}></{tag}>"
+            );
+            for layout in both_ways(&html, css) {
+                let t = rects(&layout, "t")[0];
+                assert!(close(t.x, x) && close(t.width, width), "{html}: {t:?}");
+            }
+        }
+    }
+    let html = "<div class=b style=\"text-align: center\"><a style=\"display: grid; place-items: center\">\
+                <img id=t width=40 height=30></a></div>";
+    for layout in both_ways(html, css) {
+        assert!(close(rects(&layout, "t")[0].x, 130.0));
+    }
+}
+
+#[test]
+fn a_flex_link_that_says_so_is_as_wide_as_its_content_and_where_align_puts_it() {
+    let css = "* { margin: 0 } body { line-height: 20px } .b { width: 400px }";
+    let (one, more) = (width_of("One"), width_of("One more"));
+    for (style, content, width) in [
+        ("grid; width: fit-content", "One", one),
+        ("grid; width: max-content", "<span>One</span>", one),
+        (
+            "grid; width: fit-content; grid-auto-flow: column; gap: 4px",
+            "<span>One</span><span>One more</span>",
+            one + more + 4.0,
+        ),
+        (
+            "grid; width: fit-content; grid-template-columns: 1fr 1fr; gap: 10px",
+            "<span>One</span><span>One more</span>",
+            2.0 * more + 10.0,
+        ),
+        ("flex; width: min-content", "One", one),
+        ("flex; width: -webkit-fit-content", "One", one),
+        ("flex; max-width: max-content", "One", one),
+        ("flex; width: 100px", "One", 100.0),
+    ] {
+        let link = format!("<a id=t style=\"display: {style}\">{content}</a>");
+        let table = format!(
+            "<table width=400 cellpadding=0 cellspacing=0><tr><td align=center>{link}</td></tr></table>"
+        );
+        for (html, share) in [
+            (link.clone(), 0.0),
+            (format!("<div align=center>{link}</div>"), 0.5),
+            (format!("<div align=center><p>{link}</p></div>"), 0.5),
+            (format!("<div align=RIGHT>{link}</div>"), 1.0),
+            (format!("<center><p>{link}</p></center>"), 0.5),
+            (table, 0.5),
+            (
+                format!("<div align=center><div style=\"text-align: left\">{link}</div></div>"),
+                0.0,
+            ),
+            (
+                format!("<div style=\"text-align: center\">{link}</div>"),
+                0.0,
+            ),
+        ] {
+            let html = format!("<div class=b>{html}</div>");
+            for layout in both_ways(&html, css) {
+                let t = rects(&layout, "t")[0];
+                let x = share * (400.0 - width);
+                assert!(
+                    (t.x - x).abs() < 0.5 && (t.width - width).abs() < 0.5,
+                    "{html}: {t:?}, not {x} {width}"
+                );
+            }
+        }
+    }
+    // What it says of its margins stays, the room beside them is shared.
+    let centred = |link: &str| format!("<div class=b><div align=center>{link}</div></div>");
+    for (html, x) in [
+        (
+            centred("<a id=t style=\"display: flex; width: 100px; margin-left: 30px\">x</a>"),
+            165.0,
+        ),
+        (
+            centred("<a id=t style=\"display: flex; width: 50%; margin-right: 10%\">x</a>"),
+            80.0,
+        ),
+        (
+            centred(
+                "<a id=t style=\"display: flex; max-width: 100px; margin: 0 20px 0 40px\">x</a>",
+            ),
+            160.0,
+        ),
+        (
+            centred("<a id=t style=\"display: flex; width: 100%; margin: 0 10px\">x</a>"),
+            10.0,
+        ),
+        // One on a line is where the line is.
+        (
+            centred(
+                "<a style=\"display: inline-flex; width: 100px; margin-right: 12px\">x</a><a id=t style=\"display: inline-flex; width: 100px\">x</a>",
+            ),
+            206.0,
+        ),
+    ] {
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t")[0];
+            assert!((t.x - x).abs() < 0.5, "{html}: {t:?}, not {x}");
+        }
+    }
+}
+
+#[test]
+fn what_is_in_a_flex_link_or_button_is_where_it_is_in_its_box() {
+    let css = "* { margin: 0 } body { line-height: 20px } .b { width: 300px } \
+               button { padding: 0; border: 0 } svg, img { vertical-align: top }";
+    let icon = "<img id=t width=20 height=20>";
+    let svg = "<svg id=t viewBox=\"0 0 120 40\"></svg>";
+    let name = width_of("Name");
+    for (html, [x, y, width, height]) in [
+        // A percentage is of the button, not of what is around it.
+        (
+            format!("<button style=\"display: flex; width: 40px; height: 40px\"><span style=\"display: flex; width: 100%; height: 100%; align-items: center; justify-content: center\">{icon}</span></button>"),
+            [10.0, 10.0, 20.0, 20.0],
+        ),
+        (
+            format!("<button style=\"display: grid; width: 100px\"><span style=\"display: flex; min-width: 100%; justify-content: space-between\"><i>x</i>{icon}</span></button>"),
+            [80.0, 0.0, 20.0, 20.0],
+        ),
+        // A picture that has a ratio and no size is as wide as its box.
+        (
+            format!("<div style=\"width: 120px\"><a style=\"display: flex\">{svg}</a></div>"),
+            [0.0, 0.0, 120.0, 40.0],
+        ),
+        (
+            format!("<div style=\"width: 120px\"><a style=\"display: grid\">{svg}</a></div>"),
+            [0.0, 0.0, 120.0, 40.0],
+        ),
+        (
+            format!("<div style=\"width: 120px\"><a style=\"display: flex; flex-direction: column\">{svg}</a></div>"),
+            [0.0, 0.0, 120.0, 40.0],
+        ),
+        (
+            format!("<button style=\"width: 40px\"><span style=\"display: flex; width: 24px\">{svg}</span></button>"),
+            [0.0, 0.0, 24.0, 8.0],
+        ),
+        // The columns of a grid are where `justify-content` puts them.
+        (
+            format!("<a style=\"display: grid; justify-content: center\">{icon}</a>"),
+            [140.0, 0.0, 20.0, 20.0],
+        ),
+        (
+            format!("<a style=\"display: grid; place-content: end\">{icon}</a>"),
+            [280.0, 0.0, 20.0, 20.0],
+        ),
+        (
+            format!("<a style=\"display: grid; grid-template-columns: 20px auto; gap: 5px; justify-content: center\">{icon}<span>Name</span></a>"),
+            [(275.0 - name) / 2.0, 0.0, 20.0, 20.0],
+        ),
+        // (Not stretched over the box where they start at its edge.)
+        (
+            "<a style=\"display: grid; justify-content: start\"><span id=t>Tag</span><b>A</b><i>Name</i></a>".into(),
+            [0.0, 0.0, name, 20.0],
+        ),
+        // Items that flow by column, or say theirs, are beside each other.
+        (
+            format!("<a style=\"display: grid; grid-auto-flow: column; grid-auto-columns: max-content; gap: 4px\"><i>Name</i>{icon}</a>"),
+            [name + 4.0, 0.0, 20.0, 20.0],
+        ),
+        (
+            format!("<a style=\"display: grid; grid-auto-flow: column dense; grid-auto-columns: 1fr; grid-template-rows: auto\"><i>Name</i>{icon}</a>"),
+            [150.0, 0.0, 20.0, 20.0],
+        ),
+        (
+            "<a style=\"display: grid\"><i style=\"grid-row: 1\">Name</i><img id=t width=20 height=20 style=\"grid-row: 1; grid-column: 2\"></a>".into(),
+            [name, 0.0, 20.0, 20.0],
+        ),
+        // `auto` margins take the room, `position: relative` moves from there.
+        (
+            "<a style=\"display: grid\"><img id=t width=20 height=20 style=\"margin: 0 auto\"></a>".into(),
+            [140.0, 0.0, 20.0, 20.0],
+        ),
+        (
+            "<a style=\"display: grid; justify-items: end\"><img id=t width=20 height=20 style=\"position: relative; left: 4px; top: -4px\"></a>".into(),
+            [284.0, -4.0, 20.0, 20.0],
+        ),
+        (
+            format!("<a style=\"display: grid; place-items: center\">{icon}<div>Name</div></a>"),
+            [140.0, 0.0, 20.0, 20.0],
+        ),
+        // Up and down, too, whatever is in the item.
+        (
+            "<a style=\"display: grid\"><img height=100 width=300 style=\"grid-area: 1/1\"><div id=t style=\"grid-area: 1/1; place-self: center\"><p>Name</p></div></a>".into(),
+            [(300.0 - name) / 2.0, 40.0, name, 20.0],
+        ),
+        (
+            "<a style=\"display: grid; align-items: end; justify-items: right\"><img height=100 width=300 style=\"grid-area: 1/1\"><div id=t style=\"grid-area: 1/1\">Name</div></a>".into(),
+            [300.0 - name, 80.0, name, 20.0],
+        ),
+        // A `<video>` gets no wider than the room there is.
+        (
+            "<a style=\"display: grid; width: 150px; justify-items: center\"><div id=t><video style=\"width: 100%; height: 20px\"></video><p>x</p></div></a>".into(),
+            [0.0, 0.0, 150.0, 40.0],
+        ),
+        // A block isn't put anywhere by what is said to a grid.
+        (
+            "<div style=\"justify-items: center\"><div id=t style=\"justify-self: center\"><p>Name</p></div></div>".into(),
+            [0.0, 0.0, 300.0, 20.0],
+        ),
+        // A link that `max-width` makes narrower than its line.
+        (
+            "<div align=center><a id=t style=\"display: flex; max-width: 80px; margin: 0 10px\">Name</a></div>".into(),
+            [110.0, 0.0, 80.0, 20.0],
+        ),
+        (
+            "<div align=right><a id=t style=\"display: flex; max-width: 800px; margin: 0 10px; padding: 0 5px\">Name</a></div>".into(),
+            [15.0, 0.0, 270.0, 20.0],
+        ),
+    ] {
+        let html = format!("<div class=b>{html}</div>");
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t")[0];
+            let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+            assert!(
+                near(t.x, x) && near(t.y, y) && near(t.width, width) && near(t.height, height),
+                "{html}: {t:?}"
+            );
         }
     }
 }

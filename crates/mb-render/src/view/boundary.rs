@@ -238,7 +238,9 @@ fn width_from_outside(
     }
     match &parent.box_type {
         // A block in block flow fills its container's width.
-        layout::BoxType::BlockNode(_) => width_from_outside(parent, above, grids),
+        layout::BoxType::BlockNode(block) => {
+            !is_on_a_line(block) && width_from_outside(parent, above, grids)
+        }
         // A grid item stretches over its columns, whose sizes ignore content.
         layout::BoxType::GridNode(grid) => {
             *grids
@@ -263,10 +265,13 @@ fn stretches_over_its_columns(node: &style::StyledNode, grid: &style::StyledNode
     );
     // (An `auto` margin takes the room beside an item as wide as its content.)
     (is_share || !is_auto("margin-left") && !is_auto("margin-right"))
-        && keyword(node, "justify-self")
-            .is_none_or(|j| matches!(j.as_str(), "auto" | "normal" | "stretch"))
-        && keyword(grid, "justify-items")
-            .is_none_or(|j| matches!(j.as_str(), "normal" | "stretch" | "legacy"))
+        && ["justify-self", "place-self"].iter().all(|name| {
+            keyword(node, name).is_none_or(|j| matches!(j.as_str(), "auto" | "normal" | "stretch"))
+        })
+        && ["justify-items", "place-items"].iter().all(|name| {
+            keyword(grid, name)
+                .is_none_or(|j| matches!(j.as_str(), "normal" | "stretch" | "legacy"))
+        })
 }
 
 /// Whether `node`'s own style lets its box be a layout boundary: it clips
@@ -387,6 +392,20 @@ fn is_as_wide_as_its_text(node: &style::StyledNode) -> bool {
     layout::is_splittable_inline(node) && !layout::is_out_of_flow(node)
 }
 
+/// Whether `block`, the node of a box that is laid out as a block, is on a line,
+/// as wide as what is in it: a `<button>` that is a flex or grid box, a `<span>`
+/// that is a cell. (Not an `inline-block` that says how many px it is wide.)
+fn is_on_a_line(block: &style::StyledNode) -> bool {
+    let says_px = matches!(
+        block.value("width"),
+        Some(css::Value::Length(_, css::Unit::Px))
+    );
+    if says_px && layout::is_atomic_inline(block) {
+        return false;
+    }
+    layout::is_flex_or_grid_container(block) || layout::is_inline_level(block)
+}
+
 /// Why what is in `layout_box` can change its width all the same, though
 /// `node` says how many px it is wide.
 fn px_width_miss(
@@ -473,6 +492,9 @@ fn width_miss(
         return Some("inline-level or table (shrink-to-fit width)");
     }
     match &parent.box_type {
+        layout::BoxType::BlockNode(block) if is_on_a_line(block) => {
+            Some("its parent is as wide as what is in it")
+        }
         layout::BoxType::BlockNode(_) => (!width_from_outside(parent, above, grids))
             .then_some("its parent's width is not from outside"),
         layout::BoxType::GridNode(grid) => {

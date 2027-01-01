@@ -40,7 +40,7 @@ pub use content::{ContentItem, ContentValue};
 pub use counters::CounterChange;
 use counters::{parse_counter_changes, parse_list_style_shorthand, parse_list_style_type};
 use grid::{
-    parse_grid_area, parse_grid_placement, parse_grid_template_areas,
+    parse_grid_area, parse_grid_auto_flow, parse_grid_placement, parse_grid_template_areas,
     parse_grid_template_shorthand, parse_grid_track_list,
 };
 use layout_values::{

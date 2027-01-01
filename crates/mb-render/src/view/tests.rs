@@ -1778,6 +1778,42 @@ fn a_table_cell_is_no_boundary() {
     assert!(!partial_view(&page(""), &page("wide"), css).is_partial());
 }
 
+/// What is left of a grid's height goes to its rows on top of what is in them.
+#[test]
+fn a_box_in_a_row_that_gets_a_share_of_what_is_left_holds_no_boundary() {
+    let css = ".g { display: grid; grid-template-columns: minmax(0, 1fr); height: 200px } \
+               .c { overflow: hidden } .half { height: 100px } .low { height: 40px } p { margin: 0 }";
+    let outcome = |rows: &str, class: &str| {
+        let grid = |class: &str| {
+            format!(
+                r#"<html><body><div class="g" style="{rows}"><div class="c"><div class="{class}"><p>x</p></div></div>
+                   <div class="c"><p>x</p></div></div></body></html>"#
+            )
+        };
+        partial_view(&grid(""), &grid(class), css)
+    };
+    for rows in [
+        "",
+        "align-content: baseline",
+        "grid-template-rows: auto auto",
+        "grid-template-rows: auto .5fr",
+    ] {
+        // Also where that is now as tall as the row was.
+        for class in ["low", "half"] {
+            let PartialOutcome::Whole(reason) = outcome(rows, class) else {
+                panic!("{rows} {class}");
+            };
+            assert!(
+                reason.contains("share") || rows.contains("fr"),
+                "{rows} {class}: {reason}"
+            );
+        }
+    }
+    // One row alone gets all of it, whatever is in it.
+    assert!(outcome("grid-template-rows: auto 60px", "low").is_partial());
+    assert!(outcome("grid-template-rows: 60px auto; align-content: normal", "").is_partial());
+}
+
 #[test]
 fn a_width_that_gives_way_to_its_content_holds_no_boundary() {
     let css = ".f { display: flex; width: 200px } .room { width: 700px } .i { width: 300px } \
@@ -1843,6 +1879,127 @@ fn a_width_that_gives_way_to_its_content_holds_no_boundary() {
         };
         partial_view(&views("99"), &views("1,234,567,890"), &css);
         partial_view(&views("12,345,678,900"), &views("99"), &css);
+    }
+    // A link that is a flex or grid box fills its line, a button doesn't.
+    let css =
+        ".c { overflow: hidden; white-space: nowrap } .c div { height: 20px } li { width: 300px }";
+    for display in ["flex", "grid", "flex; flex-direction: column"] {
+        for (tag, holds) in [("a", true), ("label", true), ("button", false)] {
+            let item = |text: &str| {
+                format!(
+                    r#"<html><body><ul><li><{tag} style="display: {display}"><i>1</i><div class="c"><div>{text}</div></div></{tag}></li></ul></body></html>"#
+                )
+            };
+            let outcome = partial_view(&item("Loading"), &item("Seoul to Busan by train"), css);
+            assert!(
+                holds || !outcome.is_partial(),
+                "{tag} {display}: {outcome:?}"
+            );
+            partial_view(&item("Seoul to Busan by train"), &item("Loading"), css);
+        }
+    }
+    // What is in a button or an inline-block is laid out with it.
+    let css = "* { box-sizing: border-box } .w { width: 200px; display: inline-block } \
+               a, .d { display: flex; overflow: hidden; height: 30px }";
+    for (open, close) in [
+        ("<button class=w><a>", "</a></button>"),
+        ("<div class=w><a>", "</a></div>"),
+        ("<div class=w><div class=d>", "</div></div>"),
+    ] {
+        let item = |text: &str| {
+            format!(
+                "<html><body><p>x</p>{open}{text}<span>Seoul to Busan</span>{close}</body></html>"
+            )
+        };
+        partial_view(&item("News"), &item("Seoul to Busan express train"), css);
+        partial_view(&item("Seoul to Busan express train"), &item("News"), css);
+    }
+    // The rows of a grid with a height are as tall as what is in them and a
+    // share of the rest.
+    let css = "* { margin: 0 } a, .g { display: grid; height: 200px; width: 300px; \
+               grid-template-columns: minmax(0, 1fr) } .t { overflow: hidden }";
+    for (tag, rows) in [
+        ("a", ""),
+        ("div", ""),
+        ("a", "grid-template-rows: auto 1fr"),
+    ] {
+        let item = |text: &str| {
+            format!(
+                r#"<html><body><{tag} class="g" style="{rows}"><img width="40" height="40"><div class="t"><h3>{text}</h3><p>x</p></div></{tag}></body></html>"#
+            )
+        };
+        let long = "Seoul to Busan by the express train of this morning, and back again";
+        partial_view(&item("Hi"), &item(long), css);
+        partial_view(&item(long), &item("Hi"), css);
+        assert!(partial_view(&item("Hi"), &item("Ho"), css).is_partial());
+    }
+    // Where nothing is left to share what is in a card changes only the card.
+    let css = "* { margin: 0 } .g { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) } \
+               .t { overflow: hidden }";
+    for (around, grid) in [
+        ("", ""),
+        ("display: grid; grid-template-columns: minmax(0, 1fr)", ""),
+        ("", "min-height: 0"),
+        ("", "min-height: 50px"),
+        ("", "grid-template-rows: 90px 200px"),
+        ("height: 400px", "height: 100%; grid-template-rows: 100%"),
+        ("", "height: 300px; align-content: start"),
+    ] {
+        let item = |text: &str| {
+            format!(
+                r#"<html><body><div style="{around}"><div class="g" style="{grid}"><div class="t"><p>{text}</p></div><div class="t"><p>A</p><p>B</p><p>C</p><p>D</p></div></div></div></body></html>"#
+            )
+        };
+        let two = "Seoul to Busan by the express train of this morning, and back again, and once more \
+                   to Seoul before the evening comes";
+        let outcome = partial_view(&item("One"), &item(two), css);
+        assert!(outcome.is_partial(), "{around} | {grid}: {outcome:?}");
+        partial_view(&item(two), &item("One"), css);
+    }
+    // One that says how many px it is wide holds it.
+    let css = ".w { width: 160px } .t { overflow: hidden; white-space: nowrap }";
+    for display in ["inline-block", "inline-flex", "inline-grid"] {
+        let item = |text: &str| {
+            format!(
+                r#"<html><body><p>x</p><div class="w" style="display: {display}"><div class="t">{text}</div></div></body></html>"#
+            )
+        };
+        let outcome = partial_view(&item("News"), &item("Seoul to Busan express train"), css);
+        assert!(
+            display != "inline-block" || outcome.is_partial(),
+            "{display}: {outcome:?}"
+        );
+        partial_view(&item("Seoul to Busan express train"), &item("News"), css);
+    }
+    // So is what is in a tag that is as wide as what is in it.
+    let css = "a { display: flex; overflow: hidden; height: 30px }";
+    for display in ["table-cell", "list-item", "flow-root", "table-caption"] {
+        for tag in ["span", "button"] {
+            let item = |text: &str| {
+                format!(
+                    r#"<html><body><{tag} style="display: {display}"><a>{text}</a></{tag}></body></html>"#
+                )
+            };
+            partial_view(&item("News"), &item("Seoul to Busan"), css);
+            partial_view(&item("Seoul to Busan"), &item("News"), css);
+        }
+    }
+    // Neither a `<br>` that comes nor one that shows changes how wide a link is.
+    let css = "a { display: flex; overflow: hidden; height: 60px } .h br { display: none }";
+    let link = |class: &str, text: &str| {
+        format!(r#"<html><body><div><a class="{class}">{text}</a></div></body></html>"#)
+    };
+    for (before, after) in [
+        (link("", "<b>Total</b>"), link("", "<b>Total</b><br>")),
+        (
+            link("h", "Total<br>Settings"),
+            link("", "Total<br>Settings"),
+        ),
+        (link("", "Total"), link("", "Total<br>Settings")),
+        (link("", "Total"), link("", "Total <b>1</b>")),
+    ] {
+        partial_view(&before, &after, css);
+        partial_view(&after, &before, css);
     }
     // A grid item with a px width makes its column that wide, whatever is in
     // it (in a cell the legacy layout places the grid).

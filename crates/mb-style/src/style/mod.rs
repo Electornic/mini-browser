@@ -83,11 +83,24 @@ pub struct StyledNode {
     pub svg: Option<std::sync::Arc<InlineSvg>>,
 }
 
-/// `::before` or `::after`.
+/// `::before` or `::after`, or the box around text that is right in a flex or
+/// grid container (it has the id of the first node in it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Pseudo {
     Before,
     After,
+    Text,
+}
+
+impl Pseudo {
+    /// What a box of it has as its tag.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Pseudo::Before => "::before",
+            Pseudo::After => "::after",
+            Pseudo::Text => "::text",
+        }
+    }
 }
 
 /// One node of a generated box (compat round 5 4a): `item` 0 is the
@@ -163,9 +176,28 @@ impl StyledNode {
 
     /// A node of a `::before`/`::after` box (compat round 5 4a) — not one
     /// of the element's own boxes: element geometry (JS rects, the agent's
-    /// rects) skips it; paint, hits and links take it as the host's.
+    /// rects) skips it; paint, hits and links take it as the host's. (Nor the
+    /// box around a text in a flex container: that is where the text is.)
     pub fn is_generated(&self) -> bool {
-        self.pseudo.is_some()
+        self.pseudo.is_some() && !self.is_around_a_text()
+    }
+
+    /// The anonymous box around a text in a flex or grid container: it has the
+    /// text's id, but where a script finds the text is the text's own box.
+    pub fn is_around_a_text(&self) -> bool {
+        self.pseudo.is_some_and(|part| part.pseudo == Pseudo::Text)
+    }
+
+    /// What an anonymous box around this node has of its values: those that
+    /// come from its parent (`inert` does, though CSS doesn't inherit it).
+    pub fn values_from_its_parent(&self) -> PropertyMap {
+        let mut values = PropertyMap::new();
+        for (name, value) in self.specified_values.iter() {
+            if is_inherited(name) || name == INERT_FLAG {
+                values.insert(name.clone(), value.clone());
+            }
+        }
+        values
     }
 }
 

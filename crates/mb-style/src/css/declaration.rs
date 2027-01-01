@@ -235,8 +235,19 @@ fn parse_declaration_value<'i>(
     if name == "background-position" {
         return parse_background_position(input);
     }
-    if name == "grid-template-columns" || name == "grid-template-rows" {
+    if matches!(
+        name,
+        "grid-template-columns" | "grid-template-rows" | "grid-auto-columns"
+    ) {
         let value = parse_grid_track_list(input)?;
+        return Ok(vec![Declaration {
+            name: name.to_string(),
+            value,
+            important: false,
+        }]);
+    }
+    if name == "grid-auto-flow" {
+        let value = parse_grid_auto_flow(input)?;
         return Ok(vec![Declaration {
             name: name.to_string(),
             value,

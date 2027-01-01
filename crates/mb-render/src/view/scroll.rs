@@ -634,7 +634,10 @@ pub(super) fn for_each_page_rect(
         let Some(id) = node_id_for_layout_box(layout_box) else {
             continue;
         };
-        if layout_box.styled_node().is_some_and(|n| n.is_generated()) {
+        if layout_box
+            .styled_node()
+            .is_some_and(|n| n.is_generated() || n.is_around_a_text())
+        {
             continue;
         }
         let b = layout_box.dimensions.border_box();

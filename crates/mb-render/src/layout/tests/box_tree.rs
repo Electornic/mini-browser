@@ -63,6 +63,11 @@ const FIXTURES: &[(&str, &str, &str)] = &[
         ".s::before { content: '>'; }",
     ),
     (
+        "text in a flex link",
+        r#"<a class="f"> one<br>two <b>x</b> three<i class="f">four</i></a><div class="f"><a class="f">five</a></div>"#,
+        ".f { display: flex; }",
+    ),
+    (
         "webkit box",
         r#"<div class="h"><span class="i">a</span><span class="j">b</span></div><div class="v"><p>one</p><p>two</p></div><span class="ih"><b>x</b></span><div class="lc">y</div><div class="c2"><div class="h">z</div></div>"#,
         ".h { display: -webkit-box; -webkit-box-pack: justify; -webkit-box-align: center; gap: 3px; justify-content: end; } .i { -webkit-box-flex: 2; } \

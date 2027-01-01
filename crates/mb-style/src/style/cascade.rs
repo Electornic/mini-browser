@@ -667,10 +667,6 @@ fn pseudo_box(
         pseudo,
         item: u16::try_from(item).unwrap_or(u16::MAX),
     };
-    let tag = match pseudo {
-        Pseudo::Before => "::before",
-        Pseudo::After => "::after",
-    };
     let mut children = Vec::new();
     for segment in content_segments(&content.items, element) {
         let leaf = |node_type: NodeType| {
@@ -717,7 +713,7 @@ fn pseudo_box(
     Some(StyledNode {
         node_id,
         node_type: NodeType::Element(crate::dom::ElementData {
-            tag_name: tag.into(),
+            tag_name: pseudo.tag().into(),
             attributes: Default::default(),
         }),
         specified_values: values,

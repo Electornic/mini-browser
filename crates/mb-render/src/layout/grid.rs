@@ -70,7 +70,12 @@ pub(super) fn layout_grid_children<'a>(
     // their containing block.
     let column_gap = gap_value(container, "column-gap", content_width);
     let row_gap = gap_value(container, "row-gap", 0.0);
-    let column_axis = effective_column_tracks(container, content_width, column_gap);
+    let mut column_axis = effective_column_tracks(container, content_width, column_gap);
+    let place_columns = place_of_the_columns(container);
+    if place_columns.is_some() && column_axis.tracks.is_empty() {
+        // One that isn't stretched over the box.
+        column_axis.tracks.push(TrackSize::Auto);
+    }
     let row_axis = expand_axis(
         container.value("grid-template-rows"),
         containing_block_height(),
@@ -257,7 +262,13 @@ pub(super) fn layout_grid_children<'a>(
             base,
         )
     };
-    let col_offsets = track_offsets(&columns, column_gap, &collapsed);
+    let mut col_offsets = track_offsets(&columns, column_gap, &collapsed);
+    if let Some(place) = place_columns {
+        let free = content_width - span_size(&columns, column_gap, &collapsed, 0, columns.len());
+        if free > 0.0 && !in_intrinsic_probe() {
+            col_offsets.iter_mut().for_each(|x| *x += place * free);
+        }
+    }
 
     // Pass 3.
     for &(area, box_idx, child) in &cell_assignments {
@@ -272,14 +283,22 @@ pub(super) fn layout_grid_children<'a>(
         let measured = boxes[box_idx]
             .take()
             .filter(|measured| outer_rect(measured).width <= span_width + 0.5);
-        let item = match measured {
-            Some(_) => {
-                let mut item = layout_inline_block_node(child, content_x, content_y, content_width);
-                let dx = target_outer_x - outer_rect(&item).x;
+        let place = place_in_its_area(child, container, Across::Columns);
+        let item = match (measured, place) {
+            (None, None) => layout_grid_item(child, target_outer_x, content_y, span_width),
+            // (Where it wasn't measured its room is its columns.)
+            (measured, _) => {
+                let mut item = match measured {
+                    Some(_) => layout_inline_block_node(child, content_x, content_y, content_width),
+                    None => super::flex::layout_flex_item(child, content_x, content_y, span_width),
+                };
+                let free = (span_width - outer_rect(&item).width).max(0.0);
+                // (Not from where it is: `position: relative` may have moved it.)
+                let dx = target_outer_x + place.unwrap_or(0.0) * free - content_x;
                 if dx != 0.0 {
                     shift_layout_subtree(&mut item, dx, 0.0);
                 }
-                if length_like(child, "width").is_none() {
+                if place.is_none() && length_like(child, "width").is_none() {
                     let edges = outer_rect(&item).width - item.dimensions.content.width;
                     let target = clamp_width(child, (span_width - edges).max(0.0), span_width);
                     if item.dimensions.content.width < target {
@@ -288,7 +307,6 @@ pub(super) fn layout_grid_children<'a>(
                 }
                 item
             }
-            None => layout_grid_item(child, target_outer_x, content_y, span_width),
         };
         boxes[box_idx] = Some(item);
     }
@@ -512,15 +530,20 @@ pub(super) fn layout_grid_children<'a>(
         // its own height takes the row's resolved height (or the sum across
         // a multi-row span). Items with explicit height keep their declared
         // size — this matches the column-track post-hoc fill on the main
-        // axis.
-        if length_like(child, "height").is_none() {
-            let span_height = span_size(
-                &row_heights,
-                row_gap,
-                &no_collapse,
-                area.row_start,
-                area.row_end,
-            );
+        // axis. One that `align-self` puts somewhere in them isn't stretched.
+        let span_height = span_size(
+            &row_heights,
+            row_gap,
+            &no_collapse,
+            area.row_start,
+            area.row_end,
+        );
+        if let Some(place) = place_in_its_area(child, container, Across::Rows) {
+            let free = span_height - outer_rect(item).height;
+            if place > 0.0 && free > 0.0 {
+                shift_layout_subtree(item, 0.0, place * free);
+            }
+        } else if length_like(child, "height").is_none() {
             let edges = outer_rect(item).height - item.dimensions.content.height;
             let target = (span_height - edges).max(0.0);
             if item.dimensions.content.height < target {
@@ -539,6 +562,65 @@ pub(super) fn layout_grid_children<'a>(
 
     let auto_content_height: f32 = row_heights.iter().sum::<f32>() + row_gaps;
     (boxes.into_iter().flatten().collect(), auto_content_height)
+}
+
+/// How much of the room beside all the columns of `grid` goes before them
+/// (css-grid §10.5). `None` where `auto` ones are stretched over it (§12.8), and
+/// for what isn't read: `space-between` and the like.
+fn place_of_the_columns(grid: &StyledNode) -> Option<f32> {
+    let place = grid
+        .value("justify-content")
+        .or_else(|| grid.value("place-content"))?;
+    match place {
+        Value::Keyword(keyword) => match keyword.as_str() {
+            "start" | "flex-start" | "left" => Some(0.0),
+            "center" => Some(0.5),
+            "end" | "flex-end" | "right" => Some(1.0),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Across {
+    Columns,
+    Rows,
+}
+
+/// How much of the room beside `item` in its columns or rows of `grid` goes
+/// before it (css-grid §10.3, §10.4). `None`: it is stretched over them.
+/// (`place-self` and `place-items` count where the longhand isn't said.)
+fn place_in_its_area(item: &StyledNode, grid: &StyledNode, axis: Across) -> Option<f32> {
+    let (own, all, sides) = match axis {
+        Across::Columns => (
+            "justify-self",
+            "justify-items",
+            ["margin-left", "margin-right"],
+        ),
+        Across::Rows => ("align-self", "align-items", ["margin-top", "margin-bottom"]),
+    };
+    // `auto` margins take the room first (§10.2).
+    match sides.map(|side| matches!(item.value(side), Some(Value::Keyword(k)) if k == "auto")) {
+        [true, true] => return Some(0.5),
+        [true, false] => return Some(1.0),
+        [false, true] => return Some(0.0),
+        [false, false] => {}
+    }
+    let says = |node: &StyledNode, name: &str| match node.value(name) {
+        Some(Value::Keyword(keyword)) if keyword != "auto" => Some(keyword.clone()),
+        _ => None,
+    };
+    let keyword = says(item, own)
+        .or_else(|| says(item, "place-self"))
+        .or_else(|| says(grid, all))
+        .or_else(|| says(grid, "place-items"))?;
+    match keyword.as_str() {
+        "start" | "self-start" | "flex-start" | "left" | "baseline" => Some(0.0),
+        "center" => Some(0.5),
+        "end" | "self-end" | "flex-end" | "right" => Some(1.0),
+        _ => None,
+    }
 }
 
 /// Makes the `auto` columns (and `minmax()` ones that go up to their content,
@@ -945,25 +1027,11 @@ pub(super) fn items_in_taffy_columns(
     if columns.tracks.len() > 1 {
         return None;
     }
-    let last = |item: &StyledNode| match item.value("grid-column") {
-        Some(Value::GridPlacement(placement)) => {
-            let start = match placement.start {
-                GridLine::Index(line) => line.max(1) as usize,
-                _ => 1,
-            };
-            let span = |line: &GridLine| match line {
-                GridLine::Span(count) => *count as usize,
-                _ => 1,
-            };
-            match placement.end {
-                GridLine::Index(line) => (line.max(2) - 1) as usize,
-                ref end => start - 1 + span(end).max(span(&placement.start)),
-            }
-            .max(start)
-        }
-        _ => 1,
-    };
-    let count = items().map(last).max().unwrap_or(1).min(MAX_GRID_LINES);
+    let count = items()
+        .map(last_column)
+        .max()
+        .unwrap_or(1)
+        .min(MAX_GRID_LINES);
     if count < 2 {
         return None;
     }
@@ -1285,11 +1353,57 @@ impl Columns {
 /// `grid-auto-flow: column` of a grid with one row: nothing says of more, and
 /// no item says where it goes.
 fn flows_by_column(container: &StyledNode) -> bool {
+    let rows = expand_axis(container.value("grid-template-rows"), None, 0.0);
     says_column_flow(container)
-        && is_auto(container, "grid-template-rows")
-        // (Not supported: columns of another width would be squeezed.)
-        && is_auto(container, "grid-auto-columns")
+        && rows.tracks.len() < 2
         && container.children.iter().all(is_placed_by_flow)
+}
+
+/// The columns that the in-flow items of `container` need: one for each where
+/// they flow by column, else up to the last line that one says.
+fn columns_of_its_items(container: &StyledNode) -> usize {
+    let items = || {
+        container.children.iter().filter(|child| {
+            !is_display_none(child) && !is_out_of_flow(child) && !is_layout_whitespace_text(child)
+        })
+    };
+    let count = if flows_by_column(container) {
+        items().count()
+    } else {
+        items().map(last_column).max().unwrap_or(0)
+    };
+    count.min(MAX_GRID_LINES)
+}
+
+/// The last column that `item` says it is in, 1 where it says none.
+fn last_column(item: &StyledNode) -> usize {
+    let Some(Value::GridPlacement(placement)) = item.value("grid-column") else {
+        return 1;
+    };
+    let start = match placement.start {
+        GridLine::Index(line) => line.max(1) as usize,
+        _ => 1,
+    };
+    let span = |line: &GridLine| match line {
+        GridLine::Span(count) => *count as usize,
+        _ => 1,
+    };
+    match placement.end {
+        GridLine::Index(line) => (line.max(2) - 1) as usize,
+        ref end => start - 1 + span(end).max(span(&placement.start)),
+    }
+    .max(start)
+}
+
+/// The columns that `grid-auto-columns` says of, over and over.
+fn implicit_columns(container: &StyledNode) -> impl Iterator<Item = TrackSize> {
+    let own = match container.value("grid-auto-columns") {
+        Some(Value::TrackList(list)) if list.calcs.is_empty() && !list.tracks.is_empty() => {
+            list.tracks.clone()
+        }
+        _ => vec![TrackSize::Auto],
+    };
+    own.into_iter().cycle()
 }
 
 fn says_column_flow(container: &StyledNode) -> bool {
@@ -1329,13 +1443,19 @@ fn effective_column_tracks(container: &StyledNode, available: f32, gap: f32) -> 
         Some(Value::TemplateAreas(rows)) => rows.iter().map(Vec::len).max().unwrap_or(0),
         _ => 0,
     };
-    if tracks.is_empty() && area_columns == 0 && flows_by_column(container) {
-        // Each item in the one row has a column of its own.
-        let items = container.children.iter().filter(|child| {
-            !is_display_none(child) && !is_out_of_flow(child) && !is_layout_whitespace_text(child)
-        });
-        let count = items.count().min(MAX_GRID_LINES);
-        tracks.resize(count, TrackSize::Auto);
+    // (Which columns the items of others make is only known to taffy so far. The
+    // ones of an `<a>` were beside each other on a line.)
+    let makes_columns = area_columns == 0
+        && (tracks.is_empty() && flows_by_column(container)
+            || super::inline::is_link_like_flex_box(container));
+    let count = if makes_columns {
+        columns_of_its_items(container)
+    } else {
+        0
+    };
+    if count > tracks.len().max(1) {
+        let more = implicit_columns(container).take(count - tracks.len());
+        tracks.extend(more);
         axis.collapsible.resize(count, false);
         return axis;
     }

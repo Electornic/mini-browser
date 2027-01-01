@@ -50,7 +50,7 @@
 - 긴 글의 가장 긴 낱말은 모든 낱말을 재지 않고 찾는다(`text_min`): 글자 수로 어림한 상한이 큰 낱말부터 재고, 상한이 지금까지의
   가장 긴 것보다 작으면 멈춘다. 한글과 한자는 글자마다 끊기니 모양이 같은 조각은 한 번만 잰다. 어림(`widest_in_ems`)은 늘
   실제보다 커야 한다.
-- 읽지 않는 폭 낱말(`min-content`, `stretch`, 격자의 `max-content`)은 `auto`로 다룬다. 다만 열의 `stretch`·`-webkit-fill-available` 아이템은 맞춤과 상관없이 자리를 채운다(`fills_its_room`): `auto` 로 두면 가운데 맞춘 열에서 내용만큼 좁아진다. taffy 에는 이 낱말이 없어 `fill_the_room` 이 100% 로, 여백이나 content-box 안쪽 여백이 있으면 자리를 안 뒤 px 로 넘긴다(`Wants::Room`, 첫 배치의 폭이 맞아도 적는다: 안의 `%` 높이가 그 폭을 알아야 나온다. 자리를 이미 아는 것은 다른 상자를 고정하기 전에 먼저 적는다). `widen_to_content` 의 한계는 taffy 스타일이 아니라 노드의 `max-width` 에서 읽는다: 최소 폭이 한계보다 큰 아이템은 스타일의 한계가 `auto` 로 바뀌어 있다. `align-self: stretch` 로 바꾸면 `max-width` 에 걸렸을 때 가운데가 아니라 왼쪽에 놓인다. "폭이 없나"를 물을 때
+- 읽지 않는 폭 낱말(`min-content`, `stretch`, 격자의 `max-content`)은 `auto`로 다룬다. `display: flex|grid` 인 `<a>`·`<span>` 은 예외다: 전에 줄 위에서 내용만큼 넓던 것이라, 격자도 `max-content`·`fit-content` 를 읽고 `min-content`·`max-width: max-content` 는 `fit-content` 로 본다(`box_tree` 9단계. 같은 단계가 `align="center"`·`<center>` 안에서 이런 링크를 옆 여백으로 옮긴다. 적은 여백은 지키고 남는 자리만 더한다(`margin_beside`), 줄 위의 `inline-flex` 는 `text-align` 이 놓으니 건드리지 않는다. `<div>` 블록은 아직 옮기지 않는다). `min-width` 의 이 낱말들은 어디서도 읽지 않는다. 다만 열의 `stretch`·`-webkit-fill-available` 아이템은 맞춤과 상관없이 자리를 채운다(`fills_its_room`): `auto` 로 두면 가운데 맞춘 열에서 내용만큼 좁아진다. taffy 에는 이 낱말이 없어 `fill_the_room` 이 100% 로, 여백이나 content-box 안쪽 여백이 있으면 자리를 안 뒤 px 로 넘긴다(`Wants::Room`, 첫 배치의 폭이 맞아도 적는다: 안의 `%` 높이가 그 폭을 알아야 나온다. 자리를 이미 아는 것은 다른 상자를 고정하기 전에 먼저 적는다). `widen_to_content` 의 한계는 taffy 스타일이 아니라 노드의 `max-width` 에서 읽는다: 최소 폭이 한계보다 큰 아이템은 스타일의 한계가 `auto` 로 바뀌어 있다. `align-self: stretch` 로 바꾸면 `max-width` 에 걸렸을 때 가운데가 아니라 왼쪽에 놓인다. "폭이 없나"를 물을 때
   `auto`만 보면 `%` 한계가 있는 상자가 컨테이너 폭이 된다(`NodeBoundary::fills`).
 - 글을 공백에서 자를 때 `— —` 와 `) 〜` 는 자르지 않는다(UAX #14 는 그 공백에서 줄을 바꾸지 않는다, `parts_at_spaces`).
 - 열에서 자라는 항목의 높이는 열의 폭이 정해진 뒤에 나온다. 폭을 잴 때는 그 안의 `%` 높이가 볼 높이가 없다(`is_as_tall_as`).
@@ -59,9 +59,24 @@
 - `viewBox` 만 있고 크기가 없는 `<svg>` 는 자리만큼 넓다. 최소 폭은 0 이다: 300px 로 치면 아이콘이 옆 글을 밀어낸다
   (velog 의 하트, `fills_its_room`).
 - 폭을 안 쓴 `display: table-cell` 인 `<strong>` 은 상자다: `overflow: hidden` 이 자르고(`clip.rs`), 안의 줄 제한도 높이에
-  센다(연합뉴스 영상 카드의 셋째 줄이 재생 시간을 덮었다). 블록 안의 `<a style="display: flex">` 는 아직 인라인으로 놓여
-  내용이 상자 밖에 그려지니 자르지 않는다: 자르면 카드의 이름이 사라진다.
-- 그런 `<a>`·`<label>` 안의 인라인은 항목이라 쓴 폭을 지킨다(`box_tree.rs` 7. 그 태그가 항목·float 이면 이미 flex 상자라 뺀다. 자라거나 `flex-basis` 가 있는 항목의 `width: 0`·`1%`·`60px` 는 시작 크기일 뿐이라 인라인으로 두고, `33%` 같은 행의 몫과 `flex-basis` 와 같은 폭은 블록으로 한다). 흐름 밖 상자와 float 의 폭도 그대로다:
+  센다(연합뉴스 영상 카드의 셋째 줄이 재생 시간을 덮었다). `display: flex`·`grid` 인 `<a>`·`<span>`·`<label>` 도 자른다.
+- `display: flex`·`grid` 인 `<a>`·`<span>`·`<label>` 은 `<div>` 처럼 한 줄을 다 차지한다(`is_inline_node`). 전에는 줄 위에
+  내용만큼만 넓게 놓여, 안의 것이 바뀌면 부분 배치가 전체 배치와 다른 폭을 냈다. `<button>` 같은 폼 컨트롤은 폭이 `auto` 면
+  내용만큼 넓어서 아직 줄 위에 놓는다.
+- 그런 링크와 그 안의 flex·grid 상자에 태그 없이 바로 든 글자와 `<br>` 은 익명 블록 하나에 담는다(`box_tree.rs` 8,
+  `Pseudo::Text`). 다른 flex 상자처럼 글자 줄 하나로 세면 `line-height: 40px` 인 메뉴가 19px 로 낮아지고, `text-align` 을
+  못 보고, 늘어난 상자의 가운데에 그려지고, `<br>` 앞뒤가 옆으로 놓인다. 스스로 아이템·float 인 링크와 `<div>` 에 든 것은
+  아직 그렇다. 익명 블록의 `NodeId` 는 첫 글자 노드의 것이라, 에이전트와 스크립트가 보는 그 글자의 상자에 이것도 들어간다.
+- 자식이 모두 인라인 태그인 flex·grid 상자는 옛 경로가 통째로 놓는다(`uses_inline_flow`). flex 링크와 익명 블록도 거기서는
+  인라인으로 센다: 새 경로의 잎은 늘어난 높이를 못 받아서, 넘어가면 메뉴 링크의 배경과 카드의 테두리가 내용 높이로 줄어든다
+  (`<div>` 아이템은 이미 그렇다).
+- 격자 아이템의 `align-self`·`justify-self`(없으면 `place-self`, 상자의 `*-items`, `place-items` 차례)는 옛 경로가 읽는다
+  (`place_in_its_area`), 열 전체는 `justify-content` 가 놓는다(`place_of_the_columns`, `space-*` 는 아직; `start` 도 적었으면 `auto` 열이 늘어나지 않는다): 안 읽으면 그림 위에 겹친 배지와 캡션이 칸 전체로 늘어나 그림을 덮는다. 새 경로(자식에 `<div>` 같은
+  블록이 있는 격자)는 링크·`<span>`·`<label>` 인 격자만 taffy 에 넘긴다(`justify_self_value`; `place-*` 는 상자 트리가 긴 이름으로 푼다). 모든 상자에 넘기지 말 것: taffy 는 격자가 아닌
+  보통 블록에서도 `justify-self` 를 읽어 줄인다. `<div>` 격자는 전처럼 칸만큼 넓다. 두 낱말로 쓴 `place-items: center start` 는 버려진다. `auto` 옆 여백은
+  맞춤보다 먼저다. 아이템을 옮길 때는 지금 자리가 아니라 놓은 자리에서 잰다: `position: relative` 가 이미 옮겨 놓았다. 높이를 적은 격자의
+  `auto` 행은 늘어나지 않아, 한 줄짜리는 위에 놓인다.
+- 이렇게 줄 위에 놓는 flex·grid 상자 안의 인라인은 항목이라 쓴 폭을 지킨다(`box_tree.rs` 7. 그 태그가 항목·float 이면 이미 flex 상자라 뺀다. 자라거나 `flex-basis` 가 있는 항목의 `width: 0`·`1%`·`60px` 는 시작 크기일 뿐이라 인라인으로 두고, `33%` 같은 행의 몫과 `flex-basis` 와 같은 폭은 블록으로 한다). 흐름 밖 상자와 float 의 폭도 그대로다:
   화면 낭독기용 이름이 든 아이콘 버튼이 이름만큼 넓어졌었다(`outer_min_on_line`).
 - `fr` 열이 든 여러 열에 걸친 항목은 `fr` 열에만 자리를 묻는다(css-grid §12.5).
 - 낱말 폭의 어림은 맥·리눅스 글꼴의 것이다. 페이지 글꼴이 있으면 그 글에 있는 글자마다 재서 더한다. 없는
@@ -115,3 +130,11 @@
 - 원래 크기가 `width`/`height` 속성(기본 300×150, 음수·글자는 기본값)인 대체 요소다. 속성은 CSS 크기로 옮기지 않는다 — `style="width:200px"` 만 있으면 높이는 비율에서 나온다. 레이아웃 전의 `getComputedStyle` 도 이 크기를 준다.
 - 안의 내용(옛 브라우저용 대체 글)은 스타일 트리에서 빠진다. DOM 에는 그대로 있다.
 - 행에서 그림의 자동 최소 폭은 CSS 폭과 **불러온 그림의 폭** 가운데 작은 쪽이다(`min_content::width_of_the_picture`, css-flexbox §4.5). `<img>` 의 `width` 속성은 CSS 폭이 있으면 아무것도 아니다: Next.js 의 `width=0 height=0` 을 최소로 삼으면 그림이 사라진다. `intrinsic_width` 도 CSS 가 폭을 말하면(`100%` 포함) 속성보다 그림을 먼저 본다. px 폭을 적은 `<svg>` 의 제 폭은 `width` 속성이다(높이나 그 한계와 비율이 있으면 그것이 말하는 폭, `svg_width_by_itself`). 안쪽 여백이 `%` 인 border-box 그림은 새 경로가 그 여백을 몰라서, 제 폭까지 줄이지 않고 적은 폭을 지킨다(`min_width_in_taffy`). 아직 안 온 그림은 px 폭을 지키고, 비율 폭은 200px 까지 지킨다. `<video>`·`<embed>`·`data` 가 빈 글이 아닌 `<object>`(`is_player`) 는 배치에서는 빈 상자지만 여기서는 300px 짜리 그림이다. 폭을 안 적었어도 그렇고(`flex: 1` 만 적은 플레이어, 행 안의 행), 높이나 그 한계에 비율이 있으면 그것이 말하는 폭이다. `width` 나 `max-width` 가 `stretch` 인 것은 뺀다(300 보다 좁은 행을 넘친다). 격자 아이템으로는 아직 열의 폭을 따른다. taffy 쪽은 `picture_min_width`(px)와 `size_picture_of_a_share`(`width` 나 `max-width` 가 비율)가 같은 값을 넘긴다. taffy 는 우리가 재는 그림의 안쪽 여백을 모르니 거기서는 더해서 넘긴다. `max-width` 가 비율인 것은 행의 폭이 안의 내용과 상관없을 때만 넘긴다(`give_least_widths`). 행의 폭을 셀 때 그런 그림은 0 인데(CSS Sizing 3 §5.2.2) taffy 는 넘긴 최소 폭을 센다. 그래서 폭을 안 적은 행 안의 행이나 격자 칸의 행에서는 아직 0 까지 줄 수 있다.
+- flex·grid 상자인 `<button>` 은 줄 위에 놓이고, 그 안의 것도 줄로 놓인다. 안에 flex·grid 인 `<span>` 이 있으면 그 버튼은
+  `inline-flex`·`inline-grid` 로 바꿔 놓는다(`box_tree` 7단계): 줄로 놓으면 안의 `width: 100%` 가 버튼이 아니라 버튼을 담은 상자의
+  폭이 되어, 가운데 맞춘 아이콘이 버튼 밖으로 나간다.
+- 높이를 다른 데서 받은 격자의 `auto` 행은 남은 높이를 나눠 갖는다. 행이 "내용 + 몫" 이라, 그 안의 아이템은 행보다 낮아도 내용
+  높이가 바뀌면 행이 움직인다(`partial::row_takes_a_share`). 남는 높이가 없으면(행이 하나, 옆 아이템이 행만큼 큼, 묶지 않는
+  `min-height`) 부분 배치를 지킨다: 껍데기 격자 안의 카드 격자가 늘 여기 걸리면 갱신이 서너 배 느리다.
+- 격자의 암시적 열은 `grid-auto-flow: column` 인 한 줄 격자와, 격자 링크의 아이템이 적은 열(`grid-column: 2`)까지만 옛 경로가 만든다
+  (`columns_of_its_items`, 폭은 `grid-auto-columns`). `grid` 줄임 속성은 아직 읽지 않는다.
