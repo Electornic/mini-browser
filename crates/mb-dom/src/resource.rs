@@ -388,7 +388,17 @@ pub fn rasterize_svg_markup(
 fn parse_svg_tree(text: &str) -> Result<resvg::usvg::Tree, ResourceError> {
     use resvg::usvg;
 
-    let opts = usvg::Options::default();
+    // An `<image href>` that is no `data:` URL is a file path to usvg, and its
+    // own resolver opens it: a page's SVG would read this computer's files
+    // (`/dev/zero` never ends, a named pipe never answers, `/dev/stdin` is
+    // the agent's channel under stdio).
+    let opts = usvg::Options {
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     // Parse the XML ourselves first (same options as `Tree::from_data`) to
     // bound the nesting: usvg's converter and resvg's renderer recurse per
     // element, and 1 000 nested `<svg>` viewports overflowed the 2 MB stack
@@ -675,6 +685,29 @@ mod tests {
         // Big but sane content still renders.
         let big = br##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle r="50000" fill="red"/></svg>"##;
         assert!(decode_image(fake_url(), big).is_ok());
+    }
+
+    #[test]
+    fn an_svg_never_opens_a_file_of_this_computer() {
+        // usvg takes any `<image href>` but a `data:` URL for a file path.
+        let red = r#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="red"/></svg>"#;
+        let file = std::env::temp_dir().join(format!("mb-dom-svg-{}.svg", std::process::id()));
+        std::fs::write(&file, red).unwrap();
+        let draws_red = |href: &str| {
+            let svg = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><image width="2" height="2" href="{href}"/></svg>"##
+            );
+            let image = decode_image(fake_url(), svg.as_bytes()).expect("decodes without it");
+            image.pixels[0] & 0x00FF_FFFF == 0x00FF_0000
+        };
+        let inline = draws_red(&format!(
+            "data:image/svg+xml,{}",
+            red.replace('<', "%3C").replace('"', "%22")
+        ));
+        let opened = draws_red(&file.display().to_string());
+        std::fs::remove_file(&file).unwrap();
+        assert!(inline, "a picture inside the document is drawn");
+        assert!(!opened, "one on this computer isn't read");
     }
 
     #[test]

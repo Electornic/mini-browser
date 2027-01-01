@@ -309,6 +309,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 
 - **판정하지 않는 것(2026-12-06 확인)**: 페이지 스크립트의 `fetch`·XHR·`sendBeacon` 은 이 게이트를 지나지 않는다 — `--approve deny` 도 `--allow-origin` 도 막지 못한다. 설계: [페이지 요청 정책](page-request-policy.md).
 - **위치**: `BrowserState` 의 이동 진입점 세 곳 — `navigate` (주소창), `navigate_to_href` (링크 클릭), `try_submit_form` (폼 제출). 지금은 `location.href =` setter 가 없어서, 새 탭(`state/new_tabs.rs` `gate_for_tab` — 연 페이지의 게이트에 묻는다)을 더하면 이것이 전부다. **앞으로 JS 이동 경로를 추가할 때도 반드시 같은 `policy::check` 를 통과**시킨다 (AGENTS.md 규칙으로 승격).
+- **뒤로·앞으로는 허용 사이트만 본다**(2027-01-01, `BrowserState::may_return_to`). 사람이 그 탭을 데려갔던 곳이나 그사이 목록에서 뺀 사이트로 에이전트가 돌아가면 `navigation_blocked` 이고, 페이지와 목록은 그대로다. 승인은 다시 묻지 않는다 — 이미 지나온 페이지라 새로 보내는 것이 없다. 사람의 뒤로는 막지 않는다. 전에는 목록을 아예 안 봤다.
 - **리다이렉트 hop 도 같은 게이트**: 네비게이션 fetch 는 ureq 의 자동 리다이렉트를 끄고(`net::fetch_without_redirects`) 3xx 를 한 hop 씩 따라가며(`navigation::load_remote_document_guarded`), 매 hop 을 워커 스레드의 `HopGuard`(정책 사본)로 판정한다. cross-origin 여부는 **이동을 시작한 페이지** 기준. 303 → GET, 301/302 의 POST → GET, 307/308 은 method·body 유지(= Submit 으로 판정). 사람이 승인한 이동은 **승인받은 출처 안의 GET hop**과 같은 호스트의 `http`(80) → `https`(443)를 그대로 지나간다(`HopGuard::approved`). 거절된 hop 은 **요청 자체를 하지 않고** 페이지·히스토리도 그대로 둔다 (에러 페이지 없음). 워커의 판정은 메인 스레드에서 `policy_events` 와 거절 기억에 합쳐진다. — 이전엔 첫 URL 만 판정해서, 같은 origin 링크/POST 가 302/307 로 다른 origin 에 튀면 allow-list·승인을 통째로 우회했고 307 이면 POST body 까지 넘어갔다 (G1 직후 자동 보안 리뷰로 발견).
 - **판정 대상**: 입력 출처가 Agent 인 행동만. 사람이 창에서 직접 한 행동은 게이트를 통과한다. 출처는 합성 `WindowInput` 에 붙은 태그가 이벤트 디스패치 → 이동 진입점까지 전파된다 (같은 프레임의 클릭이 일으킨 이동이면 Agent 출처). 에이전트 클릭이 일으킨 페이지 JS 가 이동을 시키는 경우도 그 프레임 안이면 Agent 출처로 본다.
   - **"사람이 한 행동" 은 누름과 키뿐이다**(2026-12-23). 사람의 누름·놓음·키가 바로 일으킨 이벤트(`click`·`input`·`change`·`focus`·`blur`·한글 조합) 안에서 시작된 이동만 사람 것이다. 사람 프레임이라도 포인터가 지나가거나(`pointermove`), 들어오고 나가거나(`over`·`enter`·`out`·`leave`), 스크롤이 일으킨 것은 타이머가 일으킨 것과 똑같이 게이트에 묻는다. 멈춘 포인터 밑에 페이지가 요소를 놓기만 해도 `pointerenter` 가 나고, 사람의 마우스가 없으면 사람 프레임은 에이전트가 마지막에 누른 자리를 싣기 때문이다. 전에는 그 안의 `form.submit()` 이 `deny`·허용 사이트·거절 기억을 모두 비켜 갔다.
@@ -325,6 +326,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 
 - **승인 처리** (`--approve`):
   - `ask` (G4, **`--window` 필수**): 게이트가 `PolicyDecision::Held` 를 내고 이동 요청(`NavigationRequest` — POST body 포함)을 `BrowserState` 에 **보관**한다 (`held_navigation`). 이동은 시작하지 않는다. `AgentBrowser` 는 행동 직전 스냅샷을 들고 `approval_pending` 상태가 되고, mb-mcp `Worker` 는 그 tool 호출의 **응답 채널을 보관(park)** 한 채 창 패널에 승인 카드를 띄운다 — 에이전트 쪽에선 tool 호출이 그냥 오래 걸리는 것으로 보인다. 카드 답:
+    - **카드는 사이트를 자르지 않는다**(2027-01-01, `overlay::action_lines`). 세 줄이 넘는 주소는 경로 쪽을 자르고, 출처는 따로 한 줄부터 다 보인다. 호스트가 두 줄도 넘으면 뒤가 아니라 **앞**을 줄인다. 진짜 사이트는 호스트의 끝이 말하는데, 전에는 세 줄에서 잘려 `https://bank.test.….evil.test/` 가 은행 주소로 보였다.
     - **Approve** → `BrowserState::resolve_held(true)` 가 보관한 요청을 **에이전트 출처로** 시작(리다이렉트 hop 도 계속 게이트) → settle → 원래 행동의 결과 관찰로 응답.
     - **Deny** → 거절 기억에 넣고 `approval_denied`.
     - **보관과 카드는 늘 짝이다**(2026-12-23). 카드가 떠 있으면 보관은 그 하나뿐이고, 카드의 글은 보관한 이동에서 만든다. 그래서 답은 늘 카드에 보인 것에 대한 답이다.

@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use crate::navigation::{error_document, is_error_document};
 
+use super::policy::{GatedAction, GatedKind, PolicyDecision, PolicyEvent, loggable};
 use super::{BrowserState, HistoryEntry, MovedBy};
 
 impl BrowserState {
@@ -94,6 +95,10 @@ impl BrowserState {
             return;
         }
         if let Some(previous) = self.back_stack.pop() {
+            if !self.may_return_to(&previous) {
+                self.back_stack.push(previous);
+                return;
+            }
             self.came_by_hand = false;
             self.came_unsaid = false;
             self.note_moved();
@@ -110,6 +115,10 @@ impl BrowserState {
             return;
         }
         if let Some(next) = self.forward_stack.pop() {
+            if !self.may_return_to(&next) {
+                self.forward_stack.push(next);
+                return;
+            }
             self.came_by_hand = false;
             self.came_unsaid = false;
             self.note_moved();
@@ -117,6 +126,32 @@ impl BrowserState {
             self.restore_entry(next);
             self.take_address_bar();
         }
+    }
+
+    /// Whether back or forward may bring `entry` in: the allowed sites hold for
+    /// the agent here too, where the person took the page there or the site off
+    /// the list. Its own approval isn't asked again for a page it came from.
+    fn may_return_to(&mut self, entry: &HistoryEntry) -> bool {
+        let Some(target) = entry.current_url.clone() else {
+            return true;
+        };
+        if !self.input_from_agent || self.session.agent_policy().allows(&target) {
+            return true;
+        }
+        let action = GatedAction {
+            kind: GatedKind::Navigate,
+            method: "GET".into(),
+            target,
+        };
+        page_log!(
+            "[policy] agent action blocked (not an allowed origin): {}",
+            loggable(&action)
+        );
+        self.note_event(PolicyEvent {
+            action,
+            decision: PolicyDecision::Blocked,
+        });
+        false
     }
 
     // As `note_hand`, for one that is over at once.

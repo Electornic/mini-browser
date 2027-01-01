@@ -5,23 +5,27 @@ pub fn wrap(s: &str, max: usize, limit: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut current = String::new();
     for word in s.split(' ') {
-        let mut word = word.to_string();
-        while word.chars().count() > max {
+        // (Once per word: a page's address may be of any length.)
+        let chars: Vec<char> = word.chars().collect();
+        let mut left = chars.as_slice();
+        while let Some((line, _)) = left.split_at_checked(max)
+            && left.len() > max
+        {
             // A long URL breaks after a '/' when one falls in the back half
             // of the line, so a path segment isn't split mid-name.
-            let chars: Vec<char> = word.chars().collect();
-            let take = chars[..max]
+            let take = line
                 .iter()
                 .rposition(|&c| c == '/')
                 .filter(|&i| i + 1 > max / 2)
                 .map_or(max, |i| i + 1);
-            let head: String = chars[..take].iter().collect();
             if !current.is_empty() {
                 lines.push(std::mem::take(&mut current));
             }
-            lines.push(head);
-            word = chars[take..].iter().collect();
+            let (head, tail) = left.split_at(take);
+            lines.push(head.iter().collect());
+            left = tail;
         }
+        let word: String = left.iter().collect();
         if current.is_empty() {
             current = word;
         } else if current.chars().count() + 1 + word.chars().count() <= max {
@@ -43,16 +47,23 @@ pub fn wrap(s: &str, max: usize, limit: usize) -> Vec<String> {
     lines
 }
 
+// Average glyph width in this face, to turn the pixel budget into the char
+// budget `wrap` splits long words by.
+fn chars_in(width: f32, size: f32, mono: bool) -> usize {
+    let sample = "abcdefghijklmnopqrstuvwxyz0123456789";
+    let per_char = text_width(sample, size, mono, 400) / sample.len() as f32;
+    ((width / per_char.max(1.0)) as usize).max(4)
+}
+
 /// `wrap` by pixel width: greedy on words, measured in the face that
 /// paints them. At most `limit` lines.
 pub fn wrap_px(s: &str, width: f32, size: f32, mono: bool, limit: usize) -> Vec<String> {
-    // Average glyph width in this face, to turn the pixel budget into the
-    // char budget `wrap` splits long words by.
-    let sample = "abcdefghijklmnopqrstuvwxyz0123456789";
-    let per_char = text_width(sample, size, mono, 400) / sample.len() as f32;
-    let max_chars = ((width / per_char.max(1.0)) as usize).max(4);
+    let max_chars = chars_in(width, size, mono);
     let mut lines: Vec<String> = Vec::new();
     for line in wrap(s, max_chars, usize::MAX) {
+        if lines.len() > limit {
+            break;
+        }
         // `wrap`'s char budget is an average; re-split a line that still
         // measures too wide at its last space.
         let mut rest = line;
@@ -91,9 +102,57 @@ pub(super) fn paragraph(
     }
 }
 
-// A panel-grey box of monospace lines (the action, the held call).
+/// An action as its card shows it: `POST https://…` or the address alone.
+/// A long one is cut in its path, never in its site: the end of the host says
+/// whose site it is, and `https://bank.test.….evil.test/` cut at the end reads
+/// as the bank's. A host too long to show loses its front instead.
+pub(super) fn action_lines(action: &str, width: f32) -> Vec<String> {
+    const LINES: usize = 3;
+    let shown = action.strip_prefix("Navigation to ").unwrap_or(action);
+    let per_line = chars_in(width, BODY, true);
+    let whole = wrap_px(shown, width, BODY, true, LINES + 1);
+    let Some(host) = shown.find("://").map(|at| at + "://".len()) else {
+        return wrap_px(shown, width, BODY, true, LINES);
+    };
+    if whole.len() <= LINES {
+        return whole;
+    }
+    let (scheme, rest) = shown.split_at(host);
+    let (host, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let over = host.chars().count().saturating_sub(2 * per_line);
+    let site = match host.char_indices().nth(over) {
+        Some((at, _)) if over > 0 => format!("{scheme}…{}", &host[at..]),
+        _ => format!("{scheme}{host}"),
+    };
+    let mut lines = wrap_px(&site, width, BODY, true, usize::MAX);
+    let left = LINES.saturating_sub(lines.len()).max(1);
+    lines.extend(wrap_px(path, width, BODY, true, left));
+    lines
+}
+
+// A panel-grey box of monospace lines (the held call).
 fn mono_box(commands: &mut Vec<DisplayCommand>, y: &mut f32, s: &str, x: f32, width: f32) {
-    let lines = wrap_px(s, width - 24.0, BODY, true, 3);
+    lines_box(
+        commands,
+        y,
+        wrap_px(s, width - 24.0, BODY, true, 3),
+        x,
+        width,
+    );
+}
+
+// The same for what a question or a refusal is about.
+fn action_box(commands: &mut Vec<DisplayCommand>, y: &mut f32, action: &str, x: f32, width: f32) {
+    lines_box(commands, y, action_lines(action, width - 24.0), x, width);
+}
+
+fn lines_box(
+    commands: &mut Vec<DisplayCommand>,
+    y: &mut f32,
+    lines: Vec<String>,
+    x: f32,
+    width: f32,
+) {
     let height = 16.0 + lines.len() as f32 * line_height(BODY);
     commands.push(rounded(
         p::panel(),
@@ -217,8 +276,7 @@ fn question_card(
             y += 32.0 + 12.0;
             match waiting {
                 Waiting::Approval { action, follow_up } => {
-                    let shown = action.strip_prefix("Navigation to ").unwrap_or(action);
-                    mono_box(c, &mut y, shown, left, inner);
+                    action_box(c, &mut y, action, left, inner);
                     y += 10.0;
                     let note = if alone {
                         "The page asks this by itself, not the agent. The agent waits until you answer."
@@ -346,8 +404,7 @@ fn turn_card(
             let look_now = |look| if ready { look } else { Look::Disabled };
             c.push(text("Your turn", left, y, 16.0, p::ink(), true));
             y += line_height(16.0) + 6.0;
-            let shown = action.strip_prefix("Navigation to ").unwrap_or(action);
-            mono_box(c, &mut y, shown, left, inner);
+            action_box(c, &mut y, action, left, inner);
             y += 10.0;
             paragraph(
                 c,
@@ -424,13 +481,7 @@ fn refusal_card(
             c.push(text("Refused", left + 22.0, y, 14.0, p::ink(), true));
             y += line_height(14.0) + 4.0;
             let action = refusal.action.as_str();
-            mono_box(
-                c,
-                &mut y,
-                action.strip_prefix("Navigation to ").unwrap_or(action),
-                left,
-                inner,
-            );
+            action_box(c, &mut y, action, left, inner);
             y += 8.0;
             let what = if refusal.taken_over {
                 "You took this over and didn't do it."
