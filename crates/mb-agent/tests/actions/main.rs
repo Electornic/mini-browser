@@ -1742,6 +1742,38 @@ fn allow_list_also_blocks_redirect_hops_and_keeps_post_bodies_home() {
 }
 
 #[test]
+fn allow_list_holds_for_back_and_forward_too() {
+    let server = Server::start();
+    let other = server.base.replace("127.0.0.1", "localhost");
+    let mut b = browser(ApproveMode::Auto);
+    b.navigate(&server.url("/signup")).unwrap();
+    b.navigate(&format!("{other}/delayed")).unwrap();
+    let only = |b: &mut AgentBrowser, site: &str| b.set_allow_origins(vec![site.to_string()]);
+    let person = |b: &mut AgentBrowser, input: mb_page::input::WindowInput| {
+        b.human_frame(&input);
+        path_of(&b.observe(&ObserveOptions::default()))
+    };
+
+    // The page before is a site they took off the list.
+    only(&mut b, &other);
+    let blocked = b.back().unwrap_err();
+    assert_eq!(blocked.code(), "navigation_blocked");
+    let here = blocked.observation().expect("the page it is still on");
+    assert_eq!(path_of(here), "/delayed");
+    // The person still goes there, and it was not lost from the list.
+    let back = mb_page::input::WindowInput {
+        back_pressed: true,
+        ..Default::default()
+    };
+    assert_eq!(person(&mut b, back), "/signup");
+
+    only(&mut b, &server.base);
+    assert_eq!(b.forward().unwrap_err().code(), "navigation_blocked");
+    only(&mut b, &other);
+    assert_eq!(path_of(&b.forward().unwrap()), "/delayed");
+}
+
+#[test]
 fn wait_for_lets_slow_timers_fire_and_times_out_otherwise() {
     use std::time::Duration;
     let server = Server::start();

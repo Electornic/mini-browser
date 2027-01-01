@@ -342,3 +342,41 @@ fn a_card_greys_its_buttons_while_they_rest() {
     let said = badge_texts(&ready).join(" ");
     assert!(said.contains("You approved the last one."), "{said}");
 }
+
+#[test]
+fn a_question_always_shows_whose_site_it_is() {
+    let width = 236.0;
+    let joined = |action: &str| {
+        let lines = action_lines(action, width);
+        assert!(lines.len() <= 5, "{lines:?}");
+        lines.concat()
+    };
+    // Short enough: as it is, the address alone for a navigation.
+    assert_eq!(
+        joined("POST http://127.0.0.1:8765/signup"),
+        "POSThttp://127.0.0.1:8765/signup"
+    );
+    assert_eq!(
+        joined("Navigation to https://shop.test/a"),
+        "https://shop.test/a"
+    );
+    // The real site is at the end of a host that begins like another.
+    let bank = format!("login.bank.test.{}evil.test:8443", "a1b2c3d4.".repeat(6));
+    for action in [
+        format!("Navigation to https://{bank}/login"),
+        format!("POST https://{bank}/login.bank.test/{}", "x/".repeat(200)),
+        format!("Navigation to https://{}{bank}/", "www.".repeat(50_000)),
+    ] {
+        let shown = joined(&action);
+        assert!(shown.contains("evil.test:8443/"), "{shown}");
+    }
+    // A long path is what gives way.
+    let long = format!("POST https://shop.test/order?{}", "item=1&".repeat(50_000));
+    let lines = action_lines(&long, width);
+    assert!(lines.len() <= 3, "{lines:?}");
+    assert!(
+        lines.concat().contains("https://shop.test/order?"),
+        "{lines:?}"
+    );
+    assert!(lines.last().unwrap().ends_with('…'), "{lines:?}");
+}
