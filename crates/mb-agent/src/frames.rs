@@ -206,7 +206,10 @@ fn part_on_screen(size: (f32, f32), matrix: Affine, (top, height): (f32, f32)) -
         height: to - from,
         ..on_page
     };
-    let inside = transformed_bounds(shown, matrix.inverse());
+    let Some(inverse) = matrix.inverse() else {
+        return (0.0, 0.0);
+    };
+    let inside = transformed_bounds(shown, inverse);
     let above = within(inside.y, 0.0, size.1);
     let below = within(inside.y + inside.height, above, size.1);
     (above, below - above)

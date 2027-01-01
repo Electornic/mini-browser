@@ -121,7 +121,10 @@ fn topmost_box_at<'a>(
         // The scroll move is the outermost link of the box's chain: the
         // page point goes back through it before the box's own transform.
         let (dx, dy) = node.map_or((0.0, 0.0), |id| state.box_shift(scrolls, id));
-        let (logical_x, logical_y) = transform.inverse().apply_point(x + dx, doc_y + dy);
+        let Some(inverse) = transform.inverse() else {
+            continue;
+        };
+        let (logical_x, logical_y) = inverse.apply_point(x + dx, doc_y + dy);
         let clip = node.and_then(|id| state.clip_of(scrolls, clips, id));
         if point_in_rect(logical_x, logical_y, padding_box(layout_box))
             && point_in_clip(x, doc_y, clip)

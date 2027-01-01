@@ -335,7 +335,7 @@ fn affine_inverse_undoes_scale_and_compose() {
     // for scaled boxes.
     let t =
         super::super::Affine::translate(50.0, 10.0).compose(super::super::Affine::scale(2.0, 4.0));
-    let (x, y) = t.compose(t.inverse()).apply_point(7.0, 3.0);
+    let (x, y) = t.compose(t.inverse().unwrap()).apply_point(7.0, 3.0);
     assert!((x - 7.0).abs() < 1e-4);
     assert!((y - 3.0).abs() < 1e-4);
 }
@@ -528,7 +528,7 @@ fn rounded_border_wider_than_its_radius_has_square_inner_corners() {
 fn affine_rotate_round_trips_a_point_through_inverse() {
     let theta = std::f32::consts::FRAC_PI_3; // 60°
     let t = super::super::Affine::rotate(theta);
-    let (x, y) = t.compose(t.inverse()).apply_point(11.0, -4.0);
+    let (x, y) = t.compose(t.inverse().unwrap()).apply_point(11.0, -4.0);
     assert!((x - 11.0).abs() < 1e-4);
     assert!((y + 4.0).abs() < 1e-4);
 }
@@ -538,12 +538,12 @@ fn affine_inverse_undoes_translate() {
     // Round-trip: applying a translate then its inverse to a point must
     // return the original point. This is the operation hit-test relies on.
     let t = super::super::Affine::translate(7.0, -3.5);
-    let (x, y) = t.compose(t.inverse()).apply_point(11.0, 22.0);
+    let (x, y) = t.compose(t.inverse().unwrap()).apply_point(11.0, 22.0);
     assert!((x - 11.0).abs() < 1e-5);
     assert!((y - 22.0).abs() < 1e-5);
 
     // The inverse of a translate is just the negation of the offsets.
-    let inv = t.inverse();
+    let inv = t.inverse().unwrap();
     let (x, y) = inv.apply_point(10.0, 10.0);
     assert!((x - 3.0).abs() < 1e-5);
     assert!((y - 13.5).abs() < 1e-5);

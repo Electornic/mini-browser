@@ -627,3 +627,16 @@ fn a_disabled_fieldset_disables_what_is_in_it() {
     act_click(&mut b, "o");
     assert_eq!(act_js(&mut b, "log.join()"), "\"o,l=on\"");
 }
+
+#[test]
+fn what_is_scaled_to_nothing_takes_no_click() {
+    for transform in ["scale(0)", "scaleX(0)", "scale(1, 0)"] {
+        let mut b = act_page(&format!(
+            "<style>#m {{ position: fixed; left: 0; top: 0; width: 800px; height: 600px; \
+             transform: {transform}; }}</style><label><input id=c type=checkbox> ok</label>\
+             <div id=m><p>A closed dialog</p></div>"
+        ));
+        act_click(&mut b, "c");
+        assert!(act_checked(&mut b, "c"), "{transform}");
+    }
+}

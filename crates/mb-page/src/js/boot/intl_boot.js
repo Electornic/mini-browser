@@ -11,7 +11,8 @@
 // `resolvedOptions`), `RelativeTimeFormat`, `NumberFormat` (decimal,
 // percent, currency, unit, compact, significant digits, sign display),
 // `PluralRules` (cardinal and ordinal), `ListFormat`, `Locale`, `Collator`,
-// `getCanonicalLocales`. Not done: `Segmenter`, `DisplayNames`,
+// `getCanonicalLocales`, and the `toLocaleString` family of numbers, big
+// integers and dates. Not done: `Segmenter`, `DisplayNames`,
 // `DurationFormat`, `supportedValuesOf`, eras and non-Gregorian calendars.
 //
 // Time zones: `UTC` (and its aliases) and fixed offsets (`+09:00`,
@@ -178,7 +179,7 @@
             if (indexOf(s, 'e') >= 0) s = call(nToFixed, NumberCtor(s), 0);
             var dot = indexOf(s, '.');
             var int = dot < 0 ? s : slice(s, 0, dot), frac = dot < 0 ? '' : slice(s, dot + 1);
-            var sig = (int === '0' ? 0 : int.length);
+            var sig = int === '0' && x !== 0 ? 0 : int.length;
             var minFrac = o.minSig - sig;
             while (frac.length > 0 && frac.length > minFrac && slice(frac, frac.length - 1) === '0') {
                 frac = slice(frac, 0, frac.length - 1);
@@ -200,6 +201,21 @@
         while (f2.length > o.minFrac && slice(f2, f2.length - 1) === '0') f2 = slice(f2, 0, f2.length - 1);
         while (i2.length < o.minInt) i2 = '0' + i2;
         return [i2, f2];
+    }
+    // The same of a big integer, whose last digits a number would lose.
+    var BigIntCtor = g.BigInt, bValueOf = BigIntCtor.prototype.valueOf, bToString = BigIntCtor.prototype.toString;
+    function bigDigits(big, o) {
+        if (big < 0n) big = -big;
+        if (o.style === 'percent') big *= 100n;
+        var s = call(bToString, big), frac = '';
+        if (o.maxSig !== undefined && s.length > o.maxSig) {
+            var unit = 10n ** BigIntCtor(s.length - o.maxSig);
+            s = call(bToString, (big + unit / 2n) / unit * unit);
+        }
+        var fracLength = o.maxSig === undefined ? o.minFrac : o.minSig - s.length;
+        while (frac.length < fracLength) frac += '0';
+        while (s.length < o.minInt) s = '0' + s;
+        return [s, frac];
     }
     var CURRENCY_SYMBOLS = {
         USD: '$', EUR: '€', GBP: '£', JPY: '¥', KRW: '₩', CNY: 'CN¥',
@@ -272,7 +288,7 @@
         return self;
     }
     function numberParts(o, value) {
-        var x = typeof value === 'bigint' ? NumberCtor(value) : NumberCtor(value);
+        var x = NumberCtor(value);
         var parts = [];
         function add(type, v) { parts[parts.length] = { type: type, value: v }; }
         var negative = x < 0 || (x === 0 && 1 / x < 0);
@@ -280,7 +296,9 @@
         if (o.style === 'percent') mag = mag * 100;
         var compactSuffix = '';
         var digits;
-        if (isNaNNum(x)) {
+        if (typeof value === 'bigint' && o.notation !== 'compact') {
+            digits = bigDigits(value, o);
+        } else if (isNaNNum(x)) {
             digits = null;
         } else if (!isFiniteNum(mag)) {
             digits = null;
@@ -918,4 +936,58 @@
     });
     tag(Intl, 'Intl');
     install(g, 'Intl', Intl);
+
+    // ---- `toLocaleString` ----------------------------------------------------
+    // (QuickJS's own ones have no commas and fixed patterns. What the page
+    // asks for most, no options, is made once.)
+    var nValueOf = np.valueOf, plain = nfSlots.get(new NumberFormat());
+    function localeNumber(x, locales, options) {
+        var o = plain;
+        if (options !== undefined) o = nfSlots.get(new NumberFormat(locales, options));
+        else canonicalLocales(locales);
+        return joinParts(numberParts(o, x));
+    }
+    install(np, 'toLocaleString', function toLocaleString(locales, options) {
+        return localeNumber(call(nValueOf, this), locales, options);
+    });
+    install(BigIntCtor.prototype, 'toLocaleString', function toLocaleString(locales, options) {
+        return localeNumber(call(bValueOf, this), locales, options);
+    });
+    // ECMA-402 `CreateDateTimeFormat(…, required, defaults)`: what is added
+    // when the options name none of the parts the method is about.
+    var DATE_PARTS = ['weekday', 'year', 'month', 'day'];
+    var TIME_PARTS = ['dayPeriod', 'hour', 'minute', 'second', 'fractionalSecondDigits'];
+    function numeric(options, part) { install(options, part, 'numeric'); }
+    function localeMethod(name, required, date, time) {
+        function slots(locales, options) {
+            options = create(options === undefined ? null : toOptions(options));
+            var bare = true;
+            for (var i = 0; i < required.length; i++) if (options[required[i]] !== undefined) bare = false;
+            if (options.dateStyle !== undefined || options.timeStyle !== undefined) {
+                if (options[date ? 'timeStyle' : 'dateStyle'] !== undefined && !(date && time)) {
+                    throw new TypeErrorCtor('Invalid option : ' + (date ? 'timeStyle' : 'dateStyle'));
+                }
+                bare = false;
+            }
+            if (bare && date) { numeric(options, 'year'); numeric(options, 'month'); numeric(options, 'day'); }
+            if (bare && time) { numeric(options, 'hour'); numeric(options, 'minute'); numeric(options, 'second'); }
+            return dtfSlots.get(new DateTimeFormat(locales, options));
+        }
+        var usual;
+        install(dp, name, { f(locales, options) {
+            var t = call(getTime, this), o;
+            if (!isFiniteNum(t)) return 'Invalid Date';
+            if (options === undefined) {
+                canonicalLocales(locales);
+                o = usual || (usual = slots());
+            } else {
+                o = slots(locales, options);
+            }
+            return joinParts(dateParts(o, t));
+        } }.f);
+        defineProperty(dp[name], 'name', { value: name, configurable: true });
+    }
+    localeMethod('toLocaleDateString', DATE_PARTS, true, false);
+    localeMethod('toLocaleTimeString', TIME_PARTS, false, true);
+    localeMethod('toLocaleString', call([].concat, DATE_PARTS, TIME_PARTS), true, true);
 })();
