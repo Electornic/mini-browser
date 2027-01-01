@@ -76,6 +76,8 @@
   보통 블록에서도 `justify-self` 를 읽어 줄인다. `<div>` 격자는 전처럼 칸만큼 넓다. 두 낱말로 쓴 `place-items: center start` 는 버려진다. `auto` 옆 여백은
   맞춤보다 먼저다. 아이템을 옮길 때는 지금 자리가 아니라 놓은 자리에서 잰다: `position: relative` 가 이미 옮겨 놓았다. 높이를 적은 격자의
   `auto` 행은 늘어나지 않아, 한 줄짜리는 위에 놓인다.
+- 옛 경로에서 칸을 채우는 격자 아이템은 칸의 폭으로 놓는다(`layout_grid_item`). 내용만큼 좁게 놓고 상자만 넓히면 안의 글이
+  가운데가 아니라 앞쪽에 남는다(apple.com 의 "Buy": 위아래로 놓인 단추 둘이 긴 쪽만큼 넓다).
 - 이렇게 줄 위에 놓는 flex·grid 상자 안의 인라인은 항목이라 쓴 폭을 지킨다(`box_tree.rs` 7. 그 태그가 항목·float 이면 이미 flex 상자라 뺀다. 자라거나 `flex-basis` 가 있는 항목의 `width: 0`·`1%`·`60px` 는 시작 크기일 뿐이라 인라인으로 두고, `33%` 같은 행의 몫과 `flex-basis` 와 같은 폭은 블록으로 한다). 흐름 밖 상자와 float 의 폭도 그대로다:
   화면 낭독기용 이름이 든 아이콘 버튼이 이름만큼 넓어졌었다(`outer_min_on_line`).
 - `fr` 열이 든 여러 열에 걸친 항목은 `fr` 열에만 자리를 묻는다(css-grid §12.5).
@@ -138,3 +140,6 @@
   `min-height`) 부분 배치를 지킨다: 껍데기 격자 안의 카드 격자가 늘 여기 걸리면 갱신이 서너 배 느리다.
 - 격자의 암시적 열은 `grid-auto-flow: column` 인 한 줄 격자와, 격자 링크의 아이템이 적은 열(`grid-column: 2`)까지만 옛 경로가 만든다
   (`columns_of_its_items`, 폭은 `grid-auto-columns`). `grid` 줄임 속성은 아직 읽지 않는다.
+- 상자마다 자기를 다시 부르는 함수(`build_taffy_node`)에 taffy `Style` 을 지역 변수로 두지 말 것. 디버그 빌드는 그것마다 스택에
+  자리를 잡아, 한 단계가 32KB 가 되면 256단계에서 8MB 가 찬다. 아이템 하나를 손보는 일은 `size_item` 처럼 따로 둔다
+  (`tests/fuzz_layout`, `mb-page/tests/dom_depth.rs` 가 6MB 로 본다. 지금은 3MB 를 안 넘는다).

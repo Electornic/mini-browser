@@ -384,8 +384,9 @@ const DEEP_CHILD_ENV: &str = "MB_FUZZ_DEEP_CHILD";
 /// wrappers). Recursion that deep is a stack overflow — an **abort**, which
 /// `catch_unwind` can't turn into a test failure — so the case runs in a
 /// child process (this same test binary, filtered to this test) and the
-/// parent checks its exit status. The child uses an 8 MB thread: the stack
-/// the browser actually runs on (the main thread of mb-mcp / mb-shell).
+/// parent checks its exit status. The child uses a 6 MB thread: the browser
+/// runs on 8 MB (the main thread of mb-mcp / mb-shell), and the rest is for
+/// what calls the layout.
 #[test]
 fn ten_thousand_levels_of_nesting_do_not_overflow_the_stack() {
     if std::env::var_os(DEEP_CHILD_ENV).is_some() {
@@ -450,7 +451,7 @@ fn run_deep_case() {
     let css_src = ".f { display: flex; padding: 1px } .g { display: grid; grid-template-columns: 1fr 1fr } ul { margin-left: 1px }";
     let worker = std::thread::Builder::new()
         .name("deep-case".into())
-        .stack_size(8 << 20)
+        .stack_size(6 << 20)
         .spawn(move || {
             let view = run_pipeline(&html_src, css_src);
             check_box(&view.layout_root, true, &mut Vec::new()).map_err(|f| f.detail)?;
