@@ -191,9 +191,10 @@
 
     // `childNodes` and `children`, the same object at every read. A page
     // empties a node with `while (kids.length) kids[0].remove()`.
-    function defineChildren(proto, name, kind, listProto) {
+    function defineChildren(proto, name, kind, listProto, revision, set) {
         var lists = new WeakMapCtor();
-        var traps = trapsFor(kind, '', listProto, treeRevision);
+        var traps = trapsFor(kind, '', listProto, revision || treeRevision);
+        if (set) traps.set = set;
         defineProperty(proto, name, {
             get: function () {
                 var list = apply(weakGet, lists, [this]);
@@ -324,6 +325,178 @@
             },
         });
     });
+
+    // ---- <select> and <option> -----------------------------------------
+    // What is chosen is asked of the document each time (`select.rs`): an
+    // option's `selected` is whether it is the chosen one, marked or not.
+    var OPTIONS = 6, CHOSEN_OPTIONS = 7;
+    var choose = take('__mb_select_choose'), selectOption = take('__mb_option_select');
+    var isChosen = take('__mb_option_selected'), ownerOf = take('__mb_option_owner');
+    var optionText = take('__mb_option_text');
+    function take(name) {
+        var native = globalThis[name];
+        delete globalThis[name];
+        return native;
+    }
+    function member(proto, name, get, set) {
+        defineProperty(proto, name, { get: get, set: set, configurable: true, enumerable: true });
+    }
+    function toInt(value) { return value >> 0; }
+
+    var selectProto = globalThis.HTMLSelectElement.prototype;
+    var optionProto = globalThis.HTMLOptionElement.prototype;
+    var optionsProto = create(collectionProto);
+    defineCtor('HTMLOptionsCollection', optionsProto);
+    var selectOfList = new WeakMapCtor();
+    var elemRemoveChild = htmlProto.removeChild, elemReplaceChild = htmlProto.replaceChild;
+    function optionAt(select, index) {
+        var id = collectIds(OPTIONS, select._nodeId, '')[index];
+        return id === undefined ? null : makeElement(id);
+    }
+    function placeOption(select, option, before) {
+        if (typeof before === 'number') before = optionAt(select, before);
+        if (before == null) apply(elemAppend, select, [option]);
+        else apply(elemInsertBefore, parentOf(before), [option, before]);
+    }
+    function removeOption(select, index) {
+        var option = optionAt(select, toInt(index));
+        if (option) apply(elemRemoveChild, parentOf(option), [option]);
+    }
+    // `options.length = 0` empties the select, `options[i] = option` puts
+    // one there (null: takes it away).
+    function setLength(select, length) {
+        length = length >>> 0;
+        var list = collectIds(OPTIONS, select._nodeId, '');
+        for (var i = list.length - 1; i >= length; i--) removeOption(select, i);
+        // (Chrome's limit for a list made longer.)
+        if (length > 100000) return;
+        for (i = list.length; i < length; i++) {
+            apply(elemAppend, select, [apply(createElement, doc, ['option'])]);
+        }
+    }
+    defineChildren(selectProto, 'options', OPTIONS, optionsProto, treeRevision,
+        function (target, prop, value, receiver) {
+            var select = makeElement(this.rootId);
+            if (prop === 'length') {
+                setLength(select, value);
+            } else if (isIndex(prop)) {
+                var old = optionAt(select, prop);
+                if (value == null) {
+                    removeOption(select, prop);
+                } else if (old) {
+                    apply(elemReplaceChild, parentOf(old), [value, old]);
+                } else {
+                    setLength(select, prop);
+                    apply(elemAppend, select, [value]);
+                }
+            } else {
+                return reflectSet(target, prop, value, receiver);
+            }
+            return true;
+        });
+    defineChildren(selectProto, 'selectedOptions', CHOSEN_OPTIONS, collectionProto, docRevision);
+    var optionsGet = reflectGetOwn(selectProto, 'options').get;
+    member(selectProto, 'options', function () {
+        var list = apply(optionsGet, this, []);
+        apply(weakSet, selectOfList, [list, this]);
+        return list;
+    });
+    function selectOf(list) { return apply(weakGet, selectOfList, [list]); }
+    member(selectProto, 'length', function () {
+        return collectIds(OPTIONS, this._nodeId, '').length;
+    }, function (length) { setLength(this, length); });
+    member(selectProto, 'selectedIndex', function () {
+        var chosen = collectIds(CHOSEN_OPTIONS, this._nodeId, '');
+        return chosen.length === 0 ? -1
+            : apply(indexOf, collectIds(OPTIONS, this._nodeId, ''), [chosen[0]]);
+    }, function (index) { choose(this._nodeId, toInt(index)); });
+    member(selectProto, 'type', function () {
+        return getAttr(this._nodeId, 'multiple') != null ? 'select-multiple' : 'select-one';
+    });
+    member(selectProto, 'size', function () {
+        var size = +getAttr(this._nodeId, 'size');
+        return size > 0 && size < 2147483648 ? toInt(size) : 0;
+    }, function (size) { setAttr(this._nodeId, 'size', StringCtor(size >>> 0)); });
+    selectProto.item = function (index) { return this.options.item(index); };
+    selectProto.namedItem = function (name) { return this.options.namedItem(name); };
+    selectProto.add = function (option, before) { placeOption(this, option, before); };
+    // (Without a number it is any node's `remove()`.)
+    selectProto.remove = function (index) {
+        if (arguments.length === 0) return apply(remove, this, []);
+        removeOption(this, index);
+    };
+    selectProto[iteratorSymbol] = arrayProto[iteratorSymbol];
+    optionsProto.add = function (option, before) { placeOption(selectOf(this), option, before); };
+    optionsProto.remove = function (index) { removeOption(selectOf(this), index); };
+    member(optionsProto, 'selectedIndex', function () { return selectOf(this).selectedIndex; },
+        function (index) { selectOf(this).selectedIndex = index; });
+    // `select[2]`.
+    setWrapperHook(selectProto, function (wrapper) {
+        return new ProxyCtor(wrapper, {
+            get: function (target, prop, receiver) {
+                if (isIndex(prop)) return target.options[prop];
+                return reflectGet(target, prop, receiver);
+            },
+            has: function (target, prop) {
+                if (isIndex(prop)) return +prop < target.length;
+                return reflectHas(target, prop);
+            },
+            set: function (target, prop, value, receiver) {
+                if (isIndex(prop)) {
+                    target.options[prop] = value;
+                    return true;
+                }
+                return reflectSet(target, prop, value, receiver);
+            },
+        });
+    });
+
+    member(optionProto, 'selected', function () { return isChosen(this._nodeId); },
+        function (on) { selectOption(this._nodeId, !!on); });
+    member(optionProto, 'defaultSelected', function () {
+        return getAttr(this._nodeId, 'selected') != null;
+    }, function (on) {
+        if (on) setAttr(this._nodeId, 'selected', '');
+        else removeAttr(this._nodeId, 'selected');
+    });
+    member(optionProto, 'text', function () { return optionText(this._nodeId); },
+        function (text) { this.textContent = StringCtor(text); });
+    member(optionProto, 'label', function () {
+        var label = getAttr(this._nodeId, 'label');
+        return label == null || label === '' ? optionText(this._nodeId) : label;
+    }, function (label) { setAttr(this._nodeId, 'label', StringCtor(label)); });
+    member(optionProto, 'index', function () {
+        var select = ownerOf(this._nodeId);
+        return select < 0 ? 0
+            : apply(indexOf, collectIds(OPTIONS, select, ''), [this._nodeId]);
+    });
+    member(optionProto, 'form', function () {
+        var select = ownerOf(this._nodeId);
+        return select < 0 ? null : makeElement(select).form;
+    });
+    member(globalThis.HTMLOptGroupElement.prototype, 'label', function () {
+        var label = getAttr(this._nodeId, 'label');
+        return label == null ? '' : label;
+    }, function (label) { setAttr(this._nodeId, 'label', StringCtor(label)); });
+    function Option(text, value, defaultSelected, selected) {
+        if (new.target === undefined) {
+            throw new TypeErrorCtor("Failed to construct 'Option': Please use the 'new' operator.");
+        }
+        var option = apply(createElement, doc, ['option']);
+        if (text !== undefined && text !== '') option.textContent = StringCtor(text);
+        if (value !== undefined) setAttr(option._nodeId, 'value', StringCtor(value));
+        if (selected) setAttr(option._nodeId, 'selected', '');
+        return option;
+    }
+    Option.prototype = optionProto;
+    defineProperty(globalThis, 'Option', { value: Option, writable: true, configurable: true });
+
+    // A `<textarea>`'s text is what it starts with; `value` is that until
+    // something is typed (`Document::control_value`).
+    var textareaProto = globalThis.HTMLTextAreaElement.prototype;
+    member(textareaProto, 'defaultValue', function () { return this.textContent; },
+        function (text) { this.textContent = StringCtor(text); });
+    member(textareaProto, 'textLength', function () { return this.value.length; });
 
     // ---- Element.attributes (off-table API 1/6 — jQuery 1.9.1) ----------
     // A minimal live NamedNodeMap: `length`, indices, `item`,

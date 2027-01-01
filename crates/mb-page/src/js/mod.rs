@@ -117,6 +117,7 @@ mod platform;
 mod popover;
 mod requests;
 mod scroll;
+mod select;
 pub(crate) mod sheet_list;
 mod storage;
 mod streams;

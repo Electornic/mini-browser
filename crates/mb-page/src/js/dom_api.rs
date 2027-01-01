@@ -34,6 +34,9 @@ const BY_FORM: u32 = 3;
 /// The root's own children: elements only, or all of them.
 const CHILD_ELEMENTS: u32 = 4;
 const CHILD_NODES: u32 = 5;
+/// A `<select>`'s options, and its chosen ones.
+const OPTIONS: u32 = 6;
+const CHOSEN_OPTIONS: u32 = 7;
 
 /// Hooks the event bootstrap captures (registered before `event.rs`).
 pub(super) fn register_event_path_hooks(ctx: &Ctx<'_>, dom: Rc<RefCell<Document>>) -> Result<()> {
@@ -192,6 +195,7 @@ pub(super) fn register_dom_api(
         }),
     )?;
 
+    super::select::register(ctx, &dom)?;
     ctx.eval::<(), _>(DOM_API_BOOT)?;
     Ok(())
 }
@@ -299,6 +303,12 @@ fn nodes_equal(document: &Document, a: NodeId, b: NodeId) -> bool {
 fn collect(document: &Document, kind: u32, root: Option<NodeId>, arg: &str) -> Vec<NodeId> {
     if kind == BY_FORM {
         return root.map_or_else(Vec::new, |form| form_controls(document, form));
+    }
+    if kind == OPTIONS {
+        return root.map_or_else(Vec::new, |select| document.select_options(select));
+    }
+    if kind == CHOSEN_OPTIONS {
+        return root.map_or_else(Vec::new, |select| document.chosen_options(select));
     }
     if kind == CHILD_ELEMENTS || kind == CHILD_NODES {
         let node = root.and_then(|root| document.get(root));

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 mod change_log;
 pub use change_log::Opaque;
+mod controls;
 mod shadow;
 pub use shadow::SlotMemo;
 
@@ -139,6 +140,10 @@ pub struct ElementData {
     /// A script gave this `<input type=password>` another type
     /// ([`Self::is_secret`]). A copy of it has this too.
     pub was_password: bool,
+    /// Of a `<select>` a script left with no option chosen: the options it
+    /// had then. With others its first is chosen again
+    /// ([`Document::chosen_options`]).
+    pub none_chosen_of: Option<Vec<NodeId>>,
 }
 
 impl ElementData {
@@ -147,6 +152,7 @@ impl ElementData {
             tag_name: tag_name.into(),
             attributes,
             was_password: false,
+            none_chosen_of: None,
         }
     }
 

@@ -3713,3 +3713,134 @@ fn xhr_with_credentials_lets_jquery_reach_another_site() {
         "\"InvalidStateError,false\""
     );
 }
+
+/// What a `<select>` and its options say, and what a script chooses, as
+/// Chrome 143 does it.
+#[test]
+fn a_select_says_what_is_chosen() {
+    let mut b = page(
+        "<form id=f><select id=s name=s><option value=a>A</option><optgroup label=g>\
+         <option>  two\n words </option></optgroup><option value=c selected>C</option></select>\
+         <select id=d name=d><option disabled>pick</option><option value=1>one</option></select>\
+         <select id=m name=m multiple><option selected>x</option><option>y</option>\
+         <option selected>z</option></select><select id=l name=l size=3><option>q</option></select></form>",
+    );
+    let say = "function say(s) { var o = []; for (var i = 0; i < s.options.length; i++) \
+               o.push(s.options[i].value + (s.options[i].selected ? '*' : '')); \
+               return [s.value, s.selectedIndex, o.join(','), s.querySelectorAll(':checked').length].join('|'); }\
+               var s = document.getElementById('s'), d = document.getElementById('d'),\
+               m = document.getElementById('m'), l = document.getElementById('l');\
+               function sent() { return [...new FormData(document.getElementById('f'))].join('&'); }";
+    run(&mut b, say);
+    let mut says = |source: &str| run(&mut b, source).trim_matches('"').to_string();
+    assert_eq!(says("say(s)"), "c|2|a,two words,c*|1");
+    assert_eq!(says("say(d)"), "1|1|pick,1*|1");
+    assert_eq!(says("say(m)"), "x|0|x*,y,z*|2");
+    assert_eq!(says("say(l)"), "|-1|q|0");
+    assert_eq!(says("sent()"), "s,c&d,1&m,x&m,z");
+    // By value, by number, by option; one that isn't there leaves nothing.
+    assert_eq!(
+        says("s.value = 'two words'; say(s)"),
+        "two words|1|a,two words*,c|1"
+    );
+    assert_eq!(says("s.selectedIndex = 0; say(s)"), "a|0|a*,two words,c|1");
+    assert_eq!(
+        says("s.value = 'none'; say(s) + sent()"),
+        "|-1|a,two words,c|0d,1&m,x&m,z"
+    );
+    assert_eq!(
+        says("s.options[2].selected = true; say(s)"),
+        "c|2|a,two words,c*|1"
+    );
+    assert_eq!(
+        says("s.options[2].selected = false; say(s)"),
+        "a|0|a*,two words,c|1"
+    );
+    assert_eq!(
+        says("m.options[1].selected = true; say(m)"),
+        "x|0|x*,y*,z*|3"
+    );
+    assert_eq!(says("m.value = 'y'; say(m)"), "y|1|x,y*,z|1");
+    assert_eq!(
+        says("[...m.selectedOptions].map(function (o) { return o.index + o.text; }).join()"),
+        "1y"
+    );
+    assert_eq!(
+        says(
+            "[s.type, m.type, l.size, s.length, s[1].text, s.item(0).label, s.options === s.options, \
+              s[0].form.id, 1 in s, 9 in s, s[1] instanceof HTMLOptionElement].join()"
+        ),
+        "select-one,select-multiple,3,3,two words,A,true,f,true,false,true"
+    );
+}
+
+#[test]
+fn a_script_fills_a_select() {
+    let mut b = page("<html><body><select id=s><option>old</option></select>");
+    let mut says = |source: &str| run(&mut b, source).trim_matches('"').to_string();
+    says(
+        "var s = document.getElementById('s'); function say() { return [s.length, s.value, \
+         Array.from(s.options, function (o) { return o.text + '=' + o.value; })].join('|'); }",
+    );
+    assert_eq!(
+        says(
+            "s.options.length = 0; s.add(new Option('One', 1)); s.options[1] = new Option('Two', 2, true, true); say()"
+        ),
+        "2|2|One=1,Two=2"
+    );
+    assert_eq!(
+        says("s.add(new Option('Zero', 0), 0); s.add(new Option('Last'), null); say()"),
+        "4|2|Zero=0,One=1,Two=2,Last=Last"
+    );
+    assert_eq!(
+        says("s.remove(0); s.options.remove(0); s.options[1] = null; say()"),
+        "1|2|Two=2"
+    );
+    assert_eq!(
+        says("s.options[0] = new Option('New', 'n'); s.length = 2; say()"),
+        "2|n|New=n,="
+    );
+    assert_eq!(
+        says("s.remove(); String(document.getElementById('s'))"),
+        "null"
+    );
+}
+
+/// A `<textarea>` holds the text it came with until something else is put
+/// or typed there.
+#[test]
+fn a_textarea_starts_with_its_text() {
+    let mut b = page("<textarea id=t>first\nline</textarea>");
+    assert_eq!(
+        run(
+            &mut b,
+            "var t = document.getElementById('t'); [t.value, t.defaultValue, t.textLength, t.type].join('|')"
+        ),
+        "\"first\\nline|first\\nline|10|textarea\""
+    );
+    assert_eq!(
+        run(
+            &mut b,
+            "t.defaultValue = 'second'; var v = t.value; t.value = 'mine'; t.textContent = 'third'; [v, t.value, t.defaultValue].join('|')"
+        ),
+        "\"second|mine|third\""
+    );
+}
+
+#[test]
+fn jquery_reads_and_sets_a_select() {
+    let mut b = page_with_scripts(
+        "<html><body><script src=jquery.js></script><select id=s><option value=a>A</option><option value=b>B</option></select>\
+         <select id=m multiple><option>x</option><option>y</option></select><textarea id=t>text</textarea>",
+        &[("jquery.js", JQUERY_3_7_1)],
+    );
+    assert_eq!(
+        run(
+            &mut b,
+            "var o = [$('#s').val(), $('#s').val('b').val(), $('#s option:selected').text(),\
+             $('#m').val(['x', 'y']).val().join('+'), $('#t').val(), $('#s').val('none').val(), $('#s')[0].selectedIndex];\
+             $('#s').empty().append($('<option>', { value: 9, text: 'nine' })); o.push($('#s').val()); o.join()"
+        ),
+        "\"a,b,B,x+y,text,,-1,9\""
+    );
+}
