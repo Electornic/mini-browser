@@ -107,14 +107,18 @@
         rec.state = 'custom';
         definedHook(id);
         // Reactions queued by the upgrade, in order.
-        for (var i = 0; i < def.observed.length; i++) {
-            var v = getAttr(id, def.observed[i]);
-            if (v != null) call(def, el, 'attributeChangedCallback', [def.observed[i], null, v]);
-        }
-        if (connectedHook(id)) {
-            rec.connected = true;
-            call(def, el, 'connectedCallback', []);
-        }
+        var reactions = [];
+        for (var i = 0; i < def.observed.length; i++) apply(push, reactions, [def.observed[i]]);
+        apply(push, reactions, [null]);
+        stops.each(reactions, function (name) {
+            if (name !== null) {
+                var v = getAttr(id, name);
+                if (v != null) call(def, el, 'attributeChangedCallback', [name, null, v]);
+            } else if (connectedHook(id) && !rec.connected) {
+                rec.connected = true;
+                call(def, el, 'connectedCallback', []);
+            }
+        });
     }
 
     function tryUpgrade(id, needConnected) {

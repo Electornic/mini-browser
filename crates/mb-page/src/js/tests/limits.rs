@@ -87,6 +87,13 @@ fn what_was_to_run_after_a_stopped_callback_still_does() {
         "Object.defineProperty(Promise.prototype, 'constructor', { get: function () { throw 1; } }); \
          new MutationObserver(spin).observe(b, { attributes: true }); \
          new MutationObserver(function () { after++; }).observe(b, { attributes: true }); b.title = 'x';",
+        "b.innerHTML = '<x-g a=1 b=2></x-g>'; var seen = 0; \
+         customElements.define('x-g', class extends HTMLElement { static get observedAttributes() { return ['a', 'b', 'id']; } \
+         attributeChangedCallback() { if (++seen < 3) spin(); } connectedCallback() { if (seen === 2) after++; } });",
+        "new IntersectionObserver(spin).observe(b); setTimeout(function () { __mb_io_update(0); }, 0); \
+         new IntersectionObserver(function () { after++; }).observe(b);",
+        "new ResizeObserver(spin).observe(b); setTimeout(function () { __mb_ro_update(); }, 0); \
+         new ResizeObserver(function () { after++; }).observe(b);",
         "/(a+)+$/.exec('a'.repeat(40) + 'b'); ",
     ];
     for source in endless {
