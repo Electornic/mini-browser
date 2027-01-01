@@ -284,30 +284,6 @@ pub(super) fn register_element_hooks(
 
     let dom_g = dom.clone();
     globals.set(
-        "__mb_elem_children",
-        Func::from(move |id: u32| -> Vec<u32> {
-            let document = dom_g.borrow();
-            let nid = NodeId::from_raw(id);
-            match document.get(nid) {
-                Some(node) => node
-                    .children
-                    .iter()
-                    .copied()
-                    .filter(|cid| {
-                        matches!(
-                            document.get(*cid).map(|n| &n.node_type),
-                            Some(NodeType::Element(_))
-                        )
-                    })
-                    .map(|c| c.raw())
-                    .collect(),
-                None => Vec::new(),
-            }
-        }),
-    )?;
-
-    let dom_g = dom.clone();
-    globals.set(
         "__mb_elem_parent_element",
         Func::from(move |id: u32| -> Option<u32> {
             let document = dom_g.borrow();

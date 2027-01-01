@@ -382,7 +382,7 @@
         t.innerHTML = StringCtor(html);
         var frag = doc.createDocumentFragment();
         var list = kids(t.content);
-        for (var i = 0; i < list.length; i++) frag.appendChild(list[i]);
+        while (list.length) frag.appendChild(list[0]);
         return frag;
     });
 

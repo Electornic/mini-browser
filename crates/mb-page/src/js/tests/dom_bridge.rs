@@ -338,3 +338,53 @@ fn document_body_and_head_accessors_resolve() {
         "null"
     );
 }
+
+#[test]
+fn child_nodes_and_children_are_live() {
+    // Code audit 2027-01: both were arrays made at each read, so a page that
+    // empties a node this way never came back.
+    let mut rt = rt_with_html("<div id=d>a<b>1</b><!--c--><i>2</i>z</div>");
+    let said = rt
+        .execute(
+            "var d = document.getElementById('d'), kids = d.childNodes, els = d.children; \
+             var out = [kids.length, els.length, kids === d.childNodes, els === d.children, \
+                        kids[0].data, kids.item(2).nodeType, els.item(5), \
+                        Array.from(kids).length, [...els].map(function (e) { return e.localName; }).join('+'), \
+                        kids instanceof NodeList, els instanceof HTMLCollection, \
+                        [].slice.call(kids, 1, 3).length, Object.keys(els).join('+')]; \
+             els[0].remove(); out.push(kids.length, els.length, els[0].localName); \
+             while (kids.length) kids[0].remove(); \
+             d.appendChild(document.createElement('u')); out.push(els.length, kids.length); \
+             var f = document.createDocumentFragment(); f.append('x', document.createElement('p')); \
+             out.push(f.children.length, f.childNodes.length); out.join()",
+        )
+        .unwrap();
+    assert_eq!(
+        said,
+        "\"5,2,true,true,a,8,,5,b+i,true,true,2,0+1,4,1,i,1,1,1,2\""
+    );
+}
+
+#[test]
+fn templates_in_templates_have_a_depth() {
+    // Built by a script, one into the other, and in markup.
+    let mut rt = fresh();
+    let said = rt
+        .execute(
+            "var outer = document.createElement('template'), at = outer, n = 0; \
+             try { for (; n < 15000; n++) { var next = document.createElement('template'); \
+                   at.content.appendChild(next); at = next; } } catch (e) {} \
+             outer.cloneNode(true); var made = outer.outerHTML.length; \
+             var t = document.createElement('template'); \
+             t.innerHTML = '<template>'.repeat(15000); t.cloneNode(true); \
+             var d = document.createElement('div'); d.innerHTML = '<template>'.repeat(15000) + 'x'; \
+             d.cloneNode(true).innerHTML; \
+             var deep = document.createElement('template'), into = deep; \
+             try { for (var i = 0; i < 300; i++) { \
+                   into.innerHTML = '<div>'.repeat(200) + '<template></template>'; \
+                   into = into.content.querySelector('template'); } } catch (e) {} \
+             deep.cloneNode(true); [n < 300, made > 1000].join()",
+        )
+        .unwrap();
+    assert_eq!(said, "\"true,true\"");
+}

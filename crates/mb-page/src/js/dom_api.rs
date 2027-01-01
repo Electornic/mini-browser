@@ -31,6 +31,9 @@ const BY_NAME: u32 = 2;
 /// `button` / `fieldset` / `input` (not `image`) / `object` / `output` /
 /// `select` / `textarea` in the document whose form owner is the root.
 const BY_FORM: u32 = 3;
+/// The root's own children: elements only, or all of them.
+const CHILD_ELEMENTS: u32 = 4;
+const CHILD_NODES: u32 = 5;
 
 /// Hooks the event bootstrap captures (registered before `event.rs`).
 pub(super) fn register_event_path_hooks(ctx: &Ctx<'_>, dom: Rc<RefCell<Document>>) -> Result<()> {
@@ -292,6 +295,13 @@ fn nodes_equal(document: &Document, a: NodeId, b: NodeId) -> bool {
 fn collect(document: &Document, kind: u32, root: Option<NodeId>, arg: &str) -> Vec<NodeId> {
     if kind == BY_FORM {
         return root.map_or_else(Vec::new, |form| form_controls(document, form));
+    }
+    if kind == CHILD_ELEMENTS || kind == CHILD_NODES {
+        let node = root.and_then(|root| document.get(root));
+        let children = node.map_or(&[][..], |node| &node.children).iter().copied();
+        return children
+            .filter(|&id| kind == CHILD_NODES || document.element_data(id).is_some())
+            .collect();
     }
     let classes: Vec<&str> = arg.split_ascii_whitespace().collect();
     if kind == BY_CLASS && classes.is_empty() {
