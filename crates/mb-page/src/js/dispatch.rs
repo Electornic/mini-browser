@@ -34,7 +34,7 @@ impl JsRuntime {
     fn dispatch_global_event_inner(&mut self, which: &str, event_type: &str) -> bool {
         let which = which.to_string();
         let event_type = event_type.to_string();
-        let prevented = self.context.with(|ctx| {
+        let prevented = self.with_page(|ctx| {
             let dispatcher: Function<'_> = match ctx.globals().get("__mb_dispatch_global") {
                 Ok(f) => f,
                 Err(_) => return false,
@@ -81,7 +81,7 @@ impl JsRuntime {
             "js::dispatch_event",
             || "window message".to_string(),
             || {
-                self.context.with(|ctx| {
+                self.with_page(|ctx| {
                     if let Ok(fire) = ctx.globals().get::<_, Function<'_>>("__mb_window_message") {
                         let _ = crate::js::survey_hooks::keep_stop(
                             &ctx,
@@ -201,7 +201,7 @@ impl JsRuntime {
         let event_type = event_type.to_string();
         let related = init.related.map_or(-1, |id| i64::from(id.raw()));
         let not_canceled = self.in_input_scope(|| {
-            self.context.with(|ctx| {
+            self.with_page(|ctx| {
                 let Ok(fire) = ctx.globals().get::<_, Function<'_>>("__mb_pointer_event") else {
                     return true;
                 };
@@ -233,7 +233,7 @@ impl JsRuntime {
     pub fn ime_event(&mut self, target: NodeId, event_type: &str, data: &str, composing: bool) {
         let (event_type, data) = (event_type.to_string(), data.to_string());
         self.in_input_scope(|| {
-            self.context.with(|ctx| {
+            self.with_page(|ctx| {
                 if let Ok(fire) = ctx.globals().get::<_, Function<'_>>("__mb_ime_event") {
                     let _ = crate::js::survey_hooks::keep_stop(
                         &ctx,
@@ -266,15 +266,9 @@ impl JsRuntime {
         if pending.is_empty() {
             return false;
         }
-        let pairs: Vec<u32> = pending
-            .into_iter()
-            .flat_map(|(id, was_open)| [id, u32::from(was_open)])
-            .collect();
-        self.context.with(|ctx| {
-            if let Ok(fire) = ctx.globals().get::<_, Function<'_>>("__mb_details_toggled") {
-                let _ = crate::js::survey_hooks::keep_stop(&ctx, fire.call::<_, ()>((pairs,)));
-            }
-        });
+        for (id, was_open) in pending {
+            self.call_hook("__mb_details_toggled", (id, was_open));
+        }
         true
     }
 
@@ -355,7 +349,7 @@ impl JsRuntime {
         let key_str: Option<String> = key.map(|s| s.to_string());
         let is_keyboard = key.is_some();
         let prevented: bool = self.in_input_scope(|| {
-            self.context.with(|ctx| {
+            self.with_page(|ctx| {
                 let dispatcher: Function<'_> = match ctx.globals().get("__mb_dispatch_chain") {
                     Ok(f) => f,
                     Err(_) => return false,

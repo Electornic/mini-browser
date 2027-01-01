@@ -28,6 +28,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::mpsc;
+use std::time::Instant;
 
 use rquickjs::{
     Ctx, Exception, Result,
@@ -56,15 +57,22 @@ impl Requests {
         !self.inflight.is_empty()
     }
 
-    /// The finished requests: all of them, waiting, in the order they were
-    /// made (`wait`) — or the ones already in, in the order they finished.
-    pub(super) fn take_finished(&mut self, wait: bool) -> Vec<(u32, Answer)> {
+    /// The finished requests: all of them, in the order they were made, as
+    /// far as they come before `until` — or the ones already in, in the order
+    /// they finished.
+    pub(super) fn take_finished(&mut self, until: Option<Instant>) -> Vec<(u32, Answer)> {
         let gone = || Err(net::NetworkError::Io("request worker went away".into()));
         let mut done = Vec::new();
-        if wait {
+        if let Some(until) = until {
+            let mut out = VecDeque::new();
             while let Some((id, receiver)) = self.inflight.pop_front() {
-                done.push((id, receiver.recv().unwrap_or_else(|_| gone())));
+                match receiver.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                    Ok(answer) => done.push((id, answer)),
+                    Err(mpsc::RecvTimeoutError::Timeout) => out.push_back((id, receiver)),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => done.push((id, gone())),
+                }
             }
+            self.inflight = out;
         } else {
             self.inflight
                 .retain(|(id, receiver)| match receiver.try_recv() {

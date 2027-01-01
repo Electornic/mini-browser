@@ -30,6 +30,12 @@
 - `window.name` 과 `window.closed` 는 브라우저처럼 접근자다. 스크립트 맨 위의 `var name = {…}` 은 `"[object Object]"` 가 되고, `var closed = …` 는 조용히 버려진다. Chrome 도 그렇다.
 - 이 모듈은 커스텀 요소 다음에 등록된다. iframe 의 `contentWindow` 대역을 거기서 만들기 때문이다. DOM 을 바꾸는 메서드는 두지 않는다.
 
+### 끝나지 않는 스크립트는 멈춘다 (전수 점검 1번·B5, 2027-01-01)
+- 상한은 모두 `js/limits.rs` 에 있다. 한 번의 실행(스크립트·리스너·타이머 콜백·마이크로태스크 체크포인트 하나)은 10초, 한 번 멈춘 페이지는 그 뒤로 2초. 쉬지 않고 이어지는 실행은 그 6배. 문서의 JS 메모리는 1GB(DOM 과 캔버스가 든 것은 안 센다). 멈추면 콘솔에 `[mb] … was stopped` 한 줄.
+- "실행"은 `survey::enter_script` 에서 시작한다. 페이지의 콜백을 부르는 새 자리는 `__mb_survey.enter`/`leave` 사이에서 부를 것 — 안 그러면 20ms 쉼이 없는 동안을 한 실행으로 센다.
+- **멈춤은 잡히지 않는 예외라서 `finally` 가 안 돈다. 부트스트랩 JS 의 것도.** 페이지의 콜백을 부르는 부트 스크립트는 `__mb_stops` 를 쓴다: `finally` 대신 `always(run, done)`(이벤트의 전달 중 표시, 필터, `MessagePort`, `decode()`), 여럿을 차례로 부르면 `each(list, visit)`(멈춘 것 뒤의 나머지는 작업으로 이어 간다 — 커스텀 요소 반응, `MutationObserver`), 호출 하나보다 오래 남는 목록은 `onStop(fn)`(타이머·rAF 의 남은 차례, `inProgress`, 커스텀 요소의 `defining`·만드는 중 스택). 부트가 끝나면 전역에서 치우므로 부팅 때 잡아 둘 것 — 페이지가 여기에 끝나지 않는 함수를 넣으면 되돌리는 일이 안 끝난다. 페이지의 스크립트로 들어가는 길은 모두 `JsRuntime::with_page` 이고, 멈춘 호출이 돌아온 그 자리에서 한 번 돈다(`after_a_stop`). `context.with` 를 바로 부르면 멈춘 실행의 시간이 다음 스크립트에 남는다. 멈춘 `setInterval` 은 다시 안 돈다.
+- 다운로드를 기다리는 모드(에이전트·probe·테스트)도 큐를 한 번 비우는 동안 네트워크를 5초, 답 64번까지만 기다린다(`limits::Patience`). 답마다 다시 묻는 페이지나 답을 안 주는 서버가 호출을 붙들지 않게. 남은 요청은 그대로 두고 다음 프레임이 받는다.
+
 ### 떼어 낸 노드는 살아 있다 (호환성 4차 2a-keep)
 - `removeChild`·`remove()`·`replaceChild`·`replaceWith`·`textContent =` 는 노드를 **떼어 놓기만** 한다(부모 없음, 슬롯은 살아 있음 — 스크립트가 다시 넣을 수 있다. jQuery `buildFragment` 가 그렇게 씀). 6차 1c(D11)부터 `innerHTML =` 의 옛 자식도 떼어 내기(전엔 tombstone — 리스너도 함께 지웠다; 이제 리스너는 노드와 남는다). 떼어 낸 서브트리는 문서가 바뀔 때까지 아레나에 남는다(GC 없음) — 메모리는 문서당 노드 상한 `dom::MAX_DOM_NODES`(200만 슬롯, NodeId 를 다시 쓰지 않으므로 해제된 슬롯도 셈)이 지킨다. 노드를 만드는 새 스크립트 진입점은 `NodeQuota::check`(`js/element.rs`)를 먼저 지날 것 — 넘으면 `QuotaExceededError` + 문서당 콘솔 한 줄. 주석·조각(`DocumentFragment`)·`<template>` 내용도 아레나 노드다(6차 1a·1b): 조각과 템플릿 내용은 부모 없는 뿌리지만 `roots()` 에 안 들어간다. 스타일·레이아웃·에이전트 색인은 `roots()` 에서만 걸으니 떼어 낸 노드는 그려지지도 관찰되지도 않는다 — 노드를 찾는 새 걸음을 만들면 아레나를 훑지 말고 루트에서 걸을 것. 다시 붙이는 길은 늘 `check_insert`(R3)를 지난다.
 - 이벤트 경로(4차 2a·2a-cap): 연결된 노드는 `… → <html> → document → window`(엔진 입력도), 캡처(조상, 루트 먼저) → 대상(캡처 먼저) → 버블. 비버블 이벤트도 Rust 가 전체 경로를 넘긴다(캡처용). `add/removeEventListener` 정의는 `event.rs` 한 곳(요소·document·window 에 복사). 디스패치는 `event.rs` 의 `runPath` 하나 — 새 이벤트 종류를 쏠 때 따로 리스너를 부르지 말고 `__mb_dispatch_chain`/`__mb_dispatch_global`/`dispatchEvent` 를 쓸 것.

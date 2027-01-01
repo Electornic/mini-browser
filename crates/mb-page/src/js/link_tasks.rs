@@ -27,7 +27,7 @@ impl JsRuntime {
     }
 
     fn settle_link(&self, node: u32, ok: bool) {
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             if let Ok(settled) = ctx.globals().get::<_, Function<'_>>("__mb_link_settled") {
                 let _ = crate::js::survey_hooks::keep_stop(&ctx, settled.call::<_, ()>((node, ok)));
             }
