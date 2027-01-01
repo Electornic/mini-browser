@@ -4,7 +4,7 @@
 // `state.rs`; 4.8e flips callers over and deletes the boa tree.
 //
 // Single-threaded throughout: `Runtime` and `Context` are `!Send` and
-// every JS interaction flows through `context.with(|ctx| ...)`. Native
+// every JS interaction flows through `with_page(|ctx| ...)`. Native
 // callbacks capture `Rc<RefCell<...>>` host state (DOM, listener map,
 // shared location buffer) — same pattern boa used.
 
@@ -752,8 +752,7 @@ impl JsRuntime {
             );
         }
         let observers = self.mutations.clone();
-        self.context
-            .with(|ctx| mutation::schedule(&ctx, &observers));
+        self.with_page(|ctx| mutation::schedule(&ctx, &observers));
     }
 
     /// Custom element upgrades and `connectedCallback`s for subtrees the
@@ -763,7 +762,7 @@ impl JsRuntime {
             return;
         }
         let ids: Vec<u32> = roots.iter().map(|id| id.raw()).collect();
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             if let Ok(settle) = ctx
                 .globals()
                 .get::<_, rquickjs::Function<'_>>("__mb_ce_settle_inserted")
@@ -824,7 +823,7 @@ impl JsRuntime {
     /// a delivery in the last frame (whose callback may have changed a
     /// size): the host should run another frame.
     pub fn has_pending_resize_observations(&self) -> bool {
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             let f: Function<'_> = ctx.globals().get("__mb_ro_pending").ok()?;
             f.call::<_, bool>(()).ok()
         }) == Some(true)
@@ -842,7 +841,7 @@ impl JsRuntime {
         name: &str,
         args: A,
     ) {
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             if let Ok(hook) = ctx.globals().get::<_, Function<'_>>(name) {
                 let _ = crate::js::survey_hooks::keep_stop(&ctx, hook.call::<_, ()>(args));
             }
@@ -857,7 +856,7 @@ impl JsRuntime {
     /// Earliest pending `setTimeout`/`setInterval` deadline on the engine
     /// clock, `None` when no timer is queued.
     pub fn next_timer_deadline(&self) -> Option<u64> {
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             let f: Function<'_> = ctx.globals().get("__mb_next_deadline").ok()?;
             let deadline: f64 = f.call(()).ok()?;
             (deadline >= 0.0).then_some(deadline as u64)
@@ -867,7 +866,7 @@ impl JsRuntime {
     /// Node ids with at least one live listener for `event_type`
     /// (`addEventListener` or an `on*` property), in ascending id order.
     pub fn nodes_with_listener(&self, event_type: &str) -> Vec<NodeId> {
-        let mut ids: Vec<NodeId> = self.context.with(|ctx| {
+        let mut ids: Vec<NodeId> = self.with_page(|ctx| {
             let Ok(f) = ctx.globals().get::<_, Function<'_>>("__mb_listener_nodes") else {
                 return Vec::new();
             };
@@ -896,7 +895,7 @@ impl JsRuntime {
         let events: Vec<String> = handlers.iter().map(|h| h.event.clone()).collect();
         let bodies: Vec<String> = handlers.iter().map(|h| h.source.clone()).collect();
         let on_window: Vec<bool> = handlers.iter().map(|h| h.on_window).collect();
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             let installer: Function<'_> = match ctx.eval(INLINE_HANDLERS_BOOT) {
                 Ok(f) => f,
                 Err(err) => {
@@ -1077,7 +1076,7 @@ impl JsRuntime {
 
     /// Whether anything did.
     pub(super) fn arrive_if_due(&mut self) -> bool {
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             let hook = ctx
                 .globals()
                 .get::<_, Function<'_>>("__mb_history_arrive")
@@ -1096,7 +1095,7 @@ impl JsRuntime {
     /// Whether `delta` steps of same-document history exist (entries made
     /// by `pushState` or fragment navigation in this document).
     pub fn can_traverse_history(&self, delta: i32) -> bool {
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             ctx.globals()
                 .get::<_, Function<'_>>("__mb_history_can_traverse")
                 .and_then(|hook| hook.call::<_, bool>((delta,)))
@@ -1109,7 +1108,7 @@ impl JsRuntime {
     /// (its timers after). False if there is no such entry — the caller
     /// then leaves the document instead.
     pub fn traverse_history(&mut self, delta: i32) -> bool {
-        let moved = self.context.with(|ctx| {
+        let moved = self.with_page(|ctx| {
             ctx.globals()
                 .get::<_, Function<'_>>("__mb_history_traverse")
                 .and_then(|hook| hook.call::<_, bool>((delta,)))

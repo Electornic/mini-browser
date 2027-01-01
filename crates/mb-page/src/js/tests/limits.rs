@@ -63,6 +63,9 @@ fn what_was_to_run_after_a_stopped_callback_still_does() {
          customElements.define('x-c', class extends HTMLElement { connectedCallback() { spin(); } });",
         "new MutationObserver(spin).observe(b, { attributes: true }); \
          new MutationObserver(function () { after++; }).observe(b, { attributes: true }); b.title = 'x';",
+        "var s = document.createElement('script'); \
+         s.src = 'data:text/javascript,for (var k = 0; k < 1e5; k++) {} after++;'; \
+         b.appendChild(s); setTimeout(spin, 0);",
         "/(a+)+$/.exec('a'.repeat(40) + 'b'); ",
     ];
     for source in endless {

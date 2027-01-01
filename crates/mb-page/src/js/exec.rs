@@ -125,7 +125,7 @@ impl JsRuntime {
         let previous = self.current_script.replace(None);
         let document_url = self.location_url.borrow().clone();
         survey::enter_script(script.label());
-        let outcome = self.context.with(|ctx| {
+        let outcome = self.with_page(|ctx| {
             let promise = match script {
                 ModuleScript::External { body: None, .. } => return Err(None),
                 ModuleScript::External {
@@ -190,14 +190,14 @@ impl JsRuntime {
     /// map (compat round 5 3d).
     pub(crate) fn register_import_map(&self, text: &str) {
         let document_url = self.location_url.borrow().clone();
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             modules::register_import_map(&ctx, &self.modules, text, &document_url);
         });
     }
 
     /// Fire `load` (`ok`) or `error` at a script element, then drain.
     pub(crate) fn settle_script(&mut self, node: NodeId, ok: bool) {
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             if let Ok(settled) = ctx.globals().get::<_, Function<'_>>("__mb_script_settled") {
                 let _ = crate::js::survey_hooks::keep_stop(
                     &ctx,
@@ -212,6 +212,14 @@ impl JsRuntime {
     fn waits_until(&self) -> Option<Instant> {
         let waits = self.wait_for_downloads.get();
         waits.then(|| self.patience.until()).flatten()
+    }
+
+    /// Every call into the page's scripts: what one that was stopped left
+    /// half done is put right before anything else runs.
+    pub(super) fn with_page<R>(&self, call: impl FnOnce(rquickjs::Ctx<'_>) -> R) -> R {
+        let result = self.context.with(call);
+        self.after_a_stop();
+        result
     }
 
     /// Put right what a stopped script left as it was (`limits.rs`): none of
@@ -240,7 +248,7 @@ impl JsRuntime {
         }
         for (id, answer) in finished {
             let (response, error) = requests::settle_args(answer);
-            self.context.with(|ctx| {
+            self.with_page(|ctx| {
                 if let Ok(settle) = ctx.globals().get::<_, Function<'_>>("__mb_net_settle") {
                     let _ = crate::js::survey_hooks::keep_stop(
                         &ctx,
@@ -305,7 +313,7 @@ impl JsRuntime {
                     }
                 };
                 if !ok || task.external {
-                    self.context.with(|ctx| {
+                    self.with_page(|ctx| {
                         if let Ok(settled) =
                             ctx.globals().get::<_, Function<'_>>("__mb_script_settled")
                         {
@@ -348,7 +356,7 @@ impl JsRuntime {
                     }
                 }
             }
-            self.context.with(|ctx| {
+            self.with_page(|ctx| {
                 if let Ok(settled) = ctx.globals().get::<_, Function<'_>>("__mb_script_settled") {
                     let _ = crate::js::survey_hooks::keep_stop(
                         &ctx,
@@ -380,7 +388,7 @@ impl JsRuntime {
             let Some(task) = self.images.borrow_mut().next_event() else {
                 break;
             };
-            self.context.with(|ctx| {
+            self.with_page(|ctx| {
                 let globals = ctx.globals();
                 let _ = match task {
                     images::ImageTask::Settled {
@@ -415,7 +423,7 @@ impl JsRuntime {
         source: &str,
         options: EvalOptions,
     ) -> Result<String, CaughtMessage> {
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             let value: Value = ctx
                 .eval_with_options::<Value, _>(source.as_bytes().to_vec(), options)
                 .catch(&ctx)
@@ -474,7 +482,7 @@ impl JsRuntime {
                     // A job that ended in an exception nothing could catch
                     // (`MB_JS_STOP_AT_CHECK`): its "Uncaught" line says
                     // where.
-                    let caught = self.context.with(|ctx| {
+                    let caught = self.with_page(|ctx| {
                         format_caught_error(CaughtError::from_error(
                             &ctx,
                             rquickjs::Error::Exception,
@@ -531,7 +539,7 @@ impl JsRuntime {
         if changed.is_empty() {
             return false;
         }
-        self.context.with(|ctx| {
+        self.with_page(|ctx| {
             if let Ok(fire) = ctx.globals().get::<_, Function<'_>>("__mb_fire_slotchange") {
                 for slot in &changed {
                     let _ = crate::js::survey_hooks::keep_stop(&ctx, fire.call::<_, ()>((*slot,)));
@@ -577,7 +585,6 @@ impl JsRuntime {
         let mut iterations = 0;
         loop {
             self.report_kept_stops();
-            self.after_a_stop();
             // (Counted or not: 1,024 turns of a slow timer are half an hour.)
             if iterations > 0 && started.elapsed() > MAX_DRAIN {
                 page_log!("[jobs] gave up draining after {MAX_DRAIN:?}");
@@ -603,7 +610,7 @@ impl JsRuntime {
                 continue;
             }
             // Then any due timers.
-            let timers_fired: u32 = match self.context.with(|ctx| {
+            let timers_fired: u32 = match self.with_page(|ctx| {
                 let runner: Function<'_> = match ctx.globals().get("__mb_run_timers") {
                     Ok(f) => f,
                     Err(_) => return Ok(0),
@@ -652,7 +659,7 @@ impl JsRuntime {
     /// drain after the snapshot completes.
     pub fn run_animation_frame_callbacks(&mut self) {
         let timestamp = self.clock.now_ms() as f64;
-        let failed = self.context.with(|ctx| {
+        let failed = self.with_page(|ctx| {
             let runner: Function<'_> = match ctx.globals().get("__mb_run_raf") {
                 Ok(f) => f,
                 Err(_) => return None,
