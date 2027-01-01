@@ -136,6 +136,38 @@ fn is_valid_custom_element_name(name: &str) -> bool {
 pub struct ElementData {
     pub tag_name: String,
     pub attributes: AttrMap,
+    /// A script gave this `<input type=password>` another type
+    /// ([`Self::is_secret`]). A copy of it has this too.
+    pub was_password: bool,
+}
+
+impl ElementData {
+    pub fn new(tag_name: impl Into<String>, attributes: AttrMap) -> Self {
+        Self {
+            tag_name: tag_name.into(),
+            attributes,
+            was_password: false,
+        }
+    }
+
+    fn is_password(&self) -> bool {
+        let is = |t: &String| t.trim().eq_ignore_ascii_case("password");
+        self.tag_name == "input" && self.attributes.get("type").is_some_and(is)
+    }
+
+    /// What is in this field is a password: it is a password field, or was
+    /// one before a "show password" button made it a plain one. The page
+    /// shows the value then, and that is for the person's eyes alone.
+    pub fn is_secret(&self) -> bool {
+        self.was_password || self.is_password()
+    }
+
+    /// Call before a script changes or removes the attribute `name`.
+    pub fn before_attribute(&mut self, name: &str) {
+        if name == "type" && self.is_password() {
+            self.was_password = true;
+        }
+    }
 }
 
 // One slot in the arena. Children are NodeIds rather than nested NodeData so
@@ -635,10 +667,7 @@ impl Document {
 
     pub fn create_element(&mut self, tag_name: impl Into<String>, attributes: AttrMap) -> NodeId {
         self.alloc(NodeData {
-            node_type: NodeType::Element(ElementData {
-                tag_name: tag_name.into(),
-                attributes,
-            }),
+            node_type: NodeType::Element(ElementData::new(tag_name, attributes)),
             parent: None,
             children: Vec::new(),
         })
@@ -831,6 +860,16 @@ impl Document {
             NodeType::Element(e) => Some(e),
             NodeType::Text(_) | NodeType::Comment(_) | NodeType::DocumentFragment => None,
         }
+    }
+
+    /// Every element there is, in no order of the page's: detached ones and
+    /// those in shadow roots too.
+    pub fn elements(&self) -> impl Iterator<Item = &ElementData> {
+        let nodes = self.nodes.iter().flatten();
+        nodes.filter_map(|node| match &node.node_type {
+            NodeType::Element(element) => Some(element),
+            _ => None,
+        })
     }
 
     pub fn element_data_mut(&mut self, id: NodeId) -> Option<&mut ElementData> {

@@ -3,10 +3,11 @@
 
 use std::fmt::{self, Write as _};
 
-use mb_page::dom::{Document, NodeId, NodeType};
+use mb_page::dom::{Document, ElementData, NodeId, NodeType};
 use mb_page::js::{ConsoleMessage, DialogRecord};
 use mb_page::layout::{LayoutBox, Rect};
 use mb_page::net::Url;
+use mb_page::state::Session;
 
 use crate::frames::{FrameObservation, id_text};
 use crate::index::DomIndex;
@@ -23,6 +24,8 @@ pub struct ObserveInput<'a> {
     pub document: &'a Document,
     pub layout_root: &'a LayoutBox,
     pub url: Option<&'a Url>,
+    /// Hides what came out of a password field in addresses.
+    pub session: &'a Session,
     pub scroll_y: f32,
     /// The scrollable height — `DocumentView::document_height`, the same
     /// value the scroll limit uses (step 1q).
@@ -426,7 +429,9 @@ pub fn observe(input: &ObserveInput<'_>, options: &ObserveOptions) -> Observatio
     let end = (start + options.max_elements).min(scoped.len());
     let elements = scoped[start..end]
         .iter()
-        .map(|&(id, role, rect)| describe_element(&index, input.url, id, role, rect))
+        .map(|&(id, role, rect)| {
+            describe_element(&index, (input.url, input.session), id, role, rect)
+        })
         .collect();
     let next_cursor = (end < scoped.len()).then_some(end);
 
@@ -437,7 +442,9 @@ pub fn observe(input: &ObserveInput<'_>, options: &ObserveOptions) -> Observatio
     };
 
     Observation {
-        url: input.url.map(|u| u.to_string()),
+        url: input
+            .url
+            .map(|u| input.session.hide_secrets(&u.to_string())),
         origin: input.url.map(origin_of),
         settled: input.settled,
         scroll_y: input.scroll_y,
@@ -521,13 +528,13 @@ fn is_inside_hidden_or_inert(index: &DomIndex<'_>, id: NodeId) -> bool {
 
 fn describe_element(
     index: &DomIndex<'_>,
-    page_url: Option<&Url>,
+    page: (Option<&Url>, &Session),
     id: NodeId,
     role: Role,
     rect: Rect,
 ) -> ElementObservation {
     let mut flags = Vec::new();
-    let is_password = index.tag(id) == Some("input") && input_type(index, id) == "password";
+    let is_password = index.element(id).is_some_and(ElementData::is_secret);
     if is_password {
         flags.push(Flag::Password);
     }
@@ -542,13 +549,13 @@ fn describe_element(
     if role == Role::Link
         && let Some(raw) = index.attr(id, "href")
     {
-        let (shown, other_origin) = display_target(page_url, raw);
+        let (shown, other_origin) = display_target(page, raw);
         href = Some(shown);
         if other_origin {
             flags.push(Flag::OtherOrigin);
         }
     }
-    if let Some(submit) = submit_flag(index, page_url, id) {
+    if let Some(submit) = submit_flag(index, page, id) {
         flags.push(submit);
     }
 
@@ -618,7 +625,11 @@ fn element_value(
     }
 }
 
-fn submit_flag(index: &DomIndex<'_>, page_url: Option<&Url>, id: NodeId) -> Option<Flag> {
+fn submit_flag(
+    index: &DomIndex<'_>,
+    (page_url, session): (Option<&Url>, &Session),
+    id: NodeId,
+) -> Option<Flag> {
     let submits = match index.tag(id)? {
         "button" => !matches!(input_type(index, id).as_str(), "button" | "reset"),
         "input" => matches!(input_type(index, id).as_str(), "submit" | "image"),
@@ -649,11 +660,11 @@ fn submit_flag(index: &DomIndex<'_>, page_url: Option<&Url>, id: NodeId) -> Opti
     let action = index.attr(form, "action").unwrap_or("");
     let (target, other_origin) = if action.trim().is_empty() {
         match page_url {
-            Some(url) => (unquoted_url_text(&url.path), false),
+            Some(url) => (unquoted_url_text(&session.hide_secrets(&url.path)), false),
             None => (String::new(), false),
         }
     } else {
-        display_target(page_url, action)
+        display_target((page_url, session), action)
     };
     Some(Flag::Submits {
         risky: method != "GET" || other_origin,
@@ -663,20 +674,19 @@ fn submit_flag(index: &DomIndex<'_>, page_url: Option<&Url>, id: NodeId) -> Opti
 }
 
 /// (how to show the target, whether it leaves the current origin).
-fn display_target(page_url: Option<&Url>, raw: &str) -> (String, bool) {
+fn display_target((page_url, session): (Option<&Url>, &Session), raw: &str) -> (String, bool) {
+    let shown = |url: &str| unquoted_url_text(&session.hide_secrets(url));
     let resolved = match page_url {
         Some(base) => base.resolve(raw).ok(),
         None => Url::parse(raw).ok(),
     };
     match (resolved, page_url) {
-        (Some(target), Some(base)) if same_origin(&target, base) => {
-            (unquoted_url_text(&target.path), false)
-        }
-        (Some(target), Some(_)) => (unquoted_url_text(&target.to_string()), true),
-        (Some(target), None) => (unquoted_url_text(&target.to_string()), false),
+        (Some(target), Some(base)) if same_origin(&target, base) => (shown(&target.path), false),
+        (Some(target), Some(_)) => (shown(&target.to_string()), true),
+        (Some(target), None) => (shown(&target.to_string()), false),
         // Unresolvable (javascript:, mailto:, garbage): show the raw text,
         // quoted, since it's page-authored and not URL-encoded.
-        (None, _) => (quote(raw), false),
+        (None, _) => (quote(&session.hide_secrets(raw)), false),
     }
 }
 

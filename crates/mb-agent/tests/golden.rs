@@ -45,6 +45,7 @@ fn observe_source(name: &str, source: &str, scroll_y: f32, options: ObserveOptio
     let url = Url::parse(&format!("http://localhost:8000/{name}")).unwrap();
     observe(
         &ObserveInput {
+            session: &Default::default(),
             document: &document,
             layout_root: &view.layout_root,
             url: Some(&url),

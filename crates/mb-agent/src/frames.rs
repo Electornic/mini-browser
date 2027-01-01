@@ -227,6 +227,7 @@ fn fill(
             document: &document,
             layout_root: &view.layout_root,
             url: page.current_url.as_ref(),
+            session: page.session(),
             scroll_y: top,
             document_height: view.document_height,
             viewport_width: page.viewport().0,
@@ -251,7 +252,7 @@ fn fill(
             cursor: 0,
         },
     );
-    seen.url = page.current_url.as_ref().map(|u| u.to_string());
+    seen.url = inside.url;
     seen.origin = page.current_url.as_ref().map(origin_of);
     seen.scroll_y = page.scroll_offset;
     seen.document_height = view.document_height;

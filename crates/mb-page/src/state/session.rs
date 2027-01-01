@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell, RefMut};
 use std::{rc::Rc, sync::Arc};
 
-use super::{TabOwner, policy::AgentPolicy};
+use super::{TabOwner, policy::AgentPolicy, secret_params::SecretParams};
 use crate::js::{SharedCookieJar, wake::WakeSlot, windows::Windows};
 use crate::page_log::Quiet;
 
@@ -36,6 +36,8 @@ struct Shared {
     /// An agent may read this program's stderr: nothing of the person's tabs
     /// goes there.
     private: Cell<bool>,
+    /// What went out of a password field in an address, in any tab.
+    secret_params: SecretParams,
 }
 
 impl Default for Shared {
@@ -50,6 +52,7 @@ impl Default for Shared {
             agent_policy: RefCell::default(),
             person_tabs: Cell::default(),
             private: Cell::default(),
+            secret_params: SecretParams::default(),
         }
     }
 }
@@ -90,6 +93,16 @@ impl Session {
     /// While the answer lives, a page of `owner` runs.
     pub(super) fn quiet_for(&self, owner: TabOwner) -> Quiet {
         Quiet::when(self.0.private.get() && owner == TabOwner::Person)
+    }
+
+    pub(super) fn secret_params(&self) -> &SecretParams {
+        &self.0.secret_params
+    }
+
+    /// `url` as anything but the address bar may show it: with `•••` for
+    /// what came out of a password field.
+    pub fn hide_secrets(&self, url: &str) -> String {
+        self.0.secret_params.hide(url)
     }
 
     pub(super) fn wake(&self) -> &WakeSlot {

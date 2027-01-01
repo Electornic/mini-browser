@@ -11,6 +11,7 @@ use crate::{
     css::{Color, GradientDirection, GradientKind},
     layout::Rect,
 };
+use std::collections::HashSet;
 
 mod damage;
 mod display_list;
@@ -259,6 +260,23 @@ pub fn walk_commands<'a>(commands: &'a [DisplayCommand], f: &mut impl FnMut(&'a 
         | DisplayCommand::PinGroup(_, inner) = command
         {
             walk_commands(inner, f);
+        }
+    }
+}
+
+/// Paint every text that is one of `secrets` as bullets, as a password field
+/// paints its value.
+pub fn mask_text(commands: &mut [DisplayCommand], secrets: &HashSet<String>) {
+    for command in commands {
+        match command {
+            DisplayCommand::Text(text) if secrets.contains(&text.text) => {
+                text.text = "•".repeat(text.text.chars().count());
+            }
+            DisplayCommand::TransformGroup(_, inner)
+            | DisplayCommand::ClipGroup(_, inner)
+            | DisplayCommand::ScrollGroup(_, inner)
+            | DisplayCommand::PinGroup(_, inner) => mask_text(inner, secrets),
+            _ => {}
         }
     }
 }

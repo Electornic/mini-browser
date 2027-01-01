@@ -684,10 +684,10 @@ fn pseudo_box(
         };
         let (mut leaf_values, node_type) = match segment {
             Segment::Text(text) => leaf(NodeType::Text(text)),
-            Segment::Image(url) => leaf(NodeType::Element(crate::dom::ElementData {
-                tag_name: "img".into(),
-                attributes: [("src".to_string(), url)].into_iter().collect(),
-            })),
+            Segment::Image(url) => leaf(NodeType::Element(crate::dom::ElementData::new(
+                "img",
+                [("src".to_string(), url)].into_iter().collect(),
+            ))),
         };
         // An image's natural size isn't known to layout (the `<img>` path
         // uses its attributes or 200×150): a generated image — an icon in
@@ -712,10 +712,10 @@ fn pseudo_box(
     }
     Some(StyledNode {
         node_id,
-        node_type: NodeType::Element(crate::dom::ElementData {
-            tag_name: pseudo.tag().into(),
-            attributes: Default::default(),
-        }),
+        node_type: NodeType::Element(crate::dom::ElementData::new(
+            pseudo.tag(),
+            Default::default(),
+        )),
         specified_values: values,
         children,
         contents_ancestors: Vec::new(),

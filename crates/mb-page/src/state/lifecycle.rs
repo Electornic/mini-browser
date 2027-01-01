@@ -17,6 +17,7 @@ use crate::{
 use super::frames::{Destination, FrameNavigation};
 use super::new_tabs::{Load, TabRequest};
 use super::policy::{ApproveMode, GatedKind, HopGuard, PolicyDecision};
+use super::secret_params::secrets_of;
 use super::typed_address::with_scheme;
 use super::{
     BrowserState, HistoryEntry, MovedBy, PendingKind, PendingNavigation, build_form_submit_url,
@@ -146,6 +147,11 @@ impl BrowserState {
                 .map(|s| s.to_ascii_lowercase())
                 .unwrap_or_else(|| "get".to_string());
             let data = collect_form_data(&document, form_id, submitter);
+            // (A server may answer a POST with an address that has them.)
+            let secrets = secrets_of(&document);
+            let sent = data.iter().filter(|(_, value)| secrets.contains(value));
+            let sent = sent.map(|(name, value)| (name.as_str(), value.as_str()));
+            self.session.secret_params().add(sent);
             (action, method, data)
         };
 
@@ -188,6 +194,15 @@ impl BrowserState {
         self.navigate_in(&submit_url, &target);
     }
 
+    // A page's script may have put a password in the address by itself.
+    fn note_secrets_in(&self, url: &net::Url) {
+        if url.path.contains('=') {
+            let secrets = secrets_of(&self.parsed_document.borrow());
+            let params = self.session.secret_params();
+            params.add_from(&url.path, &secrets);
+        }
+    }
+
     fn submit_post(&mut self, action: &str, body: String, target: &str) {
         let Some(url) = self.resolve_or_report(action, "form failed") else {
             return;
@@ -202,6 +217,7 @@ impl BrowserState {
         let Some(url) = self.resolve_or_report(href, "link failed") else {
             return;
         };
+        self.note_secrets_in(&url);
         let request = NavigationRequest::get(url.to_string());
         let to = self.destination(target);
         self.start_navigation(to, GatedKind::Navigate, url, request, "link failed");
@@ -432,6 +448,7 @@ impl BrowserState {
         if !self.address_bar_focused {
             self.address_input = next.to_string();
         }
+        self.note_secrets_in(&next);
         self.current_url = Some(next);
         true
     }

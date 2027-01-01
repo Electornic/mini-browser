@@ -10,6 +10,9 @@
 // A tab shortcut, a press and a release start a new frame's input
 // (`split_frame`): what came before the first two was for the tab in front
 // then, and a click within one slow frame is still a press and a release.
+// So does every key but those that write text: a frame has one order for its
+// keys (Tab, text, Backspace, Enter), whatever theirs was. "kim", Tab and a
+// password within one slow frame put the password after "kim".
 
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
@@ -818,6 +821,69 @@ impl PendingInput {
         }
     }
 
+    /// A key that is no tab shortcut, and the `text` it writes.
+    fn press_key(&mut self, key: &Key, text: &str, repeat: bool, scale: f32) {
+        let cmd_or_ctrl = self.modifiers.super_key() || self.modifiers.control_key();
+        let alt = self.modifiers.alt_key();
+        let pressed: Option<fn(&mut Self) -> &mut bool> = match key {
+            Key::Named(NamedKey::Escape) if !repeat => Some(|p| &mut p.escape_pressed),
+            Key::Named(NamedKey::Enter) if !repeat => Some(|p| &mut p.enter_pressed),
+            // Backspace: minifb used `KeyRepeat::Yes`, so we accept repeats too.
+            Key::Named(NamedKey::Backspace) => Some(|p| &mut p.backspace_pressed),
+            Key::Named(NamedKey::ArrowUp) => Some(|p| &mut p.move_up),
+            Key::Named(NamedKey::ArrowDown) => Some(|p| &mut p.move_down),
+            Key::Named(NamedKey::ArrowLeft) if alt && !repeat => Some(|p| &mut p.back_pressed),
+            Key::Named(NamedKey::ArrowRight) if alt && !repeat => Some(|p| &mut p.forward_pressed),
+            Key::Named(NamedKey::Tab) if !repeat => Some(|p| &mut p.tab_pressed),
+            Key::Named(NamedKey::PageUp) if !repeat => Some(|p| &mut p.page_up_pressed),
+            Key::Named(NamedKey::PageDown) if !repeat => Some(|p| &mut p.page_down_pressed),
+            Key::Character(c) if cmd_or_ctrl && !repeat => match c.as_str() {
+                s if s.eq_ignore_ascii_case("l") => Some(|p| &mut p.focus_address_bar),
+                "[" => Some(|p| &mut p.back_pressed),
+                "]" => Some(|p| &mut p.forward_pressed),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(pressed) = pressed {
+            // Held down on a slow page: no more of them than frames, or they go
+            // on long after it is let go.
+            if repeat && self.ordered && (*pressed(self) || !self.earlier.is_empty()) {
+                return;
+            }
+            // (An Enter that ends a composition is the input method's, which
+            // the frame sees by what came with it.)
+            let ends_composition = key == &Key::Named(NamedKey::Enter) && !self.ime.is_empty();
+            if !ends_composition || self.has_key() {
+                self.split_frame(scale);
+            }
+            self.note_when();
+            *pressed(self) = true;
+            return;
+        }
+
+        // Typed-char accumulation mirrors minifb's `InputCallback::add_char`:
+        // only printable Unicode, and never while a chord modifier is engaged
+        // — nor while the IME is composing (its keys are its own, D8).
+        let writes = !cmd_or_ctrl && !alt && !self.composing;
+        if writes && text.chars().any(|ch| !ch.is_control()) && self.has_key() {
+            self.split_frame(scale);
+        }
+        self.note_when();
+        if writes {
+            self.typed
+                .extend(text.chars().filter(|ch| !ch.is_control()));
+        }
+    }
+
+    /// The input method's: a frame has it before its keys and text.
+    fn push_ime(&mut self, event: ImeEvent, scale: f32) {
+        if !self.typed.is_empty() || self.has_key() {
+            self.split_frame(scale);
+        }
+        self.ime.push(event);
+    }
+
     /// The middle button: a click if it goes up about where it went down, for
     /// what showed then.
     fn press_middle(&mut self, down: bool, scale: f32) {
@@ -902,7 +968,12 @@ impl PendingInput {
             || self.left_held != self.last_left_down
             || self.middle_clicked
             || self.scroll_y != 0.0
-            || self.enter_pressed
+            || self.has_key()
+    }
+
+    /// One of the keys that write no text.
+    fn has_key(&self) -> bool {
+        self.enter_pressed
             || self.backspace_pressed
             || self.focus_address_bar
             || self.back_pressed
@@ -1082,11 +1153,8 @@ where
                         eprintln!("[ime] <redacted> (IME not allowed here)");
                     }
                 }
-                if let Ime::Preedit(text, _) | Ime::Commit(text) = &ime
-                    && !text.is_empty()
-                {
-                    self.pending.note_when();
-                }
+                let scale = self.scale();
+                let has_text = matches!(&ime, Ime::Preedit(t, _) | Ime::Commit(t) if !t.is_empty());
                 match ime {
                     Ime::Enabled => {}
                     Ime::Preedit(text, cursor) => {
@@ -1096,18 +1164,22 @@ where
                             self.stale_commit = None;
                         }
                         self.pending.preedit.clone_from(&text);
-                        self.pending.ime.push(ImeEvent::Preedit(text, cursor));
+                        self.pending
+                            .push_ime(ImeEvent::Preedit(text, cursor), scale);
                     }
                     Ime::Commit(text) => {
                         self.pending.composing = false;
                         if self.stale_commit.take().as_ref() != Some(&text) {
-                            self.pending.ime.push(ImeEvent::Commit(text));
+                            self.pending.push_ime(ImeEvent::Commit(text), scale);
                         }
                     }
                     Ime::Disabled => {
                         self.pending.composing = false;
-                        self.pending.ime.push(ImeEvent::Disabled);
+                        self.pending.push_ime(ImeEvent::Disabled, scale);
                     }
+                }
+                if has_text {
+                    self.pending.note_when();
                 }
                 self.request_redraw();
             }
@@ -1216,8 +1288,6 @@ where
             return;
         }
         let mods = self.pending.modifiers;
-        let cmd_or_ctrl = mods.super_key() || mods.control_key();
-        let alt = mods.alt_key();
         let repeat = event.repeat;
 
         if self.pending.ordered
@@ -1234,50 +1304,14 @@ where
             return;
         }
 
-        self.pending.note_when();
-        match &event.logical_key {
-            Key::Named(NamedKey::Escape) if !repeat && self.escape_quits => {
-                event_loop.exit();
-                return;
-            }
-            Key::Named(NamedKey::Escape) if !repeat => self.pending.escape_pressed = true,
-            Key::Named(NamedKey::Enter) if !repeat => self.pending.enter_pressed = true,
-            // Backspace: minifb used `KeyRepeat::Yes`, so we accept repeats too.
-            Key::Named(NamedKey::Backspace) => self.pending.backspace_pressed = true,
-            Key::Named(NamedKey::ArrowUp) => self.pending.move_up = true,
-            Key::Named(NamedKey::ArrowDown) => self.pending.move_down = true,
-            Key::Named(NamedKey::ArrowLeft) if alt && !repeat => {
-                self.pending.back_pressed = true;
-            }
-            Key::Named(NamedKey::ArrowRight) if alt && !repeat => {
-                self.pending.forward_pressed = true;
-            }
-            Key::Named(NamedKey::Tab) if !repeat => self.pending.tab_pressed = true,
-            Key::Named(NamedKey::PageUp) if !repeat => self.pending.page_up_pressed = true,
-            Key::Named(NamedKey::PageDown) if !repeat => self.pending.page_down_pressed = true,
-            Key::Character(c) if cmd_or_ctrl && !repeat => match c.as_str() {
-                s if s.eq_ignore_ascii_case("l") => self.pending.focus_address_bar = true,
-                "[" => self.pending.back_pressed = true,
-                "]" => self.pending.forward_pressed = true,
-                _ => {}
-            },
-            _ => {}
+        if self.escape_quits && !repeat && event.logical_key == Key::Named(NamedKey::Escape) {
+            event_loop.exit();
+            return;
         }
-
-        // Typed-char accumulation mirrors minifb's `InputCallback::add_char`:
-        // only printable Unicode, and never while a chord modifier is engaged
-        // — nor while the IME is composing (its keys are its own, D8).
-        if !cmd_or_ctrl
-            && !alt
-            && !self.pending.composing
-            && let Some(text) = event.text.as_ref()
-        {
-            for ch in text.chars() {
-                if !ch.is_control() {
-                    self.pending.typed.push(ch);
-                }
-            }
-        }
+        let scale = self.scale();
+        let text = event.text.as_deref().unwrap_or_default();
+        self.pending
+            .press_key(&event.logical_key, text, repeat, scale);
     }
 
     fn redraw(&mut self) -> Result<()> {
@@ -1571,6 +1605,83 @@ mod tests {
         pending.move_pointer(at(3.0), 2.0);
         pending.move_pointer(at(4.0), 2.0);
         assert!(!pending.has_input() && pending.earlier.is_empty());
+    }
+
+    #[test]
+    fn keys_that_came_in_one_slow_frame_keep_their_order() {
+        let mut pending = PendingInput {
+            ordered: true,
+            ..PendingInput::default()
+        };
+        let named = |pending: &mut PendingInput, key, repeat| {
+            pending.press_key(&Key::Named(key), "", repeat, 1.0);
+        };
+        let write = |pending: &mut PendingInput, text: &str| {
+            for ch in text.chars().map(String::from) {
+                pending.press_key(&Key::Character(ch.as_str().into()), &ch, false, 1.0);
+            }
+        };
+        let frames = |pending: &mut PendingInput| {
+            let mut seen = Vec::new();
+            loop {
+                let input = pending.next_input(1.0);
+                let keys = [
+                    (input.tab_pressed, "<tab>"),
+                    (input.backspace_pressed, "<back>"),
+                    (input.enter_pressed, "<enter>"),
+                ];
+                let ime = input.ime.iter().map(|event| match event {
+                    ImeEvent::Preedit(text, _) => format!("({text})"),
+                    ImeEvent::Commit(text) => format!("[{text}]"),
+                    ImeEvent::Disabled => "off".into(),
+                });
+                let keys = keys.into_iter().filter(|(on, _)| *on).map(|(_, key)| key);
+                let typed = input.typed.clone();
+                seen.push(
+                    ime.chain([typed])
+                        .chain(keys.map(String::from))
+                        .collect::<String>(),
+                );
+                if !pending.wants_frame() {
+                    return seen;
+                }
+            }
+        };
+        write(&mut pending, "kim");
+        named(&mut pending, NamedKey::Tab, false);
+        write(&mut pending, "hunterr");
+        named(&mut pending, NamedKey::Backspace, false);
+        named(&mut pending, NamedKey::Backspace, false);
+        write(&mut pending, "2");
+        named(&mut pending, NamedKey::Enter, false);
+        assert_eq!(
+            frames(&mut pending),
+            [
+                "kim", "<tab>", "hunterr", "<back>", "<back>", "2", "<enter>"
+            ]
+        );
+
+        // One that is held down makes no queue of frames.
+        write(&mut pending, "a");
+        for repeat in [false, true, true, true] {
+            named(&mut pending, NamedKey::Backspace, repeat);
+        }
+        assert_eq!(frames(&mut pending), ["a", "<back>"]);
+
+        // The input method's text takes its place among them; only the Enter
+        // that came with the end of a composition stays with it.
+        let commit = |text: &str| ImeEvent::Commit(text.into());
+        write(&mut pending, "a");
+        pending.push_ime(ImeEvent::Preedit("가".into(), None), 1.0);
+        pending.push_ime(commit("가"), 1.0);
+        named(&mut pending, NamedKey::Tab, false);
+        pending.push_ime(commit("나"), 1.0);
+        named(&mut pending, NamedKey::Enter, false);
+        pending.push_ime(commit("다"), 1.0);
+        assert_eq!(
+            frames(&mut pending),
+            ["a", "(가)[가]", "<tab>", "[나]<enter>", "[다]"]
+        );
     }
 
     #[test]

@@ -218,7 +218,8 @@ impl BrowserState {
 
     /// An error page about `address`.
     pub(super) fn error_entry(&self, title: &str, message: &str, address: &str) -> HistoryEntry {
-        let (document_html, stylesheet) = error_document(title, message, address.trim());
+        let (document_html, stylesheet) =
+            error_document(title, message, &self.session.hide_secrets(address.trim()));
         HistoryEntry {
             address_input: address.into(),
             document_html,

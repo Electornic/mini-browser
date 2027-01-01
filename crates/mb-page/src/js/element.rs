@@ -468,6 +468,7 @@ pub(super) fn register_element_hooks(
                                     true,
                                 );
                             }
+                            elem.before_attribute(&name);
                             elem.attributes.insert(name.clone(), value.clone())
                         }
                         None => return Err(stale_node(&ctx)),
@@ -517,6 +518,7 @@ pub(super) fn register_element_hooks(
                                 false,
                             );
                         }
+                        elem.before_attribute(&name);
                         elem.attributes.remove(&name)
                     }
                     None => return Err(stale_node(&ctx)),
