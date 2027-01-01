@@ -10,7 +10,7 @@ use super::inline::{
     layout_grid_item, layout_inline_block_node, layout_out_of_flow, measure_inline_block_node,
 };
 use super::{
-    LayoutBox, clamp_width, containing_block_height, in_intrinsic_probe, is_display_none,
+    LayoutBox, containing_block_height, in_intrinsic_probe, is_display_none,
     is_layout_whitespace_text, is_out_of_flow, length_like, length_value, outer_rect,
     shift_layout_subtree,
 };
@@ -289,8 +289,17 @@ pub(super) fn layout_grid_children<'a>(
             .take()
             .filter(|measured| outer_rect(measured).width <= span_width + 0.5);
         let place = place_in_its_area(child, container, Across::Columns);
+        // (What is in one that is stretched goes by the width it gets.)
+        let is_stretched = |measured: &LayoutBox| {
+            place.is_none()
+                && length_like(child, "width").is_none()
+                && outer_rect(measured).width < span_width - 0.01
+        };
         let item = match (measured, place) {
             (None, None) => layout_grid_item(child, target_outer_x, content_y, span_width),
+            (Some(measured), _) if is_stretched(&measured) => {
+                layout_grid_item(child, target_outer_x, content_y, span_width)
+            }
             // (Where it wasn't measured its room is its columns.)
             (measured, _) => {
                 let mut item = match measured {
@@ -302,13 +311,6 @@ pub(super) fn layout_grid_children<'a>(
                 let dx = target_outer_x + place.unwrap_or(0.0) * free - content_x;
                 if dx != 0.0 {
                     shift_layout_subtree(&mut item, dx, 0.0);
-                }
-                if place.is_none() && length_like(child, "width").is_none() {
-                    let edges = outer_rect(&item).width - item.dimensions.content.width;
-                    let target = clamp_width(child, (span_width - edges).max(0.0), span_width);
-                    if item.dimensions.content.width < target {
-                        item.dimensions.content.width = target;
-                    }
                 }
                 item
             }

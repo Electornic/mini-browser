@@ -8881,3 +8881,83 @@ fn what_is_in_a_flex_link_or_button_is_where_it_is_in_its_box() {
         }
     }
 }
+
+#[test]
+fn what_is_in_a_grid_item_goes_by_the_width_its_column_gives_it() {
+    let css = "* { margin: 0 } body { line-height: 20px } .g { display: grid; width: 400px } \
+               .g > * { padding: 5px 10px }";
+    // (Taffy rounds its columns up.)
+    let close = |a: f32, b: f32| (a - b).abs() < 0.6;
+    let center = |r: Rect| r.x + r.width / 2.0;
+    let wide = width_of("Learn more");
+    for (grid, item) in [
+        // Two buttons above each other, as wide as the longer one.
+        (
+            "justify-content: center; text-align: center",
+            "display: inline-block",
+        ),
+        (
+            "justify-content: center",
+            "display: inline-block; text-align: center",
+        ),
+        (
+            "justify-content: center; text-align: center",
+            "display: block",
+        ),
+        ("justify-content: center; text-align: center", ""),
+        (
+            "justify-content: center",
+            "display: flex; justify-content: center",
+        ),
+        (
+            "grid-template-columns: max-content; text-align: center",
+            "display: inline-block",
+        ),
+        (
+            "place-content: end; text-align: center",
+            "display: inline-block",
+        ),
+    ] {
+        let html = format!(
+            "<div class=g style=\"{grid}\"><a id=a style=\"{item}\">Learn more</a>\
+             <a id=b style=\"{item}\">Buy</a></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let [a, b] = ["a", "b"].map(|id| rects(&layout, id)[0]);
+            assert!(
+                close(a.width, wide) && close(b.width, wide),
+                "{html}: {a:?} {b:?}"
+            );
+            assert!(close(a.x, b.x), "{html}: {a:?} {b:?}");
+            let buy = text_x(&layout, "Buy") + width_of("Buy") / 2.0;
+            assert!(close(buy, center(b)), "{html}: {buy} in {b:?}");
+        }
+    }
+    // One that is put somewhere in its column stays as narrow as it is, and so
+    // does a picture.
+    for (html, x, width) in [
+        (
+            "<div class=g style=\"justify-content: start; justify-items: end\"><a>Learn more</a>\
+             <a id=t>Buy</a></div>",
+            10.0 + wide - width_of("Buy"),
+            width_of("Buy"),
+        ),
+        (
+            "<div class=g style=\"justify-content: start\"><a>Learn more</a>\
+             <img id=t width=30 height=10></div>",
+            10.0,
+            30.0,
+        ),
+        (
+            "<div class=g style=\"justify-content: start\"><a>Learn more</a>\
+             <a id=t style=\"width: 30px\">Buy</a></div>",
+            10.0,
+            30.0,
+        ),
+    ] {
+        for layout in both_ways(html, css) {
+            let t = rects(&layout, "t")[0];
+            assert!(close(t.x, x) && close(t.width, width), "{html}: {t:?}");
+        }
+    }
+}
