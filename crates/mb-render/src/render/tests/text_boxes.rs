@@ -34,7 +34,8 @@ fn paints_background_image_from_url() {
             url: resolved,
             width: 2,
             height: 2,
-            pixels: std::sync::Arc::new(vec![0xFF0000, 0x00FF00, 0x0000FF, 0xFFFFFF]),
+            pixels: crate::resource::Pixels::opaque(2, &[0xFF0000, 0x00FF00, 0x0000FF, 0xFFFFFF])
+                .unwrap(),
             access: Default::default(),
         },
     );
@@ -56,8 +57,7 @@ fn paints_background_image_from_url() {
     assert_eq!(image.y, 0.0);
     assert_eq!(image.width, 50.0);
     assert_eq!(image.height, 30.0);
-    assert_eq!(image.source_width, 2);
-    assert_eq!(image.source_height, 2);
+    assert_eq!((image.pixels.width(), image.pixels.height()), (2, 2));
 }
 
 #[test]
@@ -347,7 +347,7 @@ fn sprite_commands(css: &str) -> Vec<DisplayCommand> {
             url: resolved,
             width: 4,
             height: 4,
-            pixels: std::sync::Arc::new(vec![0; 16]),
+            pixels: crate::resource::Pixels::opaque(4, &[0; 16]).unwrap(),
             access: Default::default(),
         },
     );
@@ -438,8 +438,7 @@ fn background_size_scales_sprite() {
 #[test]
 fn background_size_tile_rasterises_at_the_given_scale() {
     // 2×2 source, red top-left pixel, drawn into a 4×4 box at 4×4: the
-    // red pixel covers the top-left 2×2 device pixels. (The top byte is
-    // transparency since compat round 7 3f — 0 is opaque.)
+    // red pixel covers the top-left 2×2 device pixels.
     let mut pixels = vec![0x00_00_00_FF_u32; 4];
     pixels[0] = 0x00_FF_00_00;
     let commands = vec![DisplayCommand::Image(ImageCommand {
@@ -447,9 +446,7 @@ fn background_size_tile_rasterises_at_the_given_scale() {
         y: 0.0,
         width: 4.0,
         height: 4.0,
-        source_width: 2,
-        source_height: 2,
-        pixels: std::sync::Arc::new(pixels),
+        pixels: crate::resource::Pixels::opaque(2, &pixels).unwrap(),
         source_x: 0.0,
         source_y: 0.0,
         tile: Some(crate::layout::Rect {
@@ -507,7 +504,7 @@ fn background_position_emits_image_with_source_offset() {
             url: resolved,
             width: 30,
             height: 30,
-            pixels: std::sync::Arc::new(vec![0; 900]),
+            pixels: crate::resource::Pixels::opaque(30, &[0; 900]).unwrap(),
             access: Default::default(),
         },
     );
@@ -568,7 +565,7 @@ fn hn_votearrow_inline_block_paints_sprite_via_background_shorthand() {
             url: resolved,
             width: 1,
             height: 1,
-            pixels: std::sync::Arc::new(vec![0x808080]),
+            pixels: crate::resource::Pixels::opaque(1, &[0x808080]).unwrap(),
             access: Default::default(),
         },
     );
@@ -647,7 +644,7 @@ fn paints_a_data_url_img_and_a_srcset_pick() {
                 url,
                 width,
                 height: 1,
-                pixels: std::sync::Arc::new(vec![0; width]),
+                pixels: crate::resource::Pixels::opaque(width, &vec![0; width]).unwrap(),
                 access: Default::default(),
             },
         );
@@ -657,10 +654,10 @@ fn paints_a_data_url_img_and_a_srcset_pick() {
         images: &images,
         viewport: Default::default(),
     };
-    let sources: Vec<(usize, usize)> = render::build_display_list(&layout, &ctx)
+    let sources: Vec<(u32, u32)> = render::build_display_list(&layout, &ctx)
         .iter()
         .filter_map(|cmd| match cmd {
-            DisplayCommand::Image(image) => Some((image.source_width, image.source_height)),
+            DisplayCommand::Image(image) => Some((image.pixels.width(), image.pixels.height())),
             _ => None,
         })
         .collect();

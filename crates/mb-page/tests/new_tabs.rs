@@ -938,7 +938,7 @@ fn a_page_can_empty_a_window_again() {
         width: 1,
         height: 1,
         natural: None,
-        pixels: vec![0].into(),
+        pixels: mb_page::resource::Pixels::opaque(1, &[0]).unwrap(),
         access: Default::default(),
     });
     shell.key(TabKey::Nth(1));

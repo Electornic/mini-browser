@@ -10,6 +10,7 @@ use tiny_skia::{FillRule, FilterQuality, Path, Pixmap, PixmapRef, Shader, Spread
 
 use super::path::{CanvasPath, Matrix};
 use super::{Canvas2d, CanvasBitmap, MAX_PATTERN_PIXELS};
+use crate::resource::Pixels;
 
 /// A rectangle as canvas calls give one: x, y, width, height.
 pub type Rect4 = [f64; 4];
@@ -28,32 +29,16 @@ pub struct Source {
 
 #[derive(Debug, Clone)]
 enum SourcePixels {
-    /// A decoded picture (`LoadedImage::pixels`).
-    Picture {
-        pixels: Arc<Vec<u32>>,
-        width: u32,
-        height: u32,
-    },
+    /// A decoded picture.
+    Picture(Pixels),
     Canvas(Arc<CanvasBitmap>),
 }
 
 impl Source {
-    /// `pixels` as [`crate::resource::LoadedImage`] has them. `None` when it
-    /// has no area.
-    pub fn picture(
-        pixels: Arc<Vec<u32>>,
-        (width, height): (usize, usize),
-        size: (f64, f64),
-        clean: bool,
-    ) -> Option<Self> {
-        let raster = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
-        let whole = width > 0 && height > 0 && pixels.len() >= width * height;
-        (whole && size.0 > 0.0 && size.1 > 0.0).then_some(Self {
-            pixels: SourcePixels::Picture {
-                pixels,
-                width: raster.0,
-                height: raster.1,
-            },
+    /// A decoded picture. `None` when it has no area.
+    pub fn picture(pixels: Pixels, size: (f64, f64), clean: bool) -> Option<Self> {
+        (size.0 > 0.0 && size.1 > 0.0).then_some(Self {
+            pixels: SourcePixels::Picture(pixels),
             size,
             clean,
         })
@@ -61,9 +46,8 @@ impl Source {
 
     /// `width` × `height` clear pixels: a canvas nothing was drawn on.
     pub fn clear(width: u32, height: u32) -> Option<Self> {
-        let clear = crate::resource::pack_pixel(0, 0, 0, 0);
         let size = (f64::from(width), f64::from(height));
-        Self::picture(Arc::new(vec![clear]), (1, 1), size, true)
+        Self::picture(Pixels::new(Pixmap::new(1, 1)?), size, true)
     }
 
     pub(super) fn canvas(bitmap: Arc<CanvasBitmap>, clean: bool) -> Self {
@@ -80,7 +64,7 @@ impl Source {
 
     fn raster(&self) -> (u32, u32) {
         match &self.pixels {
-            SourcePixels::Picture { width, height, .. } => (*width, *height),
+            SourcePixels::Picture(pixels) => (pixels.width(), pixels.height()),
             SourcePixels::Canvas(bitmap) => (bitmap.width(), bitmap.height()),
         }
     }
@@ -90,6 +74,7 @@ impl Source {
 #[derive(Debug, Clone)]
 enum Staged {
     Own(Rc<Pixmap>),
+    Picture(Pixels),
     Canvas(Arc<CanvasBitmap>),
 }
 
@@ -97,6 +82,7 @@ impl Staged {
     fn as_ref(&self) -> PixmapRef<'_> {
         match self {
             Staged::Own(pixmap) => (**pixmap).as_ref(),
+            Staged::Picture(pixels) => (**pixels).as_ref(),
             Staged::Canvas(bitmap) => bitmap.pixmap.as_ref(),
         }
     }
@@ -104,6 +90,7 @@ impl Staged {
     fn address(&self) -> usize {
         match self {
             Staged::Own(pixmap) => Rc::as_ptr(pixmap) as usize,
+            Staged::Picture(pixels) => pixels.address(),
             Staged::Canvas(bitmap) => Arc::as_ptr(bitmap) as usize,
         }
     }
@@ -118,15 +105,15 @@ struct Cut {
     halvings: (u32, u32),
 }
 
-/// The most staged pixels kept between calls (64 MB).
+/// The most cut out pixels kept between calls (64 MB).
 const STAGED_PIXELS: usize = 16 * 1024 * 1024;
 
-/// Pictures staged by earlier calls: a page draws the same sprite sheet many
-/// times a frame.
+/// Parts of pictures cut out by earlier calls: a page draws the same sprite
+/// many times a frame.
 #[derive(Debug, Default)]
 pub(super) struct StagedPictures {
     /// The longest unused first.
-    entries: VecDeque<(Arc<Vec<u32>>, Cut, Rc<Pixmap>)>,
+    entries: VecDeque<(Pixels, Cut, Rc<Pixmap>)>,
     pixels: usize,
 }
 
@@ -142,31 +129,25 @@ impl StagedPictures {
             SourcePixels::Canvas(bitmap) => {
                 cut_out(bitmap.pixmap.as_ref(), cut).map(|cut| Staged::Own(Rc::new(cut)))
             }
-            SourcePixels::Picture { pixels, .. } => {
+            SourcePixels::Picture(pixels) if cut == whole => Some(Staged::Picture(pixels.clone())),
+            SourcePixels::Picture(pixels) => {
                 let found = self
                     .entries
                     .iter()
-                    .position(|(of, at, _)| *at == cut && Arc::ptr_eq(of, pixels));
+                    .position(|(of, at, _)| *at == cut && of.is(pixels));
                 if let Some(entry) = found.and_then(|at| self.entries.remove(at)) {
                     let pixmap = entry.2.clone();
                     self.entries.push_back(entry);
                     return Some(Staged::Own(pixmap));
                 }
-                let pixmap = Rc::new(if cut == whole {
-                    premultiplied(pixels, width, height)?
-                } else {
-                    let Staged::Own(all) = self.stage(source, whole)? else {
-                        return None;
-                    };
-                    cut_out((*all).as_ref(), cut)?
-                });
+                let pixmap = Rc::new(cut_out((**pixels).as_ref(), cut)?);
                 self.keep(pixels.clone(), cut, pixmap.clone());
                 Some(Staged::Own(pixmap))
             }
         }
     }
 
-    fn keep(&mut self, of: Arc<Vec<u32>>, cut: Cut, pixmap: Rc<Pixmap>) {
+    fn keep(&mut self, of: Pixels, cut: Cut, pixmap: Rc<Pixmap>) {
         let count = |pixmap: &Pixmap| pixmap.width() as usize * pixmap.height() as usize;
         self.pixels += count(&pixmap);
         self.entries.push_back((of, cut, pixmap));
@@ -177,25 +158,6 @@ impl StagedPictures {
             self.pixels -= count(&old);
         }
     }
-}
-
-/// `0xTTRRGGBB` (flattened on white, TT = 255 − alpha) as premultiplied RGBA
-/// — what `raster::image` stages.
-fn premultiplied(pixels: &[u32], width: u32, height: u32) -> Option<Pixmap> {
-    let mut pixmap = Pixmap::new(width, height)?;
-    for (out, &pixel) in pixmap
-        .data_mut()
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(pixels)
-    {
-        let clear = pixel >> 24;
-        let alpha = 255 - clear;
-        let plain = |shift: u32| ((pixel >> shift) & 0xFF).saturating_sub(clear).min(alpha) as u8;
-        *out = [plain(16), plain(8), plain(0), alpha as u8];
-    }
-    Some(pixmap)
 }
 
 /// `cut` of `source`: each pixel the average of the block it stands for.

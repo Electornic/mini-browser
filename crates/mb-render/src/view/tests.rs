@@ -145,7 +145,7 @@ fn view_with_image(html_source: &str, css_source: &str) -> DocumentView {
         url: url::Url::parse("http://t/a.png").unwrap(),
         width: 2,
         height: 2,
-        pixels: std::sync::Arc::new(vec![0x0000_00ff; 4]),
+        pixels: crate::resource::Pixels::opaque(2, &[0x0000_00ff; 4]).unwrap(),
         access: Default::default(),
     };
     let images = HashMap::from([("http://t/a.png".to_string(), image)]);
@@ -1366,13 +1366,13 @@ fn painting_a_picture_shares_its_pixels() {
     .unwrap();
     let sheet = css::parse("img { width: 10px; height: 10px; }").unwrap();
     let base = url::Url::parse("http://t/").unwrap();
-    let pixels = std::sync::Arc::new(vec![0x0000_00ff; 4]);
+    let pixels = resource::Pixels::opaque(2, &[0x0000_00ff; 4]).unwrap();
     let image = resource::LoadedImage {
         natural: None,
         url: url::Url::parse("http://t/a.png").unwrap(),
         width: 2,
         height: 2,
-        pixels: std::sync::Arc::clone(&pixels),
+        pixels: pixels.clone(),
         access: Default::default(),
     };
     let images = HashMap::from([("http://t/a.png".to_string(), image)]);
@@ -1389,7 +1389,7 @@ fn painting_a_picture_shares_its_pixels() {
     let mut shared = 0;
     render::walk_commands(&view.commands, &mut |c| {
         if let DisplayCommand::Image(image) = c {
-            assert!(std::sync::Arc::ptr_eq(&image.pixels, &pixels));
+            assert!(image.pixels.is(&pixels));
             shared += 1;
         }
     });
@@ -1700,6 +1700,23 @@ fn a_clamped_box_stays_clamped_when_the_layout_falls_back() {
         PartialOutcome::Whole("a change with no boundary above it")
     );
     assert!(partial_view(&page("", ""), &page("", "on"), css).is_partial());
+}
+
+#[test]
+fn a_button_is_no_boundary_whatever_its_display() {
+    // It is on a line, as wide as what is in it.
+    for display in ["flow-root", "flex", "inline-block"] {
+        let css = format!("button {{ display: {display}; overflow: auto; height: 50px }}");
+        let page = |width: u32| {
+            format!(
+                r#"<html><body><button><label style="width: {width}px">a</label></button></body></html>"#
+            )
+        };
+        assert!(
+            !partial_view(&page(20), &page(90), &css).is_partial(),
+            "{display}"
+        );
+    }
 }
 
 #[test]

@@ -584,8 +584,10 @@ fn pictures(commands: &[DisplayCommand]) -> usize {
     let mut count = 0;
     walk_commands(commands, &mut |c| {
         if let DisplayCommand::Image(image) = c {
-            let middle = image.pixels.get(image.pixels.len() / 2);
-            count += usize::from(middle.is_some_and(|p| p & 0x00ff_ffff == 0x00ff_0000));
+            let middle = image
+                .pixels
+                .pixel(image.pixels.width() / 2, image.pixels.height() / 2);
+            count += usize::from(middle.is_some_and(|p| (p.red(), p.green()) == (255, 0)));
         }
     });
     count

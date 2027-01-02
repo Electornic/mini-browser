@@ -522,7 +522,7 @@ fn favicon_paints_in_tab_strip_and_indents_title() {
         url: net::Url::parse("http://example.com/icon.png").unwrap(),
         width: 1,
         height: 1,
-        pixels: std::sync::Arc::new(vec![0xC0FFEE]),
+        pixels: resource::Pixels::opaque(1, &[0xC0FFEE]).unwrap(),
         access: Default::default(),
     });
     let commands = browser.display_list(800, 600, &input::WindowInput::default());
@@ -541,9 +541,8 @@ fn favicon_paints_in_tab_strip_and_indents_title() {
             _ => None,
         })
         .expect("tab favicon Image command");
-    assert_eq!(favicon_cmd.source_width, 1);
-    assert_eq!(favicon_cmd.source_height, 1);
-    assert_eq!(*favicon_cmd.pixels, vec![0xC0FFEE]);
+    let shown = resource::Pixels::opaque(1, &[0xC0FFEE]).unwrap();
+    assert_eq!(favicon_cmd.pixels, shown);
 
     // Tab title shifts right when a favicon is present.
     let tab_title_x = commands

@@ -8,9 +8,9 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use cosmic_text::{Buffer, CacheKey, FontSystem, Metrics, SwashCache, SwashContent};
+use tiny_skia::Pixmap;
 
 use super::CanvasStore;
 use super::PaintSlot;
@@ -23,6 +23,7 @@ use crate::font_system::{
     fonts_key, hold, one_paragraph, right_to_left, shared_font_system, shared_swash_cache,
 };
 use crate::render::raster::text as raster;
+use crate::resource::{Pixels, premultiplied};
 
 /// `ctx.font`, as far as shaping reads it.
 #[derive(Debug, Clone, PartialEq)]
@@ -329,8 +330,7 @@ struct ColorGlyphs {
 }
 
 /// The most pixels [`ColorGlyphs`] holds (32 MB): some 100 different emoji of
-/// the largest size, thousands at a text's. A glyph past it isn't drawn. Well
-/// under what `StagedPictures` keeps, so one line's stay staged together.
+/// the largest size, thousands at a text's. A glyph past it isn't drawn.
 const MAX_GLYPH_PIXELS: usize = 8 * 1_024 * 1_024;
 
 impl Lines {
@@ -557,14 +557,13 @@ impl ColorGlyphs {
             if image.content != SwashContent::Color || width * height > room {
                 return None;
             }
-            let packed = raster::color_glyph_pixels(&image)
-                .map(|p| crate::resource::pack_pixel(p.r, p.g, p.b, p.a));
-            let source = Source::picture(
-                Arc::new(packed.collect()),
-                (width, height),
-                (width as f64, height as f64),
-                true,
-            )?;
+            let mut pixmap = Pixmap::new(image.placement.width, image.placement.height)?;
+            let drawn = pixmap.data_mut().as_chunks_mut::<4>().0.iter_mut();
+            for (out, p) in drawn.zip(raster::color_glyph_pixels(&image)) {
+                *out = premultiplied([p.r, p.g, p.b, p.a]);
+            }
+            let size = (width as f64, height as f64);
+            let source = Source::picture(Pixels::new(pixmap), size, true)?;
             *pixels += width * height;
             let corner = (image.placement.left, image.placement.top);
             Some((source, (f64::from(corner.0), f64::from(corner.1))))

@@ -4,6 +4,7 @@ mod change_log;
 pub use change_log::Opaque;
 mod controls;
 mod shadow;
+mod siblings;
 pub use shadow::SlotMemo;
 
 // Attributes live in a deterministic map so debug output and snapshot-like tests stay stable.
@@ -289,6 +290,8 @@ pub struct Document {
     /// ancestor walk was apple's style-time cost). Not document state:
     /// equal / cloned / defaulted as empty.
     language_memo: LanguageMemo,
+    /// Where the last steps among siblings ended (`siblings.rs`).
+    step_memo: siblings::StepMemo,
     /// `<template>` element → its content `DocumentFragment` (compat round
     /// 6 1b — `ElementData` has no room for it). Filled by the parser and
     /// lazily by [`Self::ensure_template_content`]; follows tombstoning and

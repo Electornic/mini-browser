@@ -4093,12 +4093,14 @@ pub(super) fn is_native_block(node: &StyledNode) -> bool {
     // So is a block child whose floats reach the boxes after it (WPT
     // `wpt-floats`); a flex or grid item keeps its own.
     let block_flow = !matches!(display_value(node), Display::Flex | Display::Grid);
+    // (One with `display: none` makes no box, whatever else it says.)
     !node.children.iter().any(|c| {
-        has_float(c)
-            || has_clear(c)
-            || is_out_of_flow(c)
-            || has_calc_box_property(c)
-            || (block_flow && (super::floats::escape(c) || has_flat_lines(c)))
+        !is_display_none(c)
+            && (has_float(c)
+                || has_clear(c)
+                || is_out_of_flow(c)
+                || has_calc_box_property(c)
+                || (block_flow && (super::floats::escape(c) || has_flat_lines(c))))
     })
 }
 

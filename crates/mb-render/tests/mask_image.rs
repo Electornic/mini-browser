@@ -43,21 +43,22 @@ fn at(pixels: &[u32], x: usize, y: usize) -> u32 {
 /// A `width` × `height` image whose left half is opaque black and right
 /// half fully clear, at `url`.
 fn half_image(url: &str, width: usize, height: usize) -> HashMap<String, resource::LoadedImage> {
-    let pixels: Vec<u32> = (0..width * height)
-        .map(|i| {
-            if i % width < width / 2 {
-                resource::pack_pixel(0, 0, 0, 255)
-            } else {
-                resource::pack_pixel(0, 0, 0, 0)
-            }
-        })
-        .collect();
+    let mut pixels = resource::Pixmap::new(width as u32, height as u32).unwrap();
+    for (i, pixel) in pixels
+        .data_mut()
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        pixel[3] = if i % width < width / 2 { 255 } else { 0 };
+    }
     let image = resource::LoadedImage {
         natural: None,
         url: Url::parse(url).unwrap(),
         width,
         height,
-        pixels: std::sync::Arc::new(pixels),
+        pixels: resource::Pixels::new(pixels),
         access: Default::default(),
     };
     HashMap::from([(url.to_string(), image)])

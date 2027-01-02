@@ -1217,12 +1217,12 @@ fn img_command(layout_box: &LayoutBox, alpha: f32, ctx: &PaintContext) -> Option
     let source = image_source::img_source(&element.attributes, &ctx.viewport)?;
     // A `data:` picture is decoded here (the fetchers speak http(s) only);
     // the rest come from the page's image map, keyed as they were fetched.
-    let (source_width, source_height, pixels) = match image_source::data_image(source.url) {
-        Some(image) => (image.width, image.height, image.pixels),
+    let pixels = match image_source::data_image(source.url) {
+        Some(image) => image.pixels,
         None => {
             let key = image_source::image_key(source.url, ctx.base_url)?;
             let image = ctx.images.get(&key)?;
-            (image.width, image.height, image.pixels.clone())
+            image.pixels.clone()
         }
     };
     let content = layout_box.dimensions.content;
@@ -1231,8 +1231,6 @@ fn img_command(layout_box: &LayoutBox, alpha: f32, ctx: &PaintContext) -> Option
         y: content.y,
         width: content.width,
         height: content.height,
-        source_width,
-        source_height,
         pixels,
         source_x: 0.0,
         source_y: 0.0,
@@ -1316,8 +1314,6 @@ fn background_image_command(
         y: rect.y,
         width: rect.width,
         height: rect.height,
-        source_width: image.width,
-        source_height: image.height,
         pixels: image.pixels.clone(),
         source_x,
         source_y,

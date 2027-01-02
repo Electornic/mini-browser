@@ -14,6 +14,9 @@ pub(super) enum Kind {
     /// The hit test stopped on a box it must pass through, or its path
     /// didn't lead back to the box it named (compat round 4 step 1).
     HitMismatch,
+    /// A view made from the last one isn't the one a whole build makes
+    /// (`steps.rs`).
+    FastMismatch,
 }
 
 #[derive(Clone, Debug)]

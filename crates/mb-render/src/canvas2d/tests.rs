@@ -4,6 +4,7 @@ use super::shadow::Shadow;
 use super::style::{Gradient, GradientShape, parse_color, serialize_color};
 use super::text::{Font, Spacing};
 use super::*;
+use crate::resource::Pixels;
 use std::cell::RefCell;
 
 const RED: Color = Color {
@@ -175,9 +176,11 @@ fn nested_clips_past_the_budget_let_nothing_through() {
 
 /// `width` × `height` opaque pixels, each `color(x, y)`.
 fn picture(width: usize, height: usize, color: impl Fn(usize, usize) -> u32) -> Source {
-    let pixels = (0..width * height).map(|i| color(i % width, i / width));
+    let pixels: Vec<u32> = (0..width * height)
+        .map(|i| color(i % width, i / width))
+        .collect();
     let size = (width as f64, height as f64);
-    Source::picture(Arc::new(pixels.collect()), (width, height), size, true).unwrap()
+    Source::picture(Pixels::opaque(width, &pixels).unwrap(), size, true).unwrap()
 }
 
 #[test]

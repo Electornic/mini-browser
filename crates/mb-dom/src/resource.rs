@@ -19,6 +19,9 @@ impl From<NetworkError> for ResourceError {
     }
 }
 
+use resvg::tiny_skia::IntSize;
+pub use resvg::tiny_skia::Pixmap;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoadedImage {
     pub url: Url,
@@ -29,15 +32,7 @@ pub struct LoadedImage {
     /// down to the raster limit. `None`: the pixel size is the natural size.
     /// Layout reads [`LoadedImage::natural_size`].
     pub natural: Option<(f32, f32)>,
-    /// Row-major `0xTTRRGGBB`: the colour flattened on white in the low 24
-    /// bits, `TT` = 255 − alpha (compat round 7 3f). An opaque pixel is the
-    /// plain `0x00RRGGBB` every reader started with, and a reader that
-    /// ignores the top byte sees the image on a white page; the painter
-    /// recovers the premultiplied colour as `RGB − TT` ([`pixel_alpha`]).
-    /// Shared (compat round 8): a paint hands the same buffer to every
-    /// display command that draws the picture instead of copying it, and a
-    /// view that holds them can be freed on another thread.
-    pub pixels: std::sync::Arc<Vec<u32>>,
+    pub pixels: Pixels,
     pub access: ImageAccess,
 }
 
@@ -60,18 +55,77 @@ impl LoadedImage {
     }
 }
 
-/// A straight-alpha RGBA sample as a [`LoadedImage`] pixel: flattened on
-/// white, transparency in the top byte.
-pub fn pack_pixel(r: u8, g: u8, b: u8, a: u8) -> u32 {
-    let clear = 255 - u32::from(a);
-    // c·a/255 + 255·(1 − a/255), rounded.
-    let flat = |c: u8| (u32::from(c) * u32::from(a) + 255 * clear + 127) / 255;
-    (clear << 24) | (flat(r) << 16) | (flat(g) << 8) | flat(b)
+/// A decoded picture: premultiplied RGBA, as the painter and a canvas draw it,
+/// so neither makes a copy of it first. Shared: every display command that
+/// draws the picture has the same one, on whatever thread it is freed.
+#[derive(Clone)]
+pub struct Pixels(std::sync::Arc<Pixmap>);
+
+impl Pixels {
+    pub fn new(pixmap: Pixmap) -> Self {
+        Self(std::sync::Arc::new(pixmap))
+    }
+
+    /// Opaque pixels, `0xRRGGBB` by rows of `width` (for tests, and for what
+    /// is made by hand).
+    pub fn opaque(width: usize, pixels: &[u32]) -> Option<Self> {
+        let rgba = pixels.iter().flat_map(|pixel| {
+            let [_, r, g, b] = pixel.to_be_bytes();
+            [r, g, b, 255]
+        });
+        let height = pixels.len().checked_div(width)?;
+        pixmap(width as u32, height as u32, rgba.collect())
+            .ok()
+            .map(Self::new)
+    }
+
+    /// Whether they are the same pixels in memory.
+    pub fn is(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Where they are, as long as they are held.
+    pub fn address(&self) -> usize {
+        std::sync::Arc::as_ptr(&self.0) as usize
+    }
 }
 
-/// A [`LoadedImage`] pixel's alpha (0–255).
-pub fn pixel_alpha(pixel: u32) -> u8 {
-    255 - (pixel >> 24) as u8
+impl std::ops::Deref for Pixels {
+    type Target = Pixmap;
+
+    fn deref(&self) -> &Pixmap {
+        &self.0
+    }
+}
+
+/// Two display lists are compared with their pictures in them: the shared
+/// ones without a look at their pixels.
+impl PartialEq for Pixels {
+    fn eq(&self, other: &Self) -> bool {
+        self.is(other) || self.0 == other.0
+    }
+}
+
+impl std::fmt::Debug for Pixels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Pixels({}x{})", self.width(), self.height())
+    }
+}
+
+/// A straight-alpha RGBA sample, premultiplied.
+pub fn premultiplied([r, g, b, a]: [u8; 4]) -> [u8; 4] {
+    let part = |c: u8| ((u32::from(c) * u32::from(a) + 127) / 255) as u8;
+    match a {
+        255 => [r, g, b, a],
+        _ => [part(r), part(g), part(b), a],
+    }
+}
+
+/// Premultiplied RGBA bytes as a [`Pixmap`].
+fn pixmap(width: u32, height: u32, rgba: Vec<u8>) -> Result<Pixmap, ResourceError> {
+    IntSize::from_wh(width, height)
+        .and_then(|size| Pixmap::from_vec(rgba, size))
+        .ok_or_else(|| ResourceError::DecodeImage("no such image size".into()))
 }
 
 /// The longest side an SVG is rasterized at — see [`decode_svg`].
@@ -98,15 +152,13 @@ pub fn decode_image(url: Url, bytes: &[u8]) -> Result<LoadedImage, ResourceError
         return decode_svg(url, bytes);
     }
 
-    // Decode to a simple 0xTTRRGGBB pixel buffer so rendering does not
-    // depend on image crate types.
-    let (width, height, pixels) = decode_raster(bytes)?;
+    let pixels = decode_raster(bytes)?;
     Ok(LoadedImage {
         url,
-        width: width as usize,
-        height: height as usize,
+        width: pixels.width() as usize,
+        height: pixels.height() as usize,
         natural: None,
-        pixels: std::sync::Arc::new(pixels),
+        pixels: Pixels::new(pixels),
         access: ImageAccess::default(),
     })
 }
@@ -121,18 +173,15 @@ pub fn encode_jpeg(rgb: &[u8], width: u32, height: u32, quality: u8) -> Option<V
 }
 
 /// [`decode_image`] without a URL — for an image that has none of its own
-/// (a `data:` URL, compat round 7 3f): a [`LoadedImage`]'s fields but the
-/// URL — `(width, height, pixels, natural)`.
+/// (a `data:` URL, compat round 7 3f): its pixels and, for an SVG, its
+/// natural size.
 #[allow(clippy::type_complexity)]
-pub fn decode_image_pixels(
-    bytes: &[u8],
-) -> Result<(usize, usize, Vec<u32>, Option<(f32, f32)>), ResourceError> {
+pub fn decode_image_pixels(bytes: &[u8]) -> Result<(Pixels, Option<(f32, f32)>), ResourceError> {
     if looks_like_svg(bytes) {
-        let (width, height, pixels, natural) = decode_svg_raster(bytes)?;
-        return Ok((width as usize, height as usize, pixels, Some(natural)));
+        let (pixels, natural) = decode_svg_raster(bytes)?;
+        return Ok((Pixels::new(pixels), Some(natural)));
     }
-    let (width, height, pixels) = decode_raster(bytes)?;
-    Ok((width as usize, height as usize, pixels, None))
+    Ok((Pixels::new(decode_raster(bytes)?), None))
 }
 
 /// An image's natural size in CSS px without keeping its pixels — what
@@ -141,11 +190,10 @@ pub fn decode_image_pixels(
 /// scripts read (`mb-page` `js/images.rs`).
 pub fn decode_image_natural_size(bytes: &[u8]) -> Result<(f32, f32), ResourceError> {
     if looks_like_svg(bytes) {
-        let (_, _, _, natural) = decode_svg_raster(bytes)?;
-        return Ok(natural);
+        return Ok(decode_svg_raster(bytes)?.1);
     }
-    let (width, height, _) = decode_raster(bytes)?;
-    Ok((width as f32, height as f32))
+    let pixels = decode_raster(bytes)?;
+    Ok((pixels.width() as f32, pixels.height() as f32))
 }
 
 /// The body of a `data:` URL (base64 or percent-encoded), as the WHATWG
@@ -156,13 +204,13 @@ pub fn data_url_bytes(text: &str) -> Option<Vec<u8>> {
     url.decode_to_vec().ok().map(|(bytes, _)| bytes)
 }
 
-/// Decode a raster image straight into the engine's `Vec<u32>`.
+/// Decode a raster image straight into the buffer it is drawn from.
 ///
 /// This used to be `load_from_memory(..).to_rgba8()` and then a third
 /// buffer for the packed pixels — two full-size copies alive at once, ~8
 /// bytes per pixel at the peak for a 4-byte result (590 MB for an 8000²
 /// RGBA PNG). Now the decoder writes its raw 8-bit samples into the start
-/// of the final buffer, which is then expanded in place to 0xRRGGBB from
+/// of the final buffer, which is then expanded in place to RGBA from
 /// the last pixel backwards (a pixel's ≤ 4 source bytes never sit past its
 /// own 4-byte slot, so nothing unread is overwritten) — ~4 bytes per pixel
 /// (compat round 3 R4). Formats with more than 4 bytes per pixel (16-bit,
@@ -171,7 +219,7 @@ pub fn data_url_bytes(text: &str) -> Option<Vec<u8>> {
 /// as `load_from_memory` does — plus, for WebP, the decoder's own
 /// full-size scratch ([`WEBP_SCRATCH_BYTES_PER_PIXEL`]), which `image`
 /// doesn't count.
-fn decode_raster(bytes: &[u8]) -> Result<(u32, u32, Vec<u32>), ResourceError> {
+fn decode_raster(bytes: &[u8]) -> Result<Pixmap, ResourceError> {
     use image::{ColorType, ImageDecoder, ImageFormat, ImageReader, Limits};
 
     let decode_error = |error: image::ImageError| ResourceError::DecodeImage(error.to_string());
@@ -207,23 +255,21 @@ fn decode_raster(bytes: &[u8]) -> Result<(u32, u32, Vec<u32>), ResourceError> {
     if decoder.total_bytes() != raw_len as u64 {
         return decode_raster_via_rgba8(bytes);
     }
-    let mut pixels = vec![0u32; pixel_count];
-    let buffer = as_bytes_mut(&mut pixels);
+    let mut buffer = vec![0u8; pixel_count * 4];
     decoder
         .read_image(&mut buffer[..raw_len])
         .map_err(decode_error)?;
     for i in (0..pixel_count).rev() {
         let at = i * bytes_per_pixel;
-        let (r, g, b, a) = match bytes_per_pixel {
-            4 => (buffer[at], buffer[at + 1], buffer[at + 2], buffer[at + 3]),
-            3 => (buffer[at], buffer[at + 1], buffer[at + 2], 255),
-            2 => (buffer[at], buffer[at], buffer[at], buffer[at + 1]),
-            _ => (buffer[at], buffer[at], buffer[at], 255),
+        let straight = match bytes_per_pixel {
+            4 => [buffer[at], buffer[at + 1], buffer[at + 2], buffer[at + 3]],
+            3 => [buffer[at], buffer[at + 1], buffer[at + 2], 255],
+            2 => [buffer[at], buffer[at], buffer[at], buffer[at + 1]],
+            _ => [buffer[at], buffer[at], buffer[at], 255],
         };
-        let packed = pack_pixel(r, g, b, a);
-        buffer[i * 4..i * 4 + 4].copy_from_slice(&packed.to_ne_bytes());
+        buffer[i * 4..i * 4 + 4].copy_from_slice(&premultiplied(straight));
     }
-    Ok((width, height, pixels))
+    pixmap(width, height, buffer)
 }
 
 /// What the WebP decoder (`image-webp`) allocates on top of the output,
@@ -238,29 +284,15 @@ const WEBP_SCRATCH_BYTES_PER_PIXEL: u64 = 8;
 
 /// The general path for sample formats wider than 8 bits: via the `image`
 /// crate's RGBA8 conversion (two copies at the peak — rare on the web).
-fn decode_raster_via_rgba8(bytes: &[u8]) -> Result<(u32, u32, Vec<u32>), ResourceError> {
-    let decoded = image::load_from_memory(bytes)
+fn decode_raster_via_rgba8(bytes: &[u8]) -> Result<Pixmap, ResourceError> {
+    let mut decoded = image::load_from_memory(bytes)
         .map_err(|error| ResourceError::DecodeImage(error.to_string()))?
         .into_rgba8();
     let (width, height) = decoded.dimensions();
-    let pixels = decoded
-        .pixels()
-        .map(|pixel| {
-            let [r, g, b, a] = pixel.0;
-            pack_pixel(r, g, b, a)
-        })
-        .collect();
-    Ok((width, height, pixels))
-}
-
-/// The bytes of a `u32` buffer, for a decoder to write into.
-fn as_bytes_mut(pixels: &mut [u32]) -> &mut [u8] {
-    let len = std::mem::size_of_val(pixels);
-    // SAFETY: `u8` has alignment 1 and no invalid bit patterns, every byte
-    // of an initialised `[u32]` is initialised, and `len` is exactly the
-    // slice's size — the view covers the same memory, and it borrows
-    // `pixels` mutably for its whole lifetime, so nothing else can alias.
-    unsafe { std::slice::from_raw_parts_mut(pixels.as_mut_ptr().cast::<u8>(), len) }
+    for pixel in decoded.pixels_mut() {
+        pixel.0 = premultiplied(pixel.0);
+    }
+    pixmap(width, height, decoded.into_raw())
 }
 
 // SVG sniff: real-world SVG payloads start with either an XML prologue
@@ -281,20 +313,19 @@ fn looks_like_svg(bytes: &[u8]) -> bool {
 }
 
 fn decode_svg(url: Url, bytes: &[u8]) -> Result<LoadedImage, ResourceError> {
-    let (width, height, pixels, natural) = decode_svg_raster(bytes)?;
+    let (pixels, natural) = decode_svg_raster(bytes)?;
     Ok(LoadedImage {
         url,
-        width: width as usize,
-        height: height as usize,
+        width: pixels.width() as usize,
+        height: pixels.height() as usize,
         natural: Some(natural),
-        pixels: std::sync::Arc::new(pixels),
+        pixels: Pixels::new(pixels),
         access: ImageAccess::default(),
     })
 }
 
 /// An SVG's raster and its own (natural) size.
-#[allow(clippy::type_complexity)]
-fn decode_svg_raster(bytes: &[u8]) -> Result<(u32, u32, Vec<u32>, (f32, f32)), ResourceError> {
+fn decode_svg_raster(bytes: &[u8]) -> Result<(Pixmap, (f32, f32)), ResourceError> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| ResourceError::DecodeImage("svg: not UTF-8".into()))?;
     let tree = parse_svg_tree(text)?;
@@ -320,21 +351,7 @@ fn decode_svg_raster(bytes: &[u8]) -> Result<(u32, u32, Vec<u32>, (f32, f32)), R
         raster_side(svg_size.height()),
     );
     let pixmap = render_svg_tree(&tree, width, height, scale, scale)?;
-
-    // tiny-skia hands back premultiplied RGBA: flattened on white (the
-    // premultiplied colour plus the uncovered share of white), the
-    // transparency in the top byte — see [`LoadedImage::pixels`].
-    let pixels = pixmap
-        .pixels()
-        .iter()
-        .map(|p| {
-            let clear = 255 - u32::from(p.alpha());
-            let flat = |c: u8| (u32::from(c) + clear).min(255);
-            (clear << 24) | (flat(p.red()) << 16) | (flat(p.green()) << 8) | flat(p.blue())
-        })
-        .collect();
-
-    Ok((width, height, pixels, (svg_size.width(), svg_size.height())))
+    Ok((pixmap, (svg_size.width(), svg_size.height())))
 }
 
 /// An SVG drawn to premultiplied RGBA bytes (tiny-skia's pixmap layout,
@@ -567,38 +584,39 @@ mod tests {
 
     #[test]
     fn decodes_solid_red_svg() {
-        // 2x2 red square — every pixel should land on 0xFF0000 with no
-        // alpha bleed once flattened against white.
+        // 2x2 red square — every pixel should land on red with no
+        // alpha bleed.
         let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="#ff0000"/></svg>"##;
         let img = decode_image(fake_url(), svg).expect("svg decode");
         assert_eq!(img.width, 2);
         assert_eq!(img.height, 2);
-        assert_eq!(*img.pixels, vec![0xFF0000; 4]);
+        assert_eq!(bytes_of(&img.pixels), [[255, 0, 0, 255]; 4]);
+    }
+
+    fn bytes_of(pixels: &Pixels) -> Vec<[u8; 4]> {
+        pixels.data().as_chunks::<4>().0.to_vec()
     }
 
     #[test]
-    fn flattens_transparent_svg_against_white() {
-        // 1x1 fully transparent rect — the fill is meaningless, the alpha
-        // is zero, so flattening over white must produce 0xFFFFFF, and the
-        // top byte says "fully clear" (compat round 7 3f).
+    fn a_clear_svg_has_no_colour() {
         let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="#ff0000" fill-opacity="0"/></svg>"##;
         let img = decode_image(fake_url(), svg).expect("svg decode");
-        assert_eq!(*img.pixels, vec![0xFF_FFFFFF]);
-        assert_eq!(pixel_alpha(img.pixels[0]), 0);
-        // Half-covered red: half red over white, half clear.
+        assert_eq!(bytes_of(&img.pixels), [[0; 4]]);
+        // Half-covered red: premultiplied.
         let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="#ff0000" fill-opacity="0.5"/></svg>"##;
-        let pixel = decode_image(fake_url(), svg).expect("svg decode").pixels[0];
-        assert!((127..=128).contains(&pixel_alpha(pixel)), "{pixel:08x}");
-        assert_eq!(pixel & 0xFF0000, 0xFF0000);
-        assert!((0x7F..=0x80).contains(&(pixel & 0xFF)), "{pixel:08x}");
+        let img = decode_image(fake_url(), svg).expect("svg decode");
+        let [r, g, b, a] = bytes_of(&img.pixels)[0];
+        assert!((127..=128).contains(&a) && r == a && g == 0 && b == 0);
     }
 
     #[test]
     fn pixels_keep_alpha_and_data_urls_decode() {
-        // Opaque stays plain 0xRRGGBB; clear is white with TT = 0xFF.
-        assert_eq!(pack_pixel(0x12, 0x34, 0x56, 255), 0x123456);
-        assert_eq!(pack_pixel(0, 0, 0, 0), 0xFF_FFFFFF);
-        assert_eq!(pack_pixel(0, 0, 0, 51), 0xCC_CCCCCC);
+        assert_eq!(
+            premultiplied([0x12, 0x34, 0x56, 255]),
+            [0x12, 0x34, 0x56, 255]
+        );
+        assert_eq!(premultiplied([9, 9, 9, 0]), [0; 4]);
+        assert_eq!(premultiplied([255, 100, 0, 51]), [51, 20, 0, 51]);
         // base64 and percent-encoded `data:` SVGs (daum / naver masks).
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1"><rect width="1" height="1"/></svg>"#;
         let encoded = svg
@@ -609,9 +627,9 @@ mod tests {
         assert_eq!(bytes, svg.as_bytes());
         let base64 = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyIiBoZWlnaHQ9IjEiPjxyZWN0IHdpZHRoPSIxIiBoZWlnaHQ9IjEiLz48L3N2Zz4=";
         assert_eq!(data_url_bytes(base64).unwrap(), svg.as_bytes());
-        let (w, h, pixels, _) = decode_image_pixels(&bytes).unwrap();
-        assert_eq!((w, h), (2, 1));
-        assert_eq!(pixels, vec![0x000000, 0xFF_FFFFFF]);
+        let (pixels, _) = decode_image_pixels(&bytes).unwrap();
+        assert_eq!((pixels.width(), pixels.height()), (2, 1));
+        assert_eq!(bytes_of(&pixels), [[0, 0, 0, 255], [0; 4]]);
         assert_eq!(data_url_bytes("http://example.com/a.svg"), None);
     }
 
@@ -638,9 +656,8 @@ mod tests {
             (img.width, img.height),
             (MAX_SVG_RASTER_SIDE, MAX_SVG_RASTER_SIDE / 2)
         );
-        assert_eq!(img.pixels.len(), img.width * img.height);
         assert!(
-            img.pixels.iter().all(|p| *p == 0xFF0000),
+            bytes_of(&img.pixels).iter().all(|p| *p == [255, 0, 0, 255]),
             "content is scaled, not cropped"
         );
 
@@ -698,7 +715,7 @@ mod tests {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><image width="2" height="2" href="{href}"/></svg>"##
             );
             let image = decode_image(fake_url(), svg.as_bytes()).expect("decodes without it");
-            image.pixels[0] & 0x00FF_FFFF == 0x00FF_0000
+            bytes_of(&image.pixels)[0] == [255, 0, 0, 255]
         };
         let inline = draws_red(&format!(
             "data:image/svg+xml,{}",
@@ -739,19 +756,15 @@ mod tests {
             "</g>".repeat(100)
         );
         let image = decode_image(fake_url(), svg.as_bytes()).expect("100 levels decode");
-        assert_eq!(image.pixels[0], 0xFF0000);
+        assert_eq!(bytes_of(&image.pixels)[0], [255, 0, 0, 255]);
     }
 
     /// The pre-R4 conversion, kept as the reference: decode to the `image`
-    /// crate's buffer, `to_rgba8`, pack each pixel ([`pack_pixel`] since
-    /// compat round 7 3f — alpha kept).
-    fn reference_pixels(bytes: &[u8]) -> (usize, usize, Vec<u32>) {
+    /// crate's buffer, `to_rgba8`, each pixel [`premultiplied`].
+    fn reference_pixels(bytes: &[u8]) -> (usize, usize, Vec<[u8; 4]>) {
         let rgba = image::load_from_memory(bytes).unwrap().to_rgba8();
         let (w, h) = rgba.dimensions();
-        let pixels = rgba
-            .pixels()
-            .map(|p| pack_pixel(p.0[0], p.0[1], p.0[2], p.0[3]))
-            .collect();
+        let pixels = rgba.pixels().map(|p| premultiplied(p.0)).collect();
         (w as usize, h as usize, pixels)
     }
 
@@ -805,7 +818,7 @@ mod tests {
             let (rw, rh, reference) = reference_pixels(&bytes);
             assert_eq!((decoded.width, decoded.height), (rw, rh), "{name}");
             assert!(
-                *decoded.pixels == reference,
+                bytes_of(&decoded.pixels) == reference,
                 "{name}: pixels differ from the reference conversion"
             );
         }
@@ -888,25 +901,19 @@ mod tests {
         0xF2, 0x65, 0xFF, 0xD9, 0x6C, 0x00, 0x00,
     ];
 
-    /// `(r, g, b, a)` of a packed pixel.
-    fn unpack(pixel: u32) -> (u8, u8, u8, u8) {
-        let [_, r, g, b] = pixel.to_be_bytes();
-        (r, g, b, pixel_alpha(pixel))
-    }
-
     #[test]
     fn decodes_lossy_webp_with_and_without_alpha() {
         // Lossy: colours land near, not on, the source — and the column
         // next to the red/blue edge blends, so read the outer columns.
         let opaque = decode_image(fake_url(), LOSSY_WEBP).expect("lossy decodes");
         assert_eq!((opaque.width, opaque.height), (8, 8));
-        let (r, g, b, a) = unpack(opaque.pixels[3 * 8]);
+        let [r, g, b, a] = bytes_of(&opaque.pixels)[3 * 8];
         assert!(
             r > 240 && g < 16 && b < 16 && a == 255,
             "{:?}",
             (r, g, b, a)
         );
-        let (r, g, b, a) = unpack(opaque.pixels[3 * 8 + 7]);
+        let [r, g, b, a] = bytes_of(&opaque.pixels)[3 * 8 + 7];
         assert!(
             r < 16 && g < 16 && b > 240 && a == 255,
             "{:?}",
@@ -915,13 +922,13 @@ mod tests {
 
         let alpha = decode_image(fake_url(), LOSSY_ALPHA_WEBP).expect("lossy+alpha decodes");
         assert_eq!((alpha.width, alpha.height), (8, 8));
-        let (r, g, b, a) = unpack(alpha.pixels[3 * 8]);
+        let [r, g, b, a] = bytes_of(&alpha.pixels)[3 * 8];
         assert!(r < 16 && (112..144).contains(&g) && b < 16 && a == 255);
-        assert_eq!(pixel_alpha(alpha.pixels[3 * 8 + 7]), 0);
+        assert_eq!(bytes_of(&alpha.pixels)[3 * 8 + 7], [0; 4]);
         // The data: and size-only entries read the same bytes.
-        let (w, h, pixels, natural) = decode_image_pixels(LOSSY_ALPHA_WEBP).unwrap();
-        assert_eq!((w, h, natural), (8, 8, None));
-        assert_eq!(pixels, *alpha.pixels);
+        let (pixels, natural) = decode_image_pixels(LOSSY_ALPHA_WEBP).unwrap();
+        assert_eq!(natural, None);
+        assert!(!pixels.is(&alpha.pixels) && pixels == alpha.pixels);
         assert_eq!(decode_image_natural_size(LOSSY_WEBP).unwrap(), (8.0, 8.0));
     }
 
@@ -984,9 +991,11 @@ mod tests {
         let image = decode_image(fake_url(), &file).expect("animated decodes");
         assert_eq!((image.width, image.height), (6, 4));
         assert!(
-            image.pixels.iter().all(|&p| unpack(p) == (255, 0, 0, 255)),
+            bytes_of(&image.pixels)
+                .iter()
+                .all(|p| *p == [255, 0, 0, 255]),
             "first frame is red: {:?}",
-            unpack(image.pixels[0])
+            bytes_of(&image.pixels)[0]
         );
     }
 
