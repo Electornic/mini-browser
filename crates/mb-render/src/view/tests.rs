@@ -2722,3 +2722,76 @@ fn an_absolute_box_laid_out_for_its_containing_block_follows_it() {
         );
     }
 }
+
+#[test]
+fn the_line_of_a_link_is_painted_with_its_text() {
+    let painted = |css: &str| {
+        let css = format!(
+            "body {{ margin: 0 }} a {{ font-size: 20px }} {css}
+             .over {{ position: fixed; inset: 0; background: red }}"
+        );
+        let html = "<body><p><a href=/a>link</a></p><div class=over></div></body>";
+        let view = page_view(html, &css);
+        let mut solid = Vec::new();
+        render::walk_commands(&view.commands, &mut |command| {
+            if let DisplayCommand::SolidRect(color, rect) = command {
+                solid.push((*color, rect.height));
+            }
+        });
+        solid
+    };
+    let is_line = |(color, height): &(css::Color, f32)| color.b > 200 && *height == 1.0;
+    // What is over the link is over its line too.
+    let all = painted("");
+    assert!(
+        all.len() == 2 && is_line(&all[0]) && !is_line(&all[1]),
+        "{all:?}"
+    );
+    assert_eq!(painted("a { opacity: 0.5 }")[0].0.a, 127);
+    assert!(
+        !painted("p { opacity: 0 }")
+            .iter()
+            .any(|c| is_line(c) && c.0.a > 0)
+    );
+    assert!(!painted("a { text-decoration: none }").iter().any(is_line));
+}
+
+#[test]
+fn a_fixed_box_out_of_sight_scrolls_nothing_into_view() {
+    let html = |around: &str| {
+        format!(
+            "<html><body><div class=p>x</div><div style='{around}'>\
+             <div class=f><p>menu</p><b>in it</b></div></div></body></html>"
+        )
+    };
+    let css = "body { margin: 0 } .p { height: 50px }
+        .f { position: fixed; top: 900px; height: 100px; width: 50px; background: red;
+             visibility: VIS }";
+    for visibility in ["visible", "hidden"] {
+        let css = css.replace("VIS", visibility);
+        assert_eq!(page_view(&html(""), &css).document_height, 50.0);
+        // (A box that holds it scrolls with the page.)
+        let held = page_view(&html("transform: translateX(0)"), &css);
+        assert_eq!(held.document_height, 1050.0);
+    }
+}
+
+#[test]
+fn a_heading_cell_sticks_all_the_way_down_its_table() {
+    let html = "<table><thead><tr><th>a</th></tr></thead>\
+        <tbody><tr><td><div class=tall>x</div></td></tr></tbody></table><div class=tall>y</div>";
+    for sticky in ["th", "tr", "thead"] {
+        let css = format!(
+            "body {{ margin: 0 }} table {{ border-spacing: 0 }} th {{ height: 20px; padding: 0 }}
+             td {{ padding: 0 }} .tall {{ height: 1000px }} tbody tr {{ position: static !important }}
+             {sticky} {{ position: sticky; top: 0 }}"
+        );
+        let view = page_view(&format!("<html><body>{html}</body></html>"), &css);
+        let (node, _) = view.scrolls.pins().next().expect("it sticks");
+        for (page_y, shift) in [(0.0, 0.0), (500.0, 500.0), (1500.0, 1000.0)] {
+            let state = ScrollState::default().with_page(page_y, Some((400.0, 300.0)));
+            let (_, moved) = state.box_shift(&view.scrolls, node);
+            assert_eq!(moved, -shift, "{sticky} at {page_y}");
+        }
+    }
+}

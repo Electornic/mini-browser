@@ -14,6 +14,7 @@
 //     `(false, 0, "", "", "", [])` so the JS side fires `error` instead
 //     of throwing — the asynchronous path settles with the same shape.
 
+use super::util::Text;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -31,10 +32,10 @@ pub(super) fn register_xhr(ctx: &Ctx<'_>, location_url: Rc<RefCell<String>>) -> 
         "__mb_xhr_send_sync",
         Func::from(
             move |ctx: Ctx<'_>,
-                  method: String,
-                  url: String,
+                  Text(method): Text,
+                  Text(url): Text,
                   headers_flat: Vec<String>,
-                  body: String,
+                  Text(body): Text,
                   binary: Opt<bool>|
                   -> Result<ResponseTuple> {
                 let url = super::util::resolve_against_document(&location_url.borrow(), &url);

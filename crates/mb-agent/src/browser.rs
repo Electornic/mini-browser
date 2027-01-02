@@ -1286,16 +1286,16 @@ impl AgentBrowser {
     ) -> Result<Observation, AgentError> {
         self.agent_target_rect(id)?;
         self.typed_a_secret = false;
-        let is_text_field = {
+        let is_editable = {
             let Some((scope, node)) = self.scope(id) else {
                 return Err(self.not_interactable(id, Why::NotRendered));
             };
             let document = scope.parsed_document.borrow();
             let element = document.element_data(node);
             // The engine's own rule — the field its keystrokes edit.
-            element.is_some_and(mb_page::state::is_text_field)
+            element.is_some_and(mb_page::state::is_editable)
         };
-        if !is_text_field {
+        if !is_editable {
             return Err(AgentError::NotATextField { id });
         }
         self.check_password(id)?;

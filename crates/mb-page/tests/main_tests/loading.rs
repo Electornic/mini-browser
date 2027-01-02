@@ -275,13 +275,14 @@ fn https_url_paints_padlock_in_address_bar_and_indents_text() {
         "expected the padlock's 4 paints, got {lock_paints}"
     );
 
-    let address_text = commands
-        .iter()
-        .find_map(|cmd| match cmd {
-            render::DisplayCommand::Text(t) if t.text == "https://example.com/" => Some(t),
-            _ => None,
-        })
-        .expect("address-bar text command");
+    let mut address_text = None;
+    render::walk_commands(&commands, &mut |cmd| match cmd {
+        render::DisplayCommand::Text(t) if t.text == "https://example.com/" => {
+            address_text = Some(t)
+        }
+        _ => {}
+    });
+    let address_text = address_text.expect("address-bar text command");
     assert_eq!(
         address_text.x,
         mb_page::chrome::HTTPS_ADDRESS_TEXT_X,
@@ -321,13 +322,14 @@ fn http_url_omits_padlock_and_keeps_default_text_origin() {
         .count();
     assert_eq!(lock_paints, 0, "http URL must not paint the lock");
 
-    let address_text = commands
-        .iter()
-        .find_map(|cmd| match cmd {
-            render::DisplayCommand::Text(t) if t.text == "http://example.com/" => Some(t),
-            _ => None,
-        })
-        .expect("address-bar text command");
+    let mut address_text = None;
+    render::walk_commands(&commands, &mut |cmd| match cmd {
+        render::DisplayCommand::Text(t) if t.text == "http://example.com/" => {
+            address_text = Some(t)
+        }
+        _ => {}
+    });
+    let address_text = address_text.expect("address-bar text command");
     assert_eq!(
         address_text.x,
         mb_page::chrome::ADDRESS_TEXT_X,

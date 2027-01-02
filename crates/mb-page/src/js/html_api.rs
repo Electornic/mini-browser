@@ -12,6 +12,7 @@
 //
 // The wrappers get these prototypes from `element.rs`' `protoFor`.
 
+use super::util::Text;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -26,7 +27,7 @@ pub(super) fn register_html_api(ctx: &Ctx<'_>, location_url: Rc<RefCell<String>>
     // answer "" (and `href` the attribute itself).
     globals.set(
         "__mb_link_parts",
-        Func::from(move |raw: String| -> Option<Vec<String>> {
+        Func::from(move |Text(raw): Text| -> Option<Vec<String>> {
             let base = location_url.borrow();
             url_api::parse(&raw, Some(base.as_str()))
                 .or_else(|| url_api::parse(&raw, None))
@@ -36,7 +37,7 @@ pub(super) fn register_html_api(ctx: &Ctx<'_>, location_url: Rc<RefCell<String>>
     globals.set(
         "__mb_link_set",
         Func::from(
-            |href: String, which: String, value: String| -> Option<Vec<String>> {
+            |Text(href): Text, Text(which): Text, Text(value): Text| -> Option<Vec<String>> {
                 url_api::set_part(&href, &which, &value)
             },
         ),

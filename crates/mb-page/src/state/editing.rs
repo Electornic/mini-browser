@@ -8,8 +8,8 @@ pub fn page_step(viewport_height: usize) -> f32 {
 // Append `ch` to the focused input's `value` attribute. Returns true when
 // the value actually changed — that's the signal the caller uses to fire
 // the `input` event and mark the input dirty. Silent no-op (returns false)
-// when the slot has been removed by a previous handler or the focused
-// element is not an `<input>` or `<textarea>`.
+// when the slot has been removed by a previous handler, the focused element
+// is no field that can be typed into (`is_editable`), or it is full.
 pub(super) fn push_char_to_input_value(
     document: &Rc<RefCell<dom::Document>>,
     node_id: NodeId,
@@ -20,7 +20,10 @@ pub(super) fn push_char_to_input_value(
     let Some(elem) = document.element_data_mut(node_id) else {
         return false;
     };
-    if !is_text_field(elem) {
+    let units = |text: &str| text.encode_utf16().count();
+    if !is_editable(elem)
+        || max_length(elem).is_some_and(|max| units(&value) + ch.len_utf16() > max)
+    {
         return false;
     }
     value.push(ch);
@@ -47,16 +50,32 @@ pub(super) fn pop_char_from_input_value(
     let Some(elem) = document.element_data_mut(node_id) else {
         return false;
     };
-    if !is_text_field(elem) {
-        return false;
-    }
-    if value.is_empty() {
+    if !is_editable(elem) || value.is_empty() {
         return false;
     }
     value.pop();
     let before = elem.attributes.insert("value".into(), value);
     document.touch_attribute(node_id, "value", before.as_deref());
     true
+}
+
+/// A text field whose text a person can change: not a `readonly` one.
+pub fn is_editable(element: &dom::ElementData) -> bool {
+    is_text_field(element) && !element.attributes.contains_key("readonly")
+}
+
+pub(super) fn has_type(element: &dom::ElementData, name: &str) -> bool {
+    let kind = element.attributes.get("type");
+    kind.is_some_and(|kind| kind.trim().eq_ignore_ascii_case(name))
+}
+
+/// How long typing can make the text of a field, in the units scripts count
+/// (UTF-16). (A `number` field has no such limit.)
+pub(super) fn max_length(element: &dom::ElementData) -> Option<usize> {
+    if has_type(element, "number") {
+        return None;
+    }
+    element.attributes.get("maxlength")?.trim().parse().ok()
 }
 
 /// Single source of truth for "is this a field a person types into?":

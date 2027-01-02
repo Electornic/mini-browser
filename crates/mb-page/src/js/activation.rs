@@ -40,6 +40,7 @@
 // (`JsRuntime::fire_details_toggles`, from `drain_pending_jobs`); several
 // changes in one task coalesce, keeping the first old state.
 
+use super::util::Text;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -244,7 +245,7 @@ pub(super) fn register_activation(
                 .is_some_and(is_submit_button)
         }),
     )?;
-    let queue_hook = move |kind: u32, form: u32, href: String, submitter: i64, ticket: f64| {
+    let queue_hook = move |kind: u32, form: u32, Text(href): Text, submitter: i64, ticket: f64| {
         let mut queue = queue.borrow_mut();
         if queue.len() >= MAX_QUEUED {
             return;
@@ -461,8 +462,12 @@ fn find_activation(document: &Document, id: NodeId) -> Vec<u32> {
 
 /// Every node in tree order (iterative — page trees can be deep).
 fn tree_order(document: &Document) -> Vec<NodeId> {
+    in_order(document, document.roots())
+}
+
+fn in_order(document: &Document, roots: &[NodeId]) -> Vec<NodeId> {
     let mut out = Vec::new();
-    let mut stack: Vec<NodeId> = document.roots().iter().rev().copied().collect();
+    let mut stack: Vec<NodeId> = roots.iter().rev().copied().collect();
     while let Some(id) = stack.pop() {
         let Some(node) = document.get(id) else {
             continue;
@@ -482,14 +487,24 @@ fn element_by_id(document: &Document, value: &str) -> Option<NodeId> {
 /// HTML's form owner: the `<form>` a `form=` attribute names (none if it
 /// names something else), else the nearest ancestor `<form>`.
 pub(crate) fn form_owner(document: &Document, id: NodeId) -> Option<NodeId> {
-    let element = document.element_data(id)?;
-    if matches!(
-        element.tag_name.as_str(),
-        "button" | "input" | "select" | "textarea" | "fieldset" | "output" | "object"
-    ) && let Some(form) = element.attributes.get("form")
-    {
-        return element_by_id(document, form).filter(|&f| tag_of(document, f) == Some("form"));
+    match form_attribute(document, id) {
+        Some(form) => {
+            element_by_id(document, form).filter(|&f| tag_of(document, f) == Some("form"))
+        }
+        None => closest_form(document, id),
     }
+}
+
+/// The `form=` of an element that can have one.
+fn form_attribute(document: &Document, id: NodeId) -> Option<&str> {
+    matches!(
+        tag_of(document, id)?,
+        "button" | "input" | "select" | "textarea" | "fieldset" | "output" | "object"
+    )
+    .then(|| attr(document, id, "form"))?
+}
+
+fn closest_form(document: &Document, id: NodeId) -> Option<NodeId> {
     let mut cur = document.get(id)?.parent;
     while let Some(node_id) = cur {
         if tag_of(document, node_id) == Some("form") {
@@ -500,19 +515,38 @@ pub(crate) fn form_owner(document: &Document, id: NodeId) -> Option<NodeId> {
     None
 }
 
+/// What has `form` for its form owner, in tree order: all that is in it,
+/// unless their `form=` names another, and those anywhere whose `form=`
+/// names it.
+pub(crate) fn form_controls(document: &Document, form: NodeId) -> Vec<NodeId> {
+    let root = document.tree_root(form);
+    if !root.is_some_and(|root| document.roots().contains(&root)) {
+        // (A name counts only in the document.)
+        let mut inside = in_order(document, &[form]);
+        inside.retain(|&id| closest_form(document, id) == Some(form));
+        return inside;
+    }
+    let named = attr(document, form, "id").filter(|id| element_by_id(document, id) == Some(form));
+    let mut all = tree_order(document);
+    all.retain(|&id| match form_attribute(document, id) {
+        Some(name) => Some(name) == named,
+        None => closest_form(document, id) == Some(form),
+    });
+    all
+}
+
 /// The form's default button: the first submit button in tree order whose
 /// form owner is `form` (`form=` controls outside it included).
 pub(crate) fn form_default_button(document: &Document, form: NodeId) -> Option<NodeId> {
-    tree_order(document).into_iter().find(|&id| {
-        document.element_data(id).is_some_and(is_submit_button)
-            && form_owner(document, id) == Some(form)
-    })
+    form_controls(document, form)
+        .into_iter()
+        .find(|&id| document.element_data(id).is_some_and(is_submit_button))
 }
 
 /// How many of `form`'s fields block implicit submission (HTML: text-like
 /// `<input>` types).
 fn implicit_submission_blockers(document: &Document, form: NodeId) -> u32 {
-    tree_order(document)
+    form_controls(document, form)
         .into_iter()
         .filter(|&id| {
             document.element_data(id).is_some_and(|e| {
@@ -532,7 +566,7 @@ fn implicit_submission_blockers(document: &Document, form: NodeId) -> u32 {
                             | "datetime-local"
                             | "number"
                     )
-            }) && form_owner(document, id) == Some(form)
+            })
         })
         .count() as u32
 }
@@ -624,17 +658,28 @@ fn radio_group(document: &Document, radio: NodeId) -> Vec<NodeId> {
     let Some(name) = attr(document, radio, "name").filter(|n| !n.is_empty()) else {
         return vec![radio];
     };
-    let owner = form_owner(document, radio);
-    tree_order(document)
+    // (Those in no form are a group too.)
+    let among = match form_owner(document, radio) {
+        Some(form) => form_controls(document, form),
+        None => {
+            let mut all = tree_order(document);
+            all.retain(|&id| is_radio(document, id, name) && form_owner(document, id).is_none());
+            all
+        }
+    };
+    among
         .into_iter()
-        .filter(|&id| {
-            document.element_data(id).is_some_and(|e| {
-                e.tag_name == "input"
-                    && input_type(e) == "radio"
-                    && e.attributes.get("name").is_some_and(|n| n == name)
-            }) && form_owner(document, id) == owner
-        })
+        .filter(|&id| is_radio(document, id, name))
         .collect()
+}
+
+/// Whether `id` is a radio named `name`.
+fn is_radio(document: &Document, id: NodeId, name: &str) -> bool {
+    document.element_data(id).is_some_and(|e| {
+        e.tag_name == "input"
+            && input_type(e) == "radio"
+            && e.attributes.get("name").is_some_and(|n| n == name)
+    })
 }
 
 /// The popover a `popovertarget` button invokes, and how (0 toggle, 1

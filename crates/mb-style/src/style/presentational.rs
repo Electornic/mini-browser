@@ -57,14 +57,14 @@ pub(super) fn presentational_hints(element: &ElementData) -> PropertyMap {
         if let Some(value) = element
             .attributes
             .get("width")
-            .and_then(|s| parse_html_length(s))
+            .and_then(|s| html_dimension(s))
         {
             hints.insert("width".into(), value);
         }
         if let Some(value) = element
             .attributes
             .get("height")
-            .and_then(|s| parse_html_length(s))
+            .and_then(|s| html_dimension(s))
         {
             hints.insert("height".into(), value);
         }
@@ -169,28 +169,26 @@ pub(super) fn presentational_hints(element: &ElementData) -> PropertyMap {
     hints
 }
 
-fn parse_html_length(raw: &str) -> Option<Value> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+/// What a `width` or `height` attribute says, as HTML reads them ("rules for
+/// parsing dimension values"): the number it starts with, a percentage when
+/// a `%` follows it and px whatever else does. (Not a `2*` of `<col>`.)
+pub fn html_dimension(raw: &str) -> Option<Value> {
+    let raw = raw.trim_start();
+    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
+    let whole = digits(raw);
+    if whole == 0 {
         return None;
     }
-    if let Some(rest) = trimmed.strip_suffix('%') {
-        return rest
-            .trim()
-            .parse::<f32>()
-            .ok()
-            .map(|n| Value::Length(n, crate::css::Unit::Percent));
+    let fraction = raw[whole..]
+        .strip_prefix('.')
+        .map_or(0, |it| 1 + digits(it));
+    let (number, rest) = raw.split_at(whole + fraction);
+    let number = number.parse::<f32>().ok()?.min(super::MAX_CSS_LENGTH);
+    match rest.chars().next() {
+        Some('%') => Some(Value::Length(number, crate::css::Unit::Percent)),
+        Some('*') => None,
+        _ => Some(Value::Length(number, crate::css::Unit::Px)),
     }
-    // HTML legacy length: optional trailing "px" but commonly bare digits
-    // like `width="200"`. We only accept finite, non-negative numbers; a
-    // negative width isn't meaningful and a NaN would corrupt layout math.
-    let stripped = trimmed.strip_suffix("px").unwrap_or(trimmed);
-    stripped
-        .trim()
-        .parse::<f32>()
-        .ok()
-        .filter(|n| n.is_finite() && *n >= 0.0)
-        .map(|n| Value::Length(n, crate::css::Unit::Px))
 }
 
 fn parse_html_color(raw: &str) -> Option<crate::css::Color> {

@@ -86,10 +86,11 @@ fn reposition(
                 widened_for.absolute = true;
             }
         }
-        resolve_percent_height(layout_box, target_cb);
+        resolve_percent_height(layout_box, target_cb, tree);
         resolve_inset_height(layout_box, target_cb, tree);
         // Then to its place, before what is in it: a fixed box in it is
         // placed in the window and stays there.
+        share_room_between_sides(layout_box, target_cb);
         let (delta_x, delta_y) = absolute_offset_delta(layout_box, target_cb);
         if delta_x != 0.0 || delta_y != 0.0 {
             shift_layout_subtree(layout_box, delta_x, delta_y);
@@ -247,9 +248,9 @@ fn widen_squeezed(
 /// An absolutely positioned box's `height` / `min-height` / `max-height`
 /// percentages resolve against its containing block's padding box, which is
 /// always definite here — unlike pass 1, where the box was sized in static
-/// flow against its in-flow parent (CSS 2.1 §10.5, step 1p). Only the box's
-/// own height changes; its children keep their pass-1 layout.
-fn resolve_percent_height(layout_box: &mut LayoutBox, cb: ContainingBlock) {
+/// flow against its in-flow parent (CSS 2.1 §10.5, step 1p). What is in the
+/// box is laid out again at that height (an icon centred beside a field).
+fn resolve_percent_height(layout_box: &mut LayoutBox, cb: ContainingBlock, tree: &Nodes<'_>) {
     let Some(node) = box_styled_node(layout_box) else {
         return;
     };
@@ -258,10 +259,16 @@ fn resolve_percent_height(layout_box: &mut LayoutBox, cb: ContainingBlock) {
         return;
     }
     let current = layout_box.dimensions.content.height;
-    let height = with_containing_block_height(Some(cb.height), || {
-        definite_height(node).unwrap_or_else(|| clamp_height(node, current))
+    let (height, auto) = with_containing_block_height(Some(cb.height), || {
+        let own = definite_height(node);
+        let height = own.unwrap_or_else(|| clamp_height(node, current));
+        (height, own.is_none())
     });
-    layout_box.dimensions.content.height = height;
+    if (height - current).abs() < 0.5 || is_replaced(node) {
+        layout_box.dimensions.content.height = height;
+        return;
+    }
+    lay_out_as_tall_as(layout_box, height, auto, cb, tree);
 }
 
 /// An absolutely positioned non-replaced box with `top` and `bottom` and
@@ -307,13 +314,28 @@ fn resolve_inset_height(layout_box: &mut LayoutBox, cb: ContainingBlock, tree: &
     if (used - d.content.height).abs() < 0.5 {
         return;
     }
-    // Lay it out again with its pass-1 width and edges fixed and the used
-    // height definite, then give the box back its own styles.
+    lay_out_as_tall_as(layout_box, used, false, cb, tree);
+}
+
+/// Lays the box out again with its pass-1 width and edges fixed and a content
+/// height of `used`, then gives it back its own styles. Where it is `auto` and
+/// only limited to that, a percentage in it is still of no height.
+fn lay_out_as_tall_as(
+    layout_box: &mut LayoutBox,
+    used: f32,
+    auto: bool,
+    cb: ContainingBlock,
+    tree: &Nodes<'_>,
+) {
+    let Some(node) = box_styled_node(layout_box) else {
+        return;
+    };
+    let d = layout_box.dimensions;
     let px = |v: f32| Value::Length(v, Unit::Px);
     let forced_values = [
-        ("height", Some(px(used))),
-        ("min-height", None),
-        ("max-height", None),
+        ("height", (!auto).then(|| px(used))),
+        ("min-height", auto.then(|| px(used))),
+        ("max-height", auto.then(|| px(used))),
         ("width", Some(px(d.content.width))),
         ("min-width", None),
         ("max-width", None),
@@ -365,6 +387,63 @@ fn padding_box_as_cb(layout_box: &LayoutBox) -> ContainingBlock {
         width: d.padding.left + d.content.width + d.padding.right,
         height: d.padding.top + d.content.height + d.padding.bottom,
     }
+}
+
+/// The `auto` margins of a box that is pinned on both sides get what it leaves
+/// of the room between them (CSS 2.1 §10.3.7, §10.6.4): `inset: 0; margin:
+/// auto` is in the middle. One wider than that keeps its left side in; one
+/// taller is as far out at the top as at the bottom.
+fn share_room_between_sides(layout_box: &mut LayoutBox, cb: ContainingBlock) {
+    let Some(node) = box_styled_node(layout_box) else {
+        return;
+    };
+    let is_auto = |name: &str| matches!(node.value(name), Some(Value::Keyword(k)) if k == "auto");
+    let d = &layout_box.dimensions;
+    let mut margin = d.margin;
+    // `room` is what the box leaves between its sides with `auto` as 0.
+    let share = |names: (&str, &str), margins: (&mut f32, &mut f32), room: Option<f32>| {
+        let autos = (is_auto(names.0), is_auto(names.1));
+        let room = room.filter(|room| room.is_finite()).unwrap_or(0.0);
+        let share = match autos {
+            (true, true) if names.0 == "margin-left" => room.max(0.0) * 0.5,
+            (true, true) => room * 0.5,
+            _ => room,
+        };
+        if autos.0 {
+            *margins.0 = share;
+        }
+        if autos.1 {
+            *margins.1 = share;
+        }
+    };
+    let room = |sides: [&str; 4], all: f32, size: f32| {
+        let margin = |name: &str| length_value(node, name, cb.width).unwrap_or(0.0);
+        let [start, end, before, after] = sides;
+        let between = all - length_value(node, start, all)? - length_value(node, end, all)?;
+        Some(between - size - margin(before) - margin(after))
+    };
+    let width = d.content.width + d.padding.left + d.padding.right + d.border.left + d.border.right;
+    share(
+        ("margin-left", "margin-right"),
+        (&mut margin.left, &mut margin.right),
+        room(
+            ["left", "right", "margin-left", "margin-right"],
+            cb.width,
+            width,
+        ),
+    );
+    let height =
+        d.content.height + d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
+    share(
+        ("margin-top", "margin-bottom"),
+        (&mut margin.top, &mut margin.bottom),
+        room(
+            ["top", "bottom", "margin-top", "margin-bottom"],
+            cb.height,
+            height,
+        ),
+    );
+    layout_box.dimensions.margin = margin;
 }
 
 fn absolute_offset_delta(layout_box: &LayoutBox, cb: ContainingBlock) -> (f32, f32) {

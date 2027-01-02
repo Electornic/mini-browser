@@ -46,6 +46,7 @@ pub(super) use properties::{
     shift_layout_subtree, with_containing_block_height, with_intrinsic_probe, words_may_break,
 };
 use table::is_table_container;
+pub(crate) use table::{is_row_or_group, rows_of_tables};
 
 pub use clip::{
     BoxKey, ClipTable, Frame, Inset, Link, Pin, PinKind, ScrollBox, ScrollMember, ScrollTable,
@@ -107,11 +108,10 @@ pub enum BoxType {
     GridNode(Arc<NodeStyle>),
     // A table container (`display: table`): outer box behaves like a block
     // (the parent block flow stacks it normally), but its children are
-    // placed by `layout_table_children` — rows get harvested from any
-    // intermediate row groups (thead/tbody/tfoot), columns are sized from
+    // placed by `layout_table_children` — columns are sized from
     // cell intrinsic widths, and every cell in the same column shares an x
-    // and width. Rows themselves are flattened into the children vector so
-    // the renderer doesn't need a separate row box type.
+    // and width. Groups (thead/tbody/tfoot) and rows are `BlockNode`s
+    // around their cells (`table::is_row_or_group`).
     TableNode(Arc<NodeStyle>),
     AnonymousBlock,
 }
@@ -603,8 +603,8 @@ pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {
             // tree is built, before the parent's height is the containing
             // block's — a percentage then resolves against the wrong one.
             // A width in CSS, here a percentage most of the time, overrides
-            // the attribute.
-            let says_width = !matches!(node.value("width"), None | Some(Value::Keyword(_)));
+            // the attribute. So does `auto`.
+            let says_width = node.value("width").is_some();
             let attribute = attribute_length(element, "width");
             let own = attribute.filter(|_| !says_width);
             if own.is_none()
@@ -663,19 +663,10 @@ pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {
 /// (`clamp_width`, which knows the containing block); the height then
 /// follows the ratio.
 fn transfer_height_limits(node: &StyledNode, width: f32) -> f32 {
-    let Some(ratio) = aspect_ratio(node) else {
-        return width;
-    };
     if properties::height_value(node, "height").is_some() {
         return width;
     }
-    let height = width / ratio;
-    let limited = clamp_height(node, height);
-    if (limited - height).abs() < 0.01 {
-        width
-    } else {
-        limited * ratio
-    }
+    properties::width_by_height_limits(node, width).unwrap_or(width)
 }
 
 pub(super) fn intrinsic_height(node: &StyledNode) -> f32 {

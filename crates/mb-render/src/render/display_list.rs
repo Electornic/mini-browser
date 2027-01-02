@@ -3,13 +3,18 @@
 // painter expects (non-positioned descendants first, then positioned
 // descendants ordered by z-index).
 
-use std::collections::HashMap;
+use std::{
+    cell::OnceCell,
+    collections::{HashMap, HashSet},
+};
 
 use crate::{
     css::{Color, ColorStop, StopPosition, TransformOp, Unit, Value, media::MediaContext},
     dom::NodeType,
     image_source,
-    layout::{ClipTable, Dimensions, LayoutBox, Rect, ScrollTable, compute_clips, font_families},
+    layout::{
+        BoxKey, ClipTable, Dimensions, LayoutBox, Rect, ScrollTable, compute_clips, font_families,
+    },
     resource::LoadedImage,
     url::Url,
 };
@@ -17,7 +22,7 @@ use crate::{
 use super::{
     Affine, CornerRadii, DisplayCommand, GradientCommand, ImageCommand, ResolvedStop,
     RoundedBorderCommand, ShadowCommand, TextCommand,
-    raster::{glyph_row, half_leading},
+    raster::{glyph_row, half_leading, scaled_wrap_width},
 };
 
 /// Side data the paint walk needs to resolve `background-image: url(...)`
@@ -59,7 +64,8 @@ pub fn build_display_list_with_clips(
     paint: &PaintContext,
     clips: &ClipTable,
 ) -> Vec<DisplayCommand> {
-    build_display_list_with_hidden(layout_root, paint, clips, &ScrollTable::default()).0
+    let (scrolls, underlined) = (ScrollTable::default(), HashSet::new());
+    build_display_list_with_hidden(layout_root, paint, clips, &scrolls, &underlined).0
 }
 
 /// [`build_display_list_with_clips`] plus, separately, the commands the
@@ -70,16 +76,23 @@ pub fn build_display_list_with_clips(
 /// `scrolls` (compat round 5 1c): what scrolls inside a scroll container
 /// goes into a `ScrollGroup` of it (see [`wrap_box_commands`]), so the
 /// frame can move it without repainting. An empty table = no groups.
+///
+/// `underlined`: the texts of links, whose line is painted with them — over and
+/// under what they are over and under, and as see-through.
 pub fn build_display_list_with_hidden(
     layout_root: &LayoutBox,
     paint: &PaintContext,
     clips: &ClipTable,
     scrolls: &ScrollTable,
+    underlined: &HashSet<BoxKey>,
 ) -> (Vec<DisplayCommand>, Vec<DisplayCommand>) {
     let ctx = &Painter {
         paint,
         clips,
         scrolls,
+        underlined,
+        root: layout_root,
+        table_rows: OnceCell::new(),
     };
     let mut commands = Vec::new();
     let mut hidden = Vec::new();
@@ -135,6 +148,25 @@ struct Painter<'a> {
     paint: &'a PaintContext<'a>,
     clips: &'a ClipTable,
     scrolls: &'a ScrollTable,
+    underlined: &'a HashSet<BoxKey>,
+    root: &'a LayoutBox,
+    /// The boxes under `root` that are a table's rows and groups, found once
+    /// one of them may have a background.
+    table_rows: OnceCell<HashSet<*const LayoutBox>>,
+}
+
+impl Painter<'_> {
+    /// Whether `layout_box` is a row or a group of rows of a table. (With the
+    /// same `display` outside one it is a block.)
+    fn is_table_row(&self, layout_box: &LayoutBox) -> bool {
+        layout_box
+            .styled_node()
+            .is_some_and(crate::layout::is_row_or_group)
+            && self
+                .table_rows
+                .get_or_init(|| crate::layout::rows_of_tables(self.root))
+                .contains(&std::ptr::from_ref(layout_box))
+    }
 }
 
 // Chrome UI and scrolling both reuse this helper to move already-built commands around.
@@ -538,6 +570,7 @@ fn paint_self(
     // through the image instead.
     match super::mask::mask_command(layout_box, alpha, ctx.paint) {
         Some(masked) => commands.extend(masked),
+        None if ctx.is_table_row(layout_box) => row_background(layout_box, alpha, commands),
         None => commands.extend(background_command(layout_box, alpha)),
     }
     if let Some(command) = gradient_command(layout_box, alpha) {
@@ -563,6 +596,14 @@ fn paint_self(
     if let Some(command) = text_command(layout_box, alpha) {
         commands.push(command);
     }
+    if let Some(node) = layout_box.styled_node()
+        && !ctx.underlined.is_empty()
+        && ctx.underlined.contains(&BoxKey::of(node))
+    {
+        let color = apply_alpha(LINK_LINE, alpha);
+        let line = link_line(layout_box.dimensions.content);
+        commands.push(DisplayCommand::SolidRect(color, line));
+    }
     // <input> / <textarea> draw their `value` attribute as text inside
     // the content box. Sits after `text_command` so an author-styled
     // element with both a child Text node and a `value` attribute
@@ -585,6 +626,24 @@ fn paint_self(
     if let Some(node) = layout_box.styled_node() {
         let key = crate::layout::BoxKey::of(node);
         wrap_box_commands(commands, start, key, ctx.clips, ctx.scrolls);
+    }
+}
+
+/// The colour of a link's line.
+const LINK_LINE: Color = Color {
+    r: 0,
+    g: 102,
+    b: 204,
+    a: 255,
+};
+
+/// The line under the text of a link, which is in `text`.
+pub(crate) fn link_line(text: Rect) -> Rect {
+    Rect {
+        y: text.y + text.height.max(1.0) - 1.0,
+        width: text.width.max(1.0),
+        height: 1.0,
+        ..text
     }
 }
 
@@ -883,33 +942,48 @@ fn bake_axis_aligned(commands: &mut [DisplayCommand], transform: Affine) {
     for command in commands {
         match command {
             DisplayCommand::SolidRect(_, rect) => transform_rect_in_place(rect, transform),
-            DisplayCommand::RoundedRect(_, rect, _) => transform_rect_in_place(rect, transform),
+            DisplayCommand::RoundedRect(_, rect, radii) => {
+                transform_rect_in_place(rect, transform);
+                *radii = transformed_radii(*radii, transform);
+            }
             DisplayCommand::RoundedBorder(border) => {
                 transform_rect_in_place(&mut border.rect, transform);
+                border.radii = transformed_radii(border.radii, transform);
                 let (sx, sy) = (transform.a.abs(), transform.d.abs());
-                let r = scalar_scale(transform).abs();
-                border.radii = CornerRadii {
-                    tl: border.radii.tl * r,
-                    tr: border.radii.tr * r,
-                    br: border.radii.br * r,
-                    bl: border.radii.bl * r,
-                };
                 let [top, right, bottom, left] = border.widths;
-                border.widths = [top * sy, right * sx, bottom * sy, left * sx];
+                let mut widths = [top * sy, right * sx, bottom * sy, left * sx];
+                let mut colors = border.colors;
+                if transform.a < 0.0 {
+                    widths.swap(1, 3);
+                    colors.swap(1, 3);
+                }
+                if transform.d < 0.0 {
+                    widths.swap(0, 2);
+                    colors.swap(0, 2);
+                }
+                (border.widths, border.colors) = (widths, colors);
             }
             DisplayCommand::Text(text) => {
-                let (x, y) = transform.apply_point(text.x, text.y);
-                text.x = x;
-                text.y = y;
-                // Text scales with the diagonal of the matrix. For uniform
-                // scale a == d so this is exact; non-uniform scale is a
-                // compromise (real CSS would distort glyphs along one axis,
-                // which the bitmap rasterizer here doesn't do).
-                let scale = scalar_scale(transform);
+                // Shaped at the larger of the two scales. What is left of the
+                // matrix then (it flattens or mirrors the glyphs) is the
+                // rasterizer's.
+                let scale = transform.a.abs().max(transform.d.abs());
                 text.font_size *= scale;
-                if let Some(line_height) = text.line_height.as_mut() {
-                    *line_height *= scale;
+                text.wrap_width = text.wrap_width.map(|width| scaled_wrap_width(width, scale));
+                text.line_height = text.line_height.map(|height| height * scale);
+                // (A hair's breadth is not worth losing crisp glyphs for.)
+                let keeps_shape = transform.a.min(transform.d) >= 0.99 * scale;
+                if keeps_shape || scale == 0.0 {
+                    (text.x, text.y) = transform.apply_point(text.x, text.y);
+                    continue;
                 }
+                (text.x, text.y) = (text.x * scale, text.y * scale);
+                let rest = Affine {
+                    a: transform.a / scale,
+                    d: transform.d / scale,
+                    ..transform
+                };
+                *command = DisplayCommand::TransformGroup(rest, vec![command.clone()]);
             }
             // A mirrored picture (`scaleX(-1)`) can't be baked: a negative
             // width draws nothing. The rasterizer maps it instead.
@@ -946,10 +1020,7 @@ fn bake_axis_aligned(commands: &mut [DisplayCommand], transform: Affine) {
                 transform_rect_in_place(&mut shadow.rect, transform);
                 if let Some((hole, radii)) = &mut shadow.hole {
                     transform_rect_in_place(hole, transform);
-                    let scale = scalar_scale(transform);
-                    for r in [&mut radii.tl, &mut radii.tr, &mut radii.br, &mut radii.bl] {
-                        *r *= scale;
-                    }
+                    *radii = transformed_radii(*radii, transform);
                 }
                 // Blur falloff travels with the box, so its pixel-space
                 // size has to scale with the matrix too — otherwise a 4x
@@ -973,9 +1044,28 @@ fn bake_axis_aligned(commands: &mut [DisplayCommand], transform: Affine) {
 
 fn scalar_scale(transform: Affine) -> f32 {
     // The matrix is axis-aligned for translate+scale (b == c == 0), so the
-    // average of the two diagonal entries is the obvious "scalar" scale to
-    // apply to inherently 1-dimensional things like font-size and blur.
-    (transform.a + transform.d) * 0.5
+    // average of the two diagonal entries (a mirrored axis has a negative one)
+    // is the obvious "scalar" scale to apply to inherently 1-dimensional things
+    // like radii and blur.
+    (transform.a.abs() + transform.d.abs()) * 0.5
+}
+
+/// The corners of a box under `transform`, each where the box has it then.
+fn transformed_radii(radii: CornerRadii, transform: Affine) -> CornerRadii {
+    let scale = scalar_scale(transform);
+    let CornerRadii { tl, tr, br, bl } = radii;
+    let [tl, tr, br, bl] = [tl, tr, br, bl].map(|radius| radius * scale);
+    let (tl, tr, br, bl) = if transform.a < 0.0 {
+        (tr, tl, bl, br)
+    } else {
+        (tl, tr, br, bl)
+    };
+    let (tl, tr, br, bl) = if transform.d < 0.0 {
+        (bl, br, tr, tl)
+    } else {
+        (tl, tr, br, bl)
+    };
+    CornerRadii { tl, tr, br, bl }
 }
 
 fn transform_rect_in_place(rect: &mut Rect, transform: Affine) {
@@ -1053,7 +1143,7 @@ fn has_integer_z_index(layout_box: &LayoutBox) -> bool {
     })
 }
 
-fn opacity_of(layout_box: &LayoutBox) -> f32 {
+pub(crate) fn opacity_of(layout_box: &LayoutBox) -> f32 {
     // CSS `opacity` is a unitless number in [0, 1]; default 1 (fully opaque).
     // Real CSS would isolate the subtree as a compositing group; we cheat by
     // multiplying the factor into every emitted color along the descendant
@@ -1117,6 +1207,43 @@ fn shadow_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> 
         color: apply_alpha(shadow.color, alpha),
         hole: Some((border, border_radii(node))),
     }))
+}
+
+/// The background colour of a table's row or group of rows: in its cells, not
+/// in the spacing between them.
+fn row_background(layout_box: &LayoutBox, alpha: f32, commands: &mut Vec<DisplayCommand>) {
+    let Some(DisplayCommand::SolidRect(color, _) | DisplayCommand::RoundedRect(color, ..)) =
+        background_command(layout_box, alpha)
+    else {
+        return;
+    };
+    let mut strip: Option<Rect> = None;
+    let mut boxes: Vec<&LayoutBox> = layout_box.children.iter().rev().collect();
+    while let Some(row) = boxes.pop() {
+        if row
+            .styled_node()
+            .is_some_and(crate::layout::is_row_or_group)
+        {
+            boxes.extend(row.children.iter().rev());
+            continue;
+        }
+        let cell = row.dimensions.border_box();
+        match &mut strip {
+            // (Cells with nothing between them are one.)
+            Some(strip)
+                if strip.x + strip.width == cell.x
+                    && (strip.y, strip.height) == (cell.y, cell.height) =>
+            {
+                strip.width += cell.width;
+            }
+            _ => commands.extend(
+                strip
+                    .replace(cell)
+                    .map(|strip| DisplayCommand::SolidRect(color, strip)),
+            ),
+        }
+    }
+    commands.extend(strip.map(|strip| DisplayCommand::SolidRect(color, strip)));
 }
 
 fn background_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {

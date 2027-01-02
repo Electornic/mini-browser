@@ -230,42 +230,25 @@ fn find_focused_text_field_box(
     None
 }
 
+/// The lines of the link under the pointer in another colour, over the ones
+/// painted with its text: only these change as the pointer moves.
 pub fn link_decoration_commands(
     links: &[LinkTarget],
     hovered_href: Option<&str>,
 ) -> Vec<render::DisplayCommand> {
-    // Link underlines are drawn as separate commands so hover state can change them cheaply.
+    let color = css::Color {
+        r: 180,
+        g: 60,
+        b: 140,
+        a: 255,
+    };
     links
         .iter()
-        .filter(|link| link.underline)
+        .filter(|link| link.underline && hovered_href == Some(link.href.as_str()))
         // A clip that hides the link hides its underline too.
         .filter(|link| link.clip.is_none_or(|c| c.width > 0.0 && c.height > 0.0))
         .map(|link| {
-            let color = if hovered_href == Some(link.href.as_str()) {
-                css::Color {
-                    r: 180,
-                    g: 60,
-                    b: 140,
-                    a: 255,
-                }
-            } else {
-                css::Color {
-                    r: 0,
-                    g: 102,
-                    b: 204,
-                    a: 255,
-                }
-            };
-
-            let underline = render::DisplayCommand::SolidRect(
-                color,
-                layout::Rect {
-                    x: link.rect.x,
-                    y: link.rect.y + link.rect.height.max(1.0) - 1.0,
-                    width: link.rect.width.max(1.0),
-                    height: 1.0,
-                },
-            );
+            let underline = render::DisplayCommand::SolidRect(color, render::link_line(link.rect));
             match link.clip {
                 Some(clip) => render::DisplayCommand::ClipGroup(clip, vec![underline]),
                 None => underline,

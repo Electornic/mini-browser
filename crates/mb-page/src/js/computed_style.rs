@@ -24,6 +24,7 @@
 // - custom properties (`--x`) read "" (they are a scope chain, not in the
 //   computed map — AGENTS.md).
 
+use super::util::Text;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -542,7 +543,7 @@ pub(super) fn register_computed_style(
     let (dom_g, styles_g, vp_g) = (dom.clone(), styles.clone(), viewport.clone());
     globals.set(
         "__mb_computed_value",
-        Func::from(move |id: u32, name: String| -> String {
+        Func::from(move |id: u32, Text(name): Text| -> String {
             let document = dom_g.borrow();
             let nid = NodeId::from_raw(id);
             if !matches!(

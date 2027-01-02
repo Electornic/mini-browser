@@ -10,6 +10,7 @@ mod svg;
 mod variables;
 
 pub use effects::{PropertyEffect, is_inherited, property_effect};
+pub use presentational::html_dimension;
 pub use restyle::{KeptStyle, Restyle, restyle_tree, style_tree_kept, target_move_restyles};
 pub use shadow::shadow_sheets_read_control_value;
 pub use svg::InlineSvg;
@@ -1375,8 +1376,15 @@ pub(super) const INHERITED_PROPERTIES: &[&str] = &[
 /// round 4 step 5a): when one axis is neither `visible` nor `clip`, the
 /// other's `visible` computes to `auto` and its `clip` to `hidden`. The
 /// axes may come from different declarations, so this is a style-pass
-/// step, not the shorthand parser's. An unset axis is `visible`.
+/// step, not the shorthand parser's. An unset axis is `visible`. `overlay` is
+/// another name for `auto`.
 fn resolve_overflow_axes(values: &mut PropertyMap) {
+    for name in ["overflow-x", "overflow-y"] {
+        if matches!(values.get(name), Some(Value::Keyword(k)) if k.eq_ignore_ascii_case("overlay"))
+        {
+            values.insert(name.into(), Value::Keyword("auto".into()));
+        }
+    }
     let axis = |values: &PropertyMap, name: &str| match values.get(name) {
         Some(Value::Keyword(k)) => k.to_ascii_lowercase(),
         _ => "visible".to_string(),

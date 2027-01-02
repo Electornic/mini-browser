@@ -240,10 +240,7 @@ pub fn clip_hint(document: &Document, layout_root: &LayoutBox, id: NodeId) -> Cl
         let axis = |name: &str| keyword(name).or_else(|| keyword("overflow"));
         let (x, y) = (axis("overflow-x"), axis("overflow-y"));
         let clips = |k: &Option<String>| {
-            matches!(
-                k.as_deref(),
-                Some("hidden" | "clip" | "scroll" | "auto" | "overlay")
-            )
+            matches!(k.as_deref(), Some("hidden" | "clip" | "scroll" | "auto"))
         };
         if !clips(&x) && !clips(&y) {
             continue;
@@ -259,7 +256,7 @@ pub fn clip_hint(document: &Document, layout_root: &LayoutBox, id: NodeId) -> Cl
         let kind = if cut_x { &x } else { &y };
         let sideways_out = rect.x + rect.width <= pad.x || rect.x >= pad.x + pad.width;
         return match kind.as_deref() {
-            Some("auto" | "scroll" | "overlay") => ClipHint::ScrollContainer,
+            Some("auto" | "scroll") => ClipHint::ScrollContainer,
             Some("hidden" | "clip") if cut_x && sideways_out => ClipHint::Carousel,
             _ => ClipHint::Other,
         };

@@ -240,7 +240,7 @@ fn parse_declaration_value<'i>(
     }
     if matches!(
         name,
-        "grid-template-columns" | "grid-template-rows" | "grid-auto-columns"
+        "grid-template-columns" | "grid-template-rows" | "grid-auto-columns" | "grid-auto-rows"
     ) {
         let value = parse_grid_track_list(input)?;
         return Ok(vec![Declaration {
