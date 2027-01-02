@@ -4256,6 +4256,9 @@ fn an_xhr_answers_in_the_type_it_was_asked_for() {
          out.push([...new Uint8Array(get('j', 'arraybuffer').response)].length);
          x = get('b', 'blob').response; out.push(x instanceof Blob, x.size, x.type);
          out.push(get('m', 'json').response.v, get('m', '').responseText.length, get('m', 'arraybuffer').response.byteLength);
+         // (What the page puts in their place is none of its business.)
+         DOMParser.prototype.parseFromString = String.prototype.trim = RegExp.prototype.exec = () => {{ throw 1; }};
+         x = get('h', 'document'); x.getResponseHeader = () => 'x/y'; out.push(x.response !== null);
          out.push(get('h', 'document').response.querySelector('p').textContent, get('p', 'document').response,
                   get('x', 'document').response.documentElement.textContent);
          x = new XMLHttpRequest(); x.onload = () => {{ throw new Error('mine'); }};
@@ -4265,7 +4268,7 @@ fn an_xhr_answers_in_the_type_it_was_asked_for() {
     assert_eq!(
         run(&mut b, &source),
         "\"한|true|json|InvalidStateError|InvalidStateError||<p>not json</p>|15|\
-         true|0 255 65 10|11|true|4|x/y|1|7|10|not json||not json|still\""
+         true|0 255 65 10|11|true|4|x/y|1|7|10|true|not json||not json|still\""
     );
     let lines = b.js.take_console_messages();
     assert!(lines[0].text.contains("mine"), "{:?}", lines);

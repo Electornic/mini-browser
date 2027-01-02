@@ -3,7 +3,13 @@
     // Request bodies (round 7 2c): the extractor fetch shares (`fetch_boot.js`).
     var bodySlot = globalThis.__mb_body_slot;
     var report = globalThis.__mb_report_error;
-    var parseJson = JSON.parse, DOMParserCtor = DOMParser;
+    var parseJson = JSON.parse;
+    // (As they were before the page's scripts: one may put its own in place.)
+    var apply = Reflect.apply, parser = new DOMParser();
+    var parseFromString = DOMParser.prototype.parseFromString;
+    var toLowerCase = String.prototype.toLowerCase, trim = String.prototype.trim;
+    var indexOf = String.prototype.indexOf, substring = String.prototype.substring;
+    var exec = RegExp.prototype.exec, XML_TYPE = /^$|^(text|application)\/xml$|^[^/]+\/[^/]+\+xml$/;
     var TYPES = { '': 1, text: 1, json: 1, arraybuffer: 1, blob: 1, document: 1 };
     function invalidState(message) {
         var err = new Error('InvalidStateError: ' + message);
@@ -12,10 +18,12 @@
     }
     // What came as a document, if its type is one's (no type is XML's).
     function asDocument(text, type) {
-        type = type.split(';')[0].trim().toLowerCase();
-        if (type === 'text/html') return new DOMParserCtor().parseFromString(text, type);
-        if (!/^$|^(text|application)\/xml$|^[^/]+\/[^/]+\+xml$/.test(type)) return null;
-        var made = new DOMParserCtor().parseFromString(text, 'text/xml');
+        var end = apply(indexOf, type, [';']);
+        if (end >= 0) type = apply(substring, type, [0, end]);
+        type = apply(toLowerCase, apply(trim, type, []), []);
+        if (type === 'text/html') return apply(parseFromString, parser, [text, type]);
+        if (apply(exec, XML_TYPE, [type]) === null) return null;
+        var made = apply(parseFromString, parser, [text, 'text/xml']);
         return made.documentElement ? made : null;
     }
     var UNSENT = 0;
@@ -83,9 +91,9 @@
             } else if (responseType === 'arraybuffer') {
                 made = bodySlot.bytes(text, bytes).buffer;
             } else if (responseType === 'blob') {
-                made = bodySlot.blob(bodySlot.bytes(text, bytes), self.getResponseHeader('content-type') || '');
+                made = bodySlot.blob(bodySlot.bytes(text, bytes), headerOf('content-type') || '');
             } else {
-                made = asDocument(text, self.getResponseHeader('content-type') || '');
+                made = asDocument(text, headerOf('content-type') || '');
             }
             return made;
         }
@@ -242,15 +250,16 @@
             self.readyState = UNSENT;
         };
 
-        self.getResponseHeader = function (name) {
-            var needle = String(name).toLowerCase();
+        function headerOf(name) {
+            var needle = apply(toLowerCase, name, []);
             for (var i = 0; i < responseHeaders.length; i += 2) {
-                if (responseHeaders[i].toLowerCase() === needle) {
+                if (apply(toLowerCase, responseHeaders[i], []) === needle) {
                     return responseHeaders[i + 1];
                 }
             }
             return null;
-        };
+        }
+        self.getResponseHeader = function (name) { return headerOf(String(name)); };
 
         self.getAllResponseHeaders = function () {
             var buf = '';

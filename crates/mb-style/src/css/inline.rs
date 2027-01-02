@@ -19,10 +19,12 @@ pub fn declaration_texts(text: &str) -> Vec<String> {
     while let Some(ch) = rest.chars().next() {
         let mut taken = ch.len_utf8();
         match ch {
+            // (A line that goes on in the next may end in two characters.)
+            '\\' if rest[taken..].starts_with("\r\n") => taken += 2,
             '\\' => taken += rest[taken..].chars().next().map_or(0, char::len_utf8),
             _ if quote.is_some() => {
                 // (A line's end closes one that was left open.)
-                if Some(ch) == quote || ch == '\n' {
+                if Some(ch) == quote || matches!(ch, '\n' | '\r' | '\x0c') {
                     quote = None;
                 }
             }
@@ -356,6 +358,9 @@ mod tests {
                 "a: A/**/B| b:1/**/px",
             ),
             ("a: 'x\n; b: 1", "a: 'x\n| b: 1"),
+            ("a: 'x\r; b: 1", "a: 'x\r| b: 1"),
+            ("a: 'x\\\r\n;y'; b: 1", "a: 'x\\\r\n;y'| b: 1"),
+            ("a: 'x\\\n;y'; b: 1", "a: 'x\\\n;y'| b: 1"),
             ("가: url(나;) 다\\", "가: url(나;) 다\\"),
             ("a: ); b: 1", "a: )| b: 1"),
         ] {
