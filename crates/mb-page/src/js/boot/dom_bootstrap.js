@@ -50,7 +50,7 @@
             if (!globalThis.__mb_elem_text_content_alive(this._nodeId)) return null;
             return globalThis.__mb_elem_text_content(this._nodeId);
         },
-        set: function (v) { globalThis.__mb_elem_set_text_content(this._nodeId, String(v)); },
+        set: function (v) { globalThis.__mb_elem_set_text_content(this._nodeId, v == null ? '' : String(v)); },
         configurable: true, enumerable: true,
     });
     Object.defineProperty(elemProto, 'parentElement', {
@@ -100,7 +100,7 @@
     });
     Object.defineProperty(elemProto, 'innerHTML', {
         get: function () { return globalThis.__mb_elem_inner_html(this._nodeId); },
-        set: function (v) { globalThis.__mb_elem_set_inner_html(this._nodeId, String(v)); },
+        set: function (v) { globalThis.__mb_elem_set_inner_html(this._nodeId, v === null ? '' : String(v)); },
         configurable: true, enumerable: true,
     });
 
@@ -442,18 +442,19 @@
     });
     Object.defineProperty(textProto, 'textContent', {
         get: function () { return globalThis.__mb_text_content(this._nodeId); },
-        set: function (v) { globalThis.__mb_text_set(this._nodeId, String(v)); },
+        set: function (v) { globalThis.__mb_text_set(this._nodeId, v == null ? '' : String(v)); },
         configurable: true, enumerable: true,
     });
-    // CharacterData.data / Node.nodeValue / nodeName for text nodes.
+    // CharacterData.data / Node.nodeValue / nodeName for text nodes. (`null`
+    // is no text. `undefined` is none for `nodeValue` and `textContent`.)
     Object.defineProperty(textProto, 'data', {
         get: function () { return globalThis.__mb_text_content(this._nodeId); },
-        set: function (v) { globalThis.__mb_text_set(this._nodeId, String(v)); },
+        set: function (v) { globalThis.__mb_text_set(this._nodeId, v === null ? '' : String(v)); },
         configurable: true, enumerable: true,
     });
     Object.defineProperty(textProto, 'nodeValue', {
         get: function () { return globalThis.__mb_text_content(this._nodeId); },
-        set: function (v) { globalThis.__mb_text_set(this._nodeId, String(v)); },
+        set: function (v) { globalThis.__mb_text_set(this._nodeId, v == null ? '' : String(v)); },
         configurable: true, enumerable: true,
     });
     Object.defineProperty(textProto, 'nodeName', {
@@ -469,14 +470,11 @@
     Object.defineProperty(commentProto, 'nodeName', {
         value: '#comment', writable: false, configurable: true, enumerable: true,
     });
-    var charDataAccessor = {
-        get: function () { return globalThis.__mb_text_content(this._nodeId); },
-        set: function (v) { globalThis.__mb_text_set(this._nodeId, String(v)); },
-        configurable: true, enumerable: true,
-    };
-    Object.defineProperty(commentProto, 'data', charDataAccessor);
-    Object.defineProperty(commentProto, 'nodeValue', charDataAccessor);
-    Object.defineProperty(commentProto, 'textContent', charDataAccessor);
+    var charData = ['data', 'nodeValue', 'textContent'];
+    for (var ci = 0; ci < charData.length; ci++) {
+        Object.defineProperty(commentProto, charData[ci],
+            Object.getOwnPropertyDescriptor(textProto, charData[ci]));
+    }
     // CharacterData.length (UTF-16 code units, like the string's own).
     Object.defineProperty(charProto, 'length', {
         get: function () {

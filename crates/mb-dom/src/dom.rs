@@ -1133,7 +1133,8 @@ impl Document {
     }
 
     /// Detach every child of `id` and replace them with a single text node
-    /// carrying `text` — the DOM `textContent =` setter. The old children
+    /// carrying `text`, or with nothing for no text — the DOM `textContent =`
+    /// setter. The old children
     /// stay alive, detached (compat round 4 2a-keep: jQuery collects
     /// `childNodes`, clears the holder this way, then inserts the nodes).
     ///
@@ -1146,7 +1147,12 @@ impl Document {
             Some(node) => node.children.clone(),
             None => return Err(TreeError::NotAChild),
         };
-        if self.depth(id) >= MAX_DOM_DEPTH {
+        // (No text is no node: jQuery takes the first child of what it
+        // emptied so for the element it made.)
+        if text.is_empty() && kids.is_empty() {
+            return Ok(());
+        }
+        if !text.is_empty() && self.depth(id) >= MAX_DOM_DEPTH {
             return Err(TreeError::TooDeep);
         }
         self.children_leave(id);
@@ -1159,8 +1165,10 @@ impl Document {
             }
         }
         self.reshape_in(id);
-        let text_id = self.create_text(text);
-        self.attach_unchecked(id, text_id);
+        if !text.is_empty() {
+            let text_id = self.create_text(text);
+            self.attach_unchecked(id, text_id);
+        }
         Ok(())
     }
 
@@ -1698,6 +1706,13 @@ mod tests {
         let host_node = doc.get(host).unwrap();
         assert_eq!(host_node.children.len(), 1);
         assert_eq!(doc.text(host_node.children[0]), Some("fresh"));
+
+        // No text is no node, and nothing in place of nothing is no change.
+        doc.replace_with_text(host, String::new()).unwrap();
+        assert!(doc.get(host).unwrap().children.is_empty());
+        let before = doc.revision();
+        doc.replace_with_text(host, String::new()).unwrap();
+        assert_eq!(doc.revision(), before);
     }
 
     #[test]
