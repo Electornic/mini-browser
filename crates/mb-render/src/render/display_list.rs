@@ -320,7 +320,7 @@ fn walk_layer<'a>(
     // those itself.
     let items = lays_out_items(layout_box);
     let mut positioned: Vec<Layer<'a>> = Vec::new();
-    for child in &layout_box.children {
+    for child in painted_children(layout_box) {
         collect_positioned_into(
             child,
             items,
@@ -399,7 +399,7 @@ fn walk_in_tree_order<'a>(
     visit: &mut dyn FnMut(&'a LayoutBox, f32, Affine),
 ) {
     let items = lays_out_items(layout_box);
-    for child in &layout_box.children {
+    for child in painted_children(layout_box) {
         // Stop at any positioned box — its painting belongs to its enclosing
         // stacking context, where z-order is decided.
         if is_layer(child, items) {
@@ -450,7 +450,7 @@ fn walk_phase<'a>(
     visit: &mut dyn FnMut(&'a LayoutBox, f32, Affine),
 ) {
     let items = lays_out_items(layout_box);
-    for child in &layout_box.children {
+    for child in painted_children(layout_box) {
         if is_layer(child, items) {
             continue;
         }
@@ -475,6 +475,16 @@ fn walk_phase<'a>(
         }
         walk_phase(child, phase, in_line, alpha, transform, visit);
     }
+}
+
+/// The boxes painted in `layout_box`. What is typed in a `<textarea>` takes
+/// the place of the text it came with.
+fn painted_children(layout_box: &LayoutBox) -> &[LayoutBox] {
+    let typed_in = layout_box.styled_node().is_some_and(|node| {
+        matches!(&node.node_type, NodeType::Element(element)
+            if element.tag_name == "textarea" && element.attributes.contains_key("value"))
+    });
+    if typed_in { &[] } else { &layout_box.children }
 }
 
 /// Whether a float is among the content `layout_box` paints
@@ -802,7 +812,7 @@ fn collect_positioned_into<'a>(
     let effective_alpha = inherited_alpha * opacity_of(layout_box);
     let effective_transform = inherited_transform.compose(transform_for(layout_box));
     let items = lays_out_items(layout_box);
-    for child in &layout_box.children {
+    for child in painted_children(layout_box) {
         collect_positioned_into(child, items, out, effective_alpha, effective_transform);
     }
 }

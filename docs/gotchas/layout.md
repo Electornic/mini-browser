@@ -127,6 +127,16 @@
 ### float 폭과 줄바꿈 (호환성 3차 3d)
 - 블록 흐름의 `width:auto` float 는 shrink-to-fit(`block.rs::float_width` → `inline_block_shrink_to_fit_width`)으로 폭을 정한 뒤 `layout_node_sized` 로 **블록 의미 그대로** 배치한다 — out-of-flow 처럼 `layout_inline_block_node` 로 놓지 말 것(자식을 단순히 쌓아 float 안의 float·`clear` 를 잃는다). 놓는 자리는 `block::FloatBox::place` 하나다(아래 절). 측정은 자식의 `%` 폭을 가용 폭의 %로 읽는다(Chrome 은 크기 탐색에서 auto) — kakaocorp Slick 캐러셀이 세로로 쌓이는 원인, 후속.
 
+### 지난 프레임에서 만든 화면 = 처음부터 만든 화면 (전수 점검 5번, 2027-01-02)
+스타일 일부만 다시 하기, 경계 안만 다시 배치하기(`view/partial.rs`), 안 바뀐 상자 가져오기(`layout/reuse.rs`)는 저마다 손으로 쓴 모양의 시험만 있었다. `tests/fuzz_layout/steps.rs` 가 무작위 페이지를 스크립트처럼 한 걸음씩 바꾸며 매번 둘을 견준다(상자·잘리는 곳·링크·그리기 목록).
+- **빠른 길이나 배치를 고치면 길게 돌린다**: `MB_FUZZ_CASES=20000 cargo test --release -p mb-render --test fuzz_layout steps_long -- --ignored --nocapture`(1분 30초쯤, 시작 시드는 `MB_FUZZ_SEED`). 보통 `cargo test` 는 300개만 본다. 실패는 줄인 페이지와 걸음으로 나온다.
+- 만들 때 4천 개에 16개쯤 어긋났고, 까닭은 넷이었다(고친 뒤 15만여 개에 0개):
+  - **fixed 는 부모를 따라가지 않는다.** absolute·fixed 상자를 제자리로 옮기는 일은 안쪽 상자를 놓기 **전**이다(`absolute::reposition`). 뒤에 옮기면 안의 fixed 가 같이 끌려간다(처음부터 만든 화면도 그랬다).
+  - **줄 위에 놓이는 상자는 경계가 아니다.** `<button>`·`<b>` 는 `display` 가 `block` 이 아니면(`flow-root`·`flex` 여도) 줄 위에 있고, 따로 배치하면 다른 폭이 된다(`boundary::is_layout_boundary_style`).
+  - **float 가 옆에 있는지는 `floats::SLIVER` 만큼 봐준다.** 옮긴 좌표는 더한 순서에 따라 몇 비트씩 달라, 딱 위에 있던 float 가 옆에 있는 것이 된다. 맥락에 좌표로 묻는 새 질문도 같다.
+  - **`display: none` 인 자식은 배치 길을 고르는 데 안 낀다**(`is_native_block`). 숨은 float 하나로 부모의 배치가 taffy 와 우리 것 사이를 오갔다.
+- 아직 안 견주는 것: 테두리·여백 상자(두 배치가 접힌 여백을 다르게 적는다), 줄 안의 글자 자리, 창 크기가 바뀌는 걸음.
+
 ### `<canvas>` 는 그림처럼 놓인다 (2026-12-22)
 
 - 원래 크기가 `width`/`height` 속성(기본 300×150, 음수·글자는 기본값)인 대체 요소다. 속성은 CSS 크기로 옮기지 않는다 — `style="width:200px"` 만 있으면 높이는 비율에서 나온다. 레이아웃 전의 `getComputedStyle` 도 이 크기를 준다.

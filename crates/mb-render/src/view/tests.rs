@@ -1703,6 +1703,23 @@ fn a_clamped_box_stays_clamped_when_the_layout_falls_back() {
 }
 
 #[test]
+fn a_button_is_no_boundary_whatever_its_display() {
+    // It is on a line, as wide as what is in it.
+    for display in ["flow-root", "flex", "inline-block"] {
+        let css = format!("button {{ display: {display}; overflow: auto; height: 50px }}");
+        let page = |width: u32| {
+            format!(
+                r#"<html><body><button><label style="width: {width}px">a</label></button></body></html>"#
+            )
+        };
+        assert!(
+            !partial_view(&page(20), &page(90), &css).is_partial(),
+            "{display}"
+        );
+    }
+}
+
+#[test]
 fn no_boundary_in_a_grid_column_its_content_sizes() {
     // An area past the template's one column makes an implicit `auto`
     // column, which the item's content sizes.

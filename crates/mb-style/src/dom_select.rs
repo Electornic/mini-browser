@@ -259,7 +259,7 @@ impl<'a> selectors::Element for MatchingElement<'a> {
                         .attributes
                         .get("placeholder")
                         .is_some_and(|p| !p.replace(['\r', '\n'], "").is_empty())
-                    && self.current_value(elem).is_empty()
+                    && self.doc.control_value(self.id).is_empty()
             }
             NonTSPseudoClass::ReadWrite => self.is_read_write(elem),
             NonTSPseudoClass::ReadOnly => !self.is_read_write(elem),
@@ -587,67 +587,7 @@ impl MatchingElement<'_> {
         if !elem.tag_name.eq_ignore_ascii_case("option") {
             return false;
         }
-        if elem.attributes.contains_key("selected") {
-            return true;
-        }
-        let Some(select) = self.enclosing_select() else {
-            return false;
-        };
-        if self
-            .doc
-            .element_data(select)
-            .is_some_and(|s| s.attributes.contains_key("multiple"))
-        {
-            return false;
-        }
-        let mut options = Vec::new();
-        self.collect_options(select, 0, &mut options);
-        !options.iter().any(|&o| {
-            self.doc
-                .element_data(o)
-                .is_some_and(|e| e.attributes.contains_key("selected"))
-        }) && options.first() == Some(&self.id)
-    }
-
-    /// The `<select>` an option belongs to: its parent, or its
-    /// `<optgroup>` parent's parent.
-    fn enclosing_select(&self) -> Option<NodeId> {
-        let is = |id: NodeId, tag: &str| {
-            self.doc
-                .element_data(id)
-                .is_some_and(|e| e.tag_name.eq_ignore_ascii_case(tag))
-        };
-        let parent = self.parent_id()?;
-        if is(parent, "select") {
-            return Some(parent);
-        }
-        let grandparent = self.doc.get(parent)?.parent?;
-        (is(parent, "optgroup") && is(grandparent, "select")).then_some(grandparent)
-    }
-
-    /// The select's options in tree order (direct and in optgroups).
-    fn collect_options(&self, id: NodeId, depth: usize, out: &mut Vec<NodeId>) {
-        let Some(node) = self.doc.get(id) else { return };
-        for &child in &node.children {
-            let Some(e) = self.doc.element_data(child) else {
-                continue;
-            };
-            if e.tag_name.eq_ignore_ascii_case("option") {
-                out.push(child);
-            } else if depth == 0 && e.tag_name.eq_ignore_ascii_case("optgroup") {
-                self.collect_options(child, 1, out);
-            }
-        }
-    }
-
-    /// A control's current value (this engine keeps it in `value`); a
-    /// `<textarea>` without one shows its text.
-    fn current_value(&self, elem: &ElementData) -> String {
-        match elem.attributes.get("value") {
-            Some(v) => v.clone(),
-            None if elem.tag_name.eq_ignore_ascii_case("textarea") => child_text(self.doc, self.id),
-            None => String::new(),
-        }
+        self.doc.is_chosen(self.id)
     }
 
     /// `:read-write`: a mutable text control (`readonly` applies, neither
@@ -745,7 +685,7 @@ impl MatchingElement<'_> {
             });
         if text {
             return !elem.attributes.contains_key("readonly")
-                && self.current_value(elem).is_empty();
+                && self.doc.control_value(self.id).is_empty();
         }
         match kind.as_deref() {
             Some("checkbox") => !elem.attributes.contains_key("checked"),

@@ -80,6 +80,12 @@ fn reposition(
         }
         resolve_percent_height(layout_box, target_cb);
         resolve_inset_height(layout_box, target_cb);
+        // Then to its place, before what is in it: a fixed box in it is
+        // placed in the window and stays there.
+        let (delta_x, delta_y) = absolute_offset_delta(layout_box, target_cb);
+        if delta_x != 0.0 || delta_y != 0.0 {
+            shift_layout_subtree(layout_box, delta_x, delta_y);
+        }
     }
 
     // If THIS box is positioned, descendants resolve their containing block
@@ -119,12 +125,6 @@ fn reposition(
         super::reuse::spoil(node);
     }
 
-    if let Some(target_cb) = resolution_cb {
-        let (delta_x, delta_y) = absolute_offset_delta(layout_box, target_cb);
-        if delta_x != 0.0 || delta_y != 0.0 {
-            shift_layout_subtree(layout_box, delta_x, delta_y);
-        }
-    }
     WidenedFor {
         absolute: inside.absolute || widened_for.absolute,
         fixed: inside.fixed || widened_for.fixed,

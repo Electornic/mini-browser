@@ -16,13 +16,13 @@ pub(super) fn push_char_to_input_value(
     ch: char,
 ) -> bool {
     let mut document = document.borrow_mut();
+    let mut value = document.control_value(node_id);
     let Some(elem) = document.element_data_mut(node_id) else {
         return false;
     };
     if !is_text_field(elem) {
         return false;
     }
-    let mut value = elem.attributes.get("value").cloned().unwrap_or_default();
     value.push(ch);
     let before = elem.attributes.insert("value".into(), value);
     // The keystroke went through `element_data_mut`, which doesn't bump the
@@ -43,13 +43,13 @@ pub(super) fn pop_char_from_input_value(
     node_id: NodeId,
 ) -> bool {
     let mut document = document.borrow_mut();
+    let mut value = document.control_value(node_id);
     let Some(elem) = document.element_data_mut(node_id) else {
         return false;
     };
     if !is_text_field(elem) {
         return false;
     }
-    let mut value = elem.attributes.get("value").cloned().unwrap_or_default();
     if value.is_empty() {
         return false;
     }

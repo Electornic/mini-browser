@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 mod change_log;
 pub use change_log::Opaque;
+mod controls;
 mod shadow;
 mod siblings;
 pub use shadow::SlotMemo;
@@ -308,6 +309,9 @@ pub struct Document {
     /// their definition (compat round 6 4b, `:defined`). Written only
     /// through [`Self::set_custom_defined`] (which bumps the revision).
     custom_defined: std::collections::BTreeSet<NodeId>,
+    /// `<select>`s a script left with nothing chosen (`selectedIndex = -1`),
+    /// each with the options it had (`controls.rs`).
+    none_chosen: Vec<(NodeId, Vec<NodeId>)>,
     /// A lower node cap than [`MAX_DOM_NODES`] for this document — tests
     /// reach the cap without two million nodes. `None` = the cap.
     node_limit: Option<usize>,
@@ -581,6 +585,13 @@ impl Document {
         self.touch();
     }
 
+    /// [`Self::reshape`], for a change in the children of `parent`.
+    #[track_caller]
+    fn reshape_in(&mut self, parent: NodeId) {
+        self.reshape();
+        self.recheck_none_chosen(parent);
+    }
+
     /// The change log's opacity, to put back after a change that touches
     /// none of `ids` in the rendered tree — a subtree built or taken apart
     /// before it is attached, a parse into fresh nodes (compat round 9 1a:
@@ -751,7 +762,7 @@ impl Document {
             .get_mut(parent)
             .expect("append_child: parent id missing from arena");
         parent_slot.children.push(child);
-        self.reshape();
+        self.reshape_in(parent);
         self.settle_apart(apart);
     }
 
@@ -1045,7 +1056,7 @@ impl Document {
                 if let Some(child) = self.get_mut(id) {
                     child.parent = None;
                 }
-                self.reshape();
+                self.reshape_in(p);
             }
             None => {
                 let len_before = self.roots.len();
@@ -1075,7 +1086,7 @@ impl Document {
         if let Some(child_node) = self.get_mut(child) {
             child_node.parent = None;
         }
-        self.reshape();
+        self.reshape_in(parent);
         self.settle_apart(apart);
         true
     }
@@ -1140,7 +1151,7 @@ impl Document {
                 node.parent = None;
             }
         }
-        self.reshape();
+        self.reshape_in(id);
         let text_id = self.create_text(text);
         self.attach_unchecked(id, text_id);
         Ok(())
@@ -1202,7 +1213,7 @@ impl Document {
         if let Some(p) = self.get_mut(parent) {
             p.children.insert(pos, new_child);
         }
-        self.reshape();
+        self.reshape_in(parent);
         Ok(())
     }
 
@@ -1271,7 +1282,7 @@ impl Document {
                 }
             }
         }
-        self.reshape();
+        self.reshape_in(parent);
         if log.is_some() {
             self.settle_apart(log);
         } else if let Some((node, count, parent)) = first {
@@ -1348,7 +1359,7 @@ impl Document {
         if let Some(old) = self.get_mut(old_child) {
             old.parent = None;
         }
-        self.reshape();
+        self.reshape_in(parent);
         Ok(())
     }
 

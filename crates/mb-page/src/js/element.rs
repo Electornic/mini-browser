@@ -150,13 +150,7 @@ pub(super) fn register_element_hooks(
     let dom_g = dom.clone();
     globals.set(
         "__mb_elem_value",
-        Func::from(move |id: u32| -> String {
-            let document = dom_g.borrow();
-            document
-                .element_data(NodeId::from_raw(id))
-                .and_then(|e| e.attributes.get("value").cloned())
-                .unwrap_or_default()
-        }),
+        Func::from(move |id: u32| -> String { dom_g.borrow().control_value(NodeId::from_raw(id)) }),
     )?;
 
     let dom_g = dom.clone();
@@ -164,16 +158,18 @@ pub(super) fn register_element_hooks(
         "__mb_elem_set_value",
         Func::from(move |ctx: Ctx<'_>, id: u32, value: String| -> Result<()> {
             let mut document = dom_g.borrow_mut();
-            match document.element_data_mut(NodeId::from_raw(id)) {
+            let id = NodeId::from_raw(id);
+            match document.element_data_mut(id) {
+                // (The option that has it is chosen, or none.)
+                Some(elem) if elem.tag_name == "select" => {
+                    let has_it = |&option: &NodeId| document.control_value(option) == value;
+                    let option = document.select_options(id).find(has_it);
+                    document.choose_option(id, option);
+                    Ok(())
+                }
                 Some(elem) => {
                     let old = elem.attributes.insert("value".into(), value.clone());
-                    touch_if_changed(
-                        &mut document,
-                        NodeId::from_raw(id),
-                        "value",
-                        old.as_deref(),
-                        &value,
-                    );
+                    touch_if_changed(&mut document, id, "value", old.as_deref(), &value);
                     Ok(())
                 }
                 None => Err(stale_node(&ctx)),
