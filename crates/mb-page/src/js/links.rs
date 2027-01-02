@@ -24,6 +24,8 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
+use super::insertion::Body;
+use crate::async_runtime::Line;
 use crate::dom::{Document, NodeId, NodeType};
 
 /// Link fetches a page's scripts may start per document (compat round 5
@@ -41,11 +43,25 @@ pub(crate) struct LinkSheet {
 }
 
 /// A dynamic link fetch waiting for its task.
-pub(crate) struct LinkTask {
-    pub(crate) node: NodeId,
-    pub(crate) url: String,
+pub(super) struct LinkTask {
+    pub(super) node: NodeId,
+    /// The `href` it is for.
+    pub(super) href: String,
+    pub(super) url: String,
     /// `None` = the fetch failed: `error`.
-    pub(crate) css: Option<String>,
+    pub(super) css: Body,
+}
+
+impl LinkTask {
+    /// Whether its link still has the `href` it is for (it may have gone
+    /// back to the one before, or have none now).
+    pub(super) fn is_wanted(&self, document: &Document) -> bool {
+        let attributes = document.element_data(self.node).map(|it| &it.attributes);
+        attributes.is_some_and(|it| {
+            is_stylesheet_rel(it.get("rel"))
+                && it.get("href").is_some_and(|href| href.trim() == self.href)
+        })
+    }
 }
 
 #[derive(Default)]
@@ -58,6 +74,7 @@ pub(crate) struct LinkSheets {
     /// parsing ends.
     document_links: Vec<(u32, bool)>,
     tasks: VecDeque<LinkTask>,
+    pub(super) line: Line,
     started: usize,
     cap_reported: bool,
     /// `<style>` sheets' CSSOM rule lists (compat round 7 2f —
@@ -107,12 +124,29 @@ impl LinkSheets {
         std::mem::take(&mut self.document_links)
     }
 
-    pub(crate) fn push_task(&mut self, task: LinkTask) {
+    /// A link has one fetch: a later one (its `href` changed) takes the place
+    /// of the one before, whichever comes first.
+    pub(super) fn push_task(&mut self, task: LinkTask) {
+        self.tasks.retain(|before| before.node != task.node);
         self.tasks.push_back(task);
     }
 
-    pub(crate) fn take_tasks(&mut self) -> Vec<LinkTask> {
-        self.tasks.drain(..).collect()
+    /// Forget the fetches their link no longer wants.
+    pub(super) fn forget_unwanted(&mut self, document: &Document) {
+        self.tasks.retain(|task| task.is_wanted(document));
+    }
+
+    /// The fetches so far, or, not to wait for any, those that are in.
+    pub(super) fn take_tasks(&mut self, waits: bool) -> Vec<LinkTask> {
+        let mut ready = Vec::new();
+        for mut task in std::mem::take(&mut self.tasks) {
+            if waits || task.css.arrived() {
+                ready.push(task);
+            } else {
+                self.tasks.push_back(task);
+            }
+        }
+        ready
     }
 
     pub(crate) fn has_tasks(&self) -> bool {

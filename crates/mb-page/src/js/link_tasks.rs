@@ -1,18 +1,28 @@
 use super::*;
 
 impl JsRuntime {
-    /// Activate the dynamic link sheets fetched since the last call and
-    /// fire `load` / `error` at their links, as tasks (compat round 5 3c).
+    /// Activate the dynamic link sheets fetched since the last call (all of
+    /// them, waiting, unless the shell said not to wait) and fire `load` /
+    /// `error` at their links, as tasks (compat round 5 3c).
     /// Returns whether there were any. Called from the
     /// [`Self::drain_pending_jobs`] loop, never from inside a JS call.
     pub(super) fn run_link_tasks(&mut self) -> bool {
-        let tasks = self.link_sheets.borrow_mut().take_tasks();
+        let waits = self.waits_until().is_some();
+        let mut link_sheets = self.link_sheets.borrow_mut();
+        link_sheets.forget_unwanted(&self.dom.borrow());
+        let tasks = link_sheets.take_tasks(waits);
+        drop(link_sheets);
         if tasks.is_empty() {
             return false;
         }
         for task in tasks {
-            let ok = task.css.is_some();
-            if let Some(css) = task.css {
+            // (The `load` of one before may have changed it.)
+            if !task.is_wanted(&self.dom.borrow()) {
+                continue;
+            }
+            let css = task.css.wait(&self.console);
+            let ok = css.is_some();
+            if let Some(css) = css {
                 self.link_sheets
                     .borrow_mut()
                     .activate(task.node, task.url, css);
