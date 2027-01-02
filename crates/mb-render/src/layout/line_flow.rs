@@ -46,7 +46,8 @@ use super::block::{FloatBox, FloatRoom};
 use super::floats::{self, FIT_EPSILON};
 use super::inline::{
     is_forced_break, is_inline_node, is_splittable_inline, layout_forced_break, layout_grid_item,
-    layout_inline_or_inline_block, measure_inline_text, text_never_wraps, vertical_align_shift_dy,
+    layout_inline_or_inline_block, layout_out_of_flow, measure_inline_text, text_never_wraps,
+    vertical_align_shift_dy,
 };
 use super::{
     BoxType, Dimensions, EdgeSizes, LayoutBox, Rect, apply_relative_offset, collapsed_text,
@@ -93,6 +94,15 @@ enum Item<'a> {
     /// it (its inline ancestors move and hold it), and gets its place once
     /// the line has its height.
     LowerFloat(LayoutBox, FloatRoom),
+    /// What is out of the flow, for its static position: where it stands on
+    /// the line or, a block, at the start of a line — the next one when there
+    /// is something before it (`below`).
+    Out {
+        node: &'a StyledNode,
+        below: bool,
+        /// In an inline that changed (`reuse::under`).
+        under: bool,
+    },
     /// The start / end of an element the line boxes flow through.
     Open(&'a StyledNode, Edges),
     Close(&'a StyledNode),
@@ -101,8 +111,7 @@ enum Item<'a> {
 /// Whether the line boxes flow through `node` instead of laying it out as
 /// one box: a plain inline element with no size of its own, no
 /// super/subscript shift (applied to a whole box), no transform, and only
-/// inline-level or floating children (an out-of-flow child keeps the old
-/// one-box path, where its static position is defined). A percentage is no
+/// inline-level or floating children besides what is out of the flow. A percentage is no
 /// size here (CSS 2.1 §10.2: none applies): it is one or not depending on
 /// when it is asked, and the measure has to answer as the line boxes do.
 pub(super) fn flows_through(node: &StyledNode, base: f32) -> bool {
@@ -114,8 +123,11 @@ pub(super) fn flows_through(node: &StyledNode, base: f32) -> bool {
         && !matches!(node.value("transform"), Some(crate::css::Value::TransformList(ops)) if !ops.is_empty())
         && node.children.iter().all(|child| {
             is_display_none(child)
-                || (!is_out_of_flow(child) && (has_float(child) || is_inline_node(child)))
+                || is_out_of_flow(child)
+                || has_float(child)
+                || is_inline_node(child)
         })
+        && !node.children.iter().all(|child| is_out_of_flow(child))
 }
 
 /// Text the line boxes may break: `white-space: normal` (collapsible, no
@@ -376,7 +388,8 @@ impl<'a> Packer<'a> {
             | Item::Close(..)
             | Item::Break(_)
             | Item::Float(_)
-            | Item::LowerFloat(..) => {}
+            | Item::LowerFloat(..)
+            | Item::Out { .. } => {}
             // Text that collapsed to nothing is not content: the line
             // still starts after it (§4.1.2 removes spaces at its start).
             Item::Text { text: Some(t), .. } if t.is_empty() => {}
@@ -412,6 +425,9 @@ impl<'a> Packer<'a> {
             let w = match &last {
                 Item::Open(_, edges) => left_edges(edges),
                 Item::Text { text: Some(t), .. } if self.after_break && t.is_empty() => 0.0,
+                // (After a space it is with the next word; a block stays
+                // below the line that it came after.)
+                Item::Out { below: false, .. } if self.trailing_space => 0.0,
                 _ => {
                     self.current.items.push(last);
                     break;
@@ -490,6 +506,13 @@ impl<'a> Packer<'a> {
         if is_display_none(node) {
             return;
         }
+        if is_out_of_flow(node) {
+            self.take_break();
+            let below = self.has_content && !is_inline_node(node);
+            let under = super::reuse::under();
+            self.push(Item::Out { node, below, under }, 0.0);
+            return;
+        }
         if let NodeType::Text(raw) = &node.node_type {
             self.text(node, raw);
             return;
@@ -553,7 +576,11 @@ impl<'a> Packer<'a> {
         for item in self.current.items.iter().rev() {
             let (node, text, width) = match item {
                 Item::Text { node, text, width } => (node, text, width),
-                Item::Open(..) | Item::Close(_) | Item::Float(_) | Item::LowerFloat(..) => continue,
+                Item::Open(..)
+                | Item::Close(_)
+                | Item::Float(_)
+                | Item::LowerFloat(..)
+                | Item::Out { .. } => continue,
                 _ => break,
             };
             let text = match (text, &node.node_type) {
@@ -1114,6 +1141,7 @@ fn trim_line_end(line: &mut Line<'_>) {
                     | Item::Break(_)
                     | Item::Float(_)
                     | Item::LowerFloat(..)
+                    | Item::Out { .. }
             ) {
                 continue;
             }
@@ -1270,8 +1298,7 @@ fn break_clears(node: &StyledNode) -> Option<(bool, bool)> {
 /// an inline formatting context packed into lines from `(content_x,
 /// content_y)` down, `content_width` wide less the floats beside them.
 /// Returns the boxes in document order (fragments of a node spanning lines
-/// in line order) and the lines' total height. Out-of-flow children are the
-/// caller's.
+/// in line order) and the lines' total height.
 pub(super) fn layout_lines(
     children: &[StyledNode],
     content_x: f32,
@@ -1311,9 +1338,7 @@ pub(super) fn layout_lines(
     };
     packer.fit(0.0);
     for child in children {
-        if !is_out_of_flow(child) {
-            packer.piece(child);
-        }
+        packer.piece(child);
     }
     let (boxes, end) = packer.finish();
     (boxes, end - content_y)
@@ -1344,7 +1369,17 @@ impl<'a> PlacedLines<'a> {
             super::inline::InlineAlign::Right => (width - line.width).max(0.0),
         };
         let x = left + offset + if self.count == 0 { indent } else { 0.0 };
-        self.count += 1;
+        // A line of nothing but what is out of the flow is none (CSS 2.1
+        // §9.4.2).
+        let is_out = |item: &Item<'_>| matches!(item, Item::Out { .. });
+        let is_none = line.items.iter().any(is_out)
+            && line.items.iter().all(|item| match item {
+                Item::Out { .. } | Item::Close(_) => true,
+                Item::Open(_, edges) => left_edges(edges) == 0.0,
+                Item::Text { text, .. } => text.as_deref() == Some(""),
+                _ => false,
+            });
+        self.count += usize::from(!is_none);
         let mut placer = Placer {
             x,
             line_y,
@@ -1352,7 +1387,7 @@ impl<'a> PlacedLines<'a> {
             frames: Vec::new(),
             top: Vec::new(),
         };
-        let mut lower: Vec<(Vec<usize>, FloatRoom)> = Vec::new();
+        let mut lower: Vec<(Vec<usize>, Option<FloatRoom>)> = Vec::new();
         for &(node, edges) in &self.open {
             placer.open(node, edges, false);
         }
@@ -1373,7 +1408,25 @@ impl<'a> PlacedLines<'a> {
                 }
                 Item::Float(laid) => placer.add(laid, None),
                 Item::LowerFloat(laid, room) => {
-                    lower.push((placer.next_path(), room));
+                    lower.push((placer.next_path(), Some(room)));
+                    placer.add(laid, None);
+                }
+                Item::Out { node, below, under } => {
+                    if below {
+                        lower.push((placer.next_path(), None));
+                    }
+                    let x = if is_inline_node(node) {
+                        placer.x
+                    } else {
+                        self.content_x
+                    };
+                    let laid = super::reuse::with_under(under || super::reuse::under(), || {
+                        if is_inline_node(node) {
+                            layout_out_of_flow(node, x, line_y, self.base)
+                        } else {
+                            super::block::layout_out_of_flow_in_block(node, x, line_y, self.base)
+                        }
+                    });
                     placer.add(laid, None);
                 }
                 Item::Atom {
@@ -1429,7 +1482,7 @@ impl<'a> PlacedLines<'a> {
         let line_height = placer
             .top
             .iter()
-            .map(|(child, _)| height_on_line(child))
+            .map(|(child, _)| if is_none { 0.0 } else { height_on_line(child) })
             .fold(0.0, f32::max);
         let before = self.boxes.len();
         for (mut child, shift) in placer.top {
@@ -1439,23 +1492,27 @@ impl<'a> PlacedLines<'a> {
             self.boxes.push(child);
         }
         for (path, room) in lower {
-            let (dx, dy) = room.take(line_y + line_height);
+            let (dx, dy) = match room {
+                Some(room) => room.take(line_y + line_height),
+                None => (0.0, line_height),
+            };
             let mut path = path.into_iter();
             let mut at = path.next().and_then(|i| self.boxes.get_mut(before + i));
             for i in path {
                 at = at.and_then(|b| b.children.get_mut(i));
             }
-            if let Some(float) = at {
-                super::shift_layout_subtree(float, dx, dy);
+            if let Some(lowered) = at {
+                super::shift_layout_subtree(lowered, dx, dy);
             }
         }
         line_height
     }
 }
 
-/// What a box on a line adds to its height: a float beside it nothing.
+/// What a box on a line adds to its height: a float beside it nothing, and
+/// nothing what is out of the flow.
 fn height_on_line(layout_box: &LayoutBox) -> f32 {
-    if super::box_styled_node(layout_box).is_some_and(has_float) {
+    if super::box_styled_node(layout_box).is_some_and(|it| has_float(it) || is_out_of_flow(it)) {
         return 0.0;
     }
     outer_rect(layout_box).height

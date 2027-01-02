@@ -612,11 +612,17 @@ fn paint(
         render::build_display_list_with_hidden(layout, &paint_ctx, clips, scrolls)
     });
     // Measured before the canvas fill goes in (it spans the viewport).
-    let scroll_height = margin_box_bottom(layout)
-        .max(layout_overflow_bottom(layout, clips))
-        .max(document_height(&commands))
-        // `visibility: hidden` content still scrolls (step 1a).
-        .max(document_height(&hidden_commands));
+    // `visibility: hidden` content still scrolls (step 1a).
+    let scroll_height = commands
+        .iter()
+        .chain(&hidden_commands)
+        .filter(|command| {
+            !matches!(command, render::DisplayCommand::PinGroup(node, _)
+                if is_fixed_to_the_window(*node, scrolls))
+        })
+        .map(command_bottom)
+        .fold(margin_box_bottom(layout), f32::max)
+        .max(layout_overflow_bottom(layout, clips, scrolls));
     if let Some(color) = styled.and_then(canvas_background) {
         // Cover the viewport and the whole document, under everything.
         let height = (viewport_height as f32).max(scroll_height);
@@ -657,11 +663,21 @@ fn canvas_background(html: &style::StyledNode) -> Option<css::Color> {
 /// still scrolls). A box counts only as far as its overflow clip lets it
 /// (compat round 3 step 3 — content cut by `overflow: hidden` doesn't
 /// scroll), and not at all when the clip hides it. Iterative: layout trees
-/// are as deep as the DOM.
-fn layout_overflow_bottom(root: &layout::LayoutBox, clips: &layout::ClipTable) -> f32 {
+/// are as deep as the DOM. What is fixed to the window scrolls nothing into
+/// view.
+fn layout_overflow_bottom(
+    root: &layout::LayoutBox,
+    clips: &layout::ClipTable,
+    scrolls: &layout::ScrollTable,
+) -> f32 {
     let mut bottom = 0.0_f32;
     let mut stack = vec![root];
     while let Some(layout_box) = stack.pop() {
+        if layout::box_styled_node(layout_box)
+            .is_some_and(|node| is_fixed_to_the_window(node.node_id, scrolls))
+        {
+            continue;
+        }
         let d = &layout_box.dimensions;
         let border = layout::Rect {
             x: d.content.x - d.padding.left - d.border.left,
@@ -687,6 +703,14 @@ fn layout_overflow_bottom(root: &layout::LayoutBox, clips: &layout::ClipTable) -
         stack.extend(layout_box.children.iter());
     }
     bottom
+}
+
+/// Whether `node` is `position: fixed` with no box around it that holds it (a
+/// `transform`).
+fn is_fixed_to_the_window(node: dom::NodeId, scrolls: &layout::ScrollTable) -> bool {
+    scrolls
+        .pin(node)
+        .is_some_and(|pin| pin.kind == layout::PinKind::Fixed)
 }
 
 fn margin_box_bottom(layout_box: &layout::LayoutBox) -> f32 {

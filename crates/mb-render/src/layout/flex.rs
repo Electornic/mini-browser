@@ -753,11 +753,11 @@ fn flex_line(
     } else if free < 0.0 {
         let total_shrink_weight: f32 = line
             .iter()
-            .map(|&(i, child)| flex_shrink(child) * main_axis_outer(&boxes[i], direction))
+            .map(|&(i, child)| flex_shrink(child) * main_axis_content(&boxes[i], direction))
             .sum();
         if total_shrink_weight > 0.0 {
             for &(i, child) in line {
-                let weight = flex_shrink(child) * main_axis_outer(&boxes[i], direction);
+                let weight = flex_shrink(child) * main_axis_content(&boxes[i], direction);
                 if weight > 0.0 {
                     // free is negative; delta is the (negative) size delta to
                     // apply to this item, so larger weights shrink more.
@@ -1222,7 +1222,7 @@ fn align_self(node: &StyledNode, container: AlignItems) -> AlignItems {
 /// clamp moved them the way the total violation points (or all of them
 /// when it is 0), and distribute again among the rest. At most one round
 /// per item. Weights are the same as the unlimited path (grow factor;
-/// shrink factor × outer base size).
+/// shrink factor × inner base size).
 fn resolve_limited_flex(
     boxes: &mut [LayoutBox],
     in_flow: &[(usize, &StyledNode)],
@@ -1236,14 +1236,10 @@ fn resolve_limited_flex(
         FlexDirection::Row => clamp_width(child, size.max(floors[k]), content_width),
         FlexDirection::Column => clamp_height(child, size.max(floors[k])),
     };
-    let content_main = |b: &LayoutBox| match direction {
-        FlexDirection::Row => b.dimensions.content.width,
-        FlexDirection::Column => b.dimensions.content.height,
-    };
     let items: Vec<(f32, f32)> = in_flow
         .iter()
         .map(|&(i, _)| {
-            let base = content_main(&boxes[i]);
+            let base = main_axis_content(&boxes[i], direction);
             (base, main_axis_outer(&boxes[i], direction) - base)
         })
         .collect();
@@ -1287,7 +1283,7 @@ fn resolve_limited_flex(
             if growing {
                 flex_grow(child)
             } else {
-                flex_shrink(child) * (items[k].0 + items[k].1)
+                flex_shrink(child) * items[k].0
             }
         };
         let total_weight: f32 = (0..items.len())
@@ -1473,6 +1469,16 @@ fn grow_item_main(layout_box: &mut LayoutBox, delta: f32, direction: FlexDirecti
     }
 }
 
+/// How big an item itself is, which is what it shrinks by (§9.7): not its
+/// margins, borders and padding.
+fn main_axis_content(layout_box: &LayoutBox, direction: FlexDirection) -> f32 {
+    let content = layout_box.dimensions.content;
+    match direction {
+        FlexDirection::Row => content.width,
+        FlexDirection::Column => content.height,
+    }
+}
+
 fn main_axis_outer(layout_box: &LayoutBox, direction: FlexDirection) -> f32 {
     let outer = outer_rect(layout_box);
     match direction {
@@ -1515,7 +1521,7 @@ pub(super) fn scrolls(node: &StyledNode) -> bool {
         FlexDirection::Column => "overflow-y",
     };
     matches!(node.value(axis).or_else(|| node.value("overflow")),
-        Some(Value::Keyword(keyword)) if matches!(keyword.as_str(), "auto" | "scroll" | "overlay"))
+        Some(Value::Keyword(keyword)) if matches!(keyword.as_str(), "auto" | "scroll"))
 }
 
 /// `flex` or `inline-flex` — the legacy path read only `flex`, so an

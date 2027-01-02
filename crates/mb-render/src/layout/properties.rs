@@ -679,9 +679,10 @@ fn svg_attribute(node: &NodeStyle, element: &ElementData, name: &str) -> Option<
     (v.is_finite() && (0.0..=MAX_CSS_LENGTH).contains(&v)).then_some(v)
 }
 
+/// The px that a `width` or `height` attribute says. (A percentage is none.)
 pub(crate) fn attribute_length(element: &ElementData, name: &str) -> Option<f32> {
-    element
-        .attributes
-        .get(name)
-        .and_then(|value| value.parse::<f32>().ok())
+    match crate::style::html_dimension(element.attributes.get(name)?)? {
+        Value::Length(px, crate::css::Unit::Px) => Some(px),
+        _ => None,
+    }
 }
