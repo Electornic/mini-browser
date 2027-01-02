@@ -4124,3 +4124,138 @@ fn a_row_of_a_table_is_around_its_cells_and_shows_a_new_background() {
     );
     assert_eq!(red(&mut browser), 0);
 }
+
+// ---- 전수 점검 5번 묶음: 스크립트 기능 -----------------------------------
+
+#[test]
+fn an_inline_style_is_changed_one_declaration_at_a_time() {
+    let mut b = page(
+        "<html><body><p id=p style=\"background: url(data:image/png;base64,AA==); margin-top: 5px\">",
+    );
+    let source = "var s = document.getElementById('p').style, out = [];
+        s.color = 'red'; out.push(s.cssText);
+        // Short for another: the last one wins, and takes what it is all of.
+        s.margin = '0px'; out.push(s.cssText);
+        s.marginTop = '3px'; s.margin = '1px'; out.push(s.cssText);
+        s.cssText = 'margin-top: 1px; margin: 2px; color: red'; s.marginTop = '9px'; out.push(s.cssText);
+        s.color = 'blue'; out.push(s.cssText);
+        s.margin = ''; out.push(s.cssText);
+        s.color = 'red; margin: 1px'; out.push(s.cssText);
+        s.cssText = 'border-collapse: collapse; border-top-color: red'; s.border = '0'; out.push(s.cssText);
+        out.join('|')";
+    assert_eq!(
+        run(&mut b, source),
+        "\"background: url(data:image/png;base64,AA==); margin-top: 5px; color: red|\
+         background: url(data:image/png;base64,AA==); color: red; margin: 0px|\
+         background: url(data:image/png;base64,AA==); color: red; margin: 1px|\
+         margin: 2px; color: red; margin-top: 9px|margin: 2px; color: blue; margin-top: 9px|\
+         color: blue|color: blue|border-collapse: collapse; border: 0\""
+    );
+}
+
+#[test]
+fn a_log_line_never_throws_and_is_only_so_long() {
+    let mut b = page("<html><body>");
+    let source = "var bad = { toString() { throw 1; } }, n = Object.create(null);
+        console.log(n, bad, Symbol('s')); console.count(n); console.error('x'.repeat(50000));
+        setTimeout(() => { throw n; }, 0); 'on'";
+    assert_eq!(run(&mut b, source), "\"on\"");
+    b.display_list(800, 600, &input::WindowInput::default());
+    let lines: Vec<String> =
+        b.js.take_console_messages()
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+    assert_eq!(lines[0], "[object Object] [object Object] Symbol(s)");
+    assert_eq!(lines[1], "[object Object]: 1");
+    assert!(lines[2].len() < 10_100 && lines[2].ends_with("(40000 more bytes)"));
+    assert!(lines[3].contains("[object Object]"), "{}", lines[3]);
+}
+
+#[test]
+fn a_request_object_sends_its_bytes_as_they_are() {
+    let (port, server) = record_requests(2);
+    let b = page(&format!(
+        "<html><body><script>
+           var bytes = new Uint8Array([0, 255, 128, 10]);
+           var r = new Request('http://127.0.0.1:{port}/log', {{ method: 'POST', body: new Blob([bytes], {{ type: 'x/a' }}) }});
+           fetch(r.clone()); fetch(new Request(r, {{ headers: {{ 'X-Second': '1' }} }}), {{}});
+         </script>"
+    ));
+    for request in server.join().unwrap() {
+        assert_eq!(split_request(&request).1, [0, 255, 128, 10]);
+    }
+    drop(b);
+}
+
+#[test]
+fn a_page_s_own_stream_is_the_body_of_a_response() {
+    let mut b = page(
+        "<html><body><script>var out = [], n = 0;
+           var said = '{\"a\":\"가\"}', bytes = new TextEncoder().encode(said);
+           var source = () => new ReadableStream({ pull(c) {
+             // A character in two halves.
+             if (n++ % 2) { c.enqueue(bytes.slice(7)); c.close(); } else c.enqueue(bytes.slice(0, 7)); } });
+           var r = new Response(source());
+           r.text().then(t => { out.push(t === said, r.bodyUsed);
+             return new Response(source()).json(); }).then(j => { out.push(j.a);
+             return new Response(new ReadableStream({ start(c) { c.enqueue('text'); } })).text();
+           }).catch(e => { out.push(e.name); });
+           var taken = source(); taken.getReader();
+           for (var f of [() => new Response(taken), () => new Request('/', { method: 'POST', body: source() })])
+             try { f(); out.push('no'); } catch (e) { out.push(e.name); }
+         </script>",
+    );
+    b.js.drain_pending_jobs();
+    assert_eq!(
+        run(&mut b, "out.join()"),
+        "\"TypeError,TypeError,true,true,가,TypeError\""
+    );
+}
+
+#[test]
+fn an_xhr_answers_in_the_type_it_was_asked_for() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut asked = [0; 2048];
+            let read = std::io::Read::read(&mut stream, &mut asked).unwrap();
+            let body: &[u8] = match &asked[..read.min(6)] {
+                b"GET /b" => &[0, 255, 65, 10],
+                b"GET /j" => "{\"v\":\"한\"}".as_bytes(),
+                _ => b"<p>not json</p>",
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: x/y\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            std::io::Write::write_all(&mut stream, &[head.as_bytes(), body].concat()).unwrap();
+        }
+    });
+    let mut b = page("<html><body>");
+    let source = format!(
+        "var get = (path, type) => {{ var x = new XMLHttpRequest(); x.open('GET', 'http://127.0.0.1:{port}/' + path, false);
+           x.responseType = type; x.responseType = 'nonsense'; x.send(); return x; }};
+         var out = [], x = get('j', 'json');
+         out.push(x.response.v, x.response === x.response, x.responseType);
+         try {{ x.responseText; }} catch (e) {{ out.push(e.name); }}
+         try {{ x.responseType = ''; }} catch (e) {{ out.push(e.name); }}
+         out.push(get('p', 'json').response, get('p', 'text').response, get('p', '').responseText.length);
+         x = get('b', 'arraybuffer').response; out.push(x instanceof ArrayBuffer, [...new Uint8Array(x)].join(' '));
+         out.push([...new Uint8Array(get('j', 'arraybuffer').response)].length);
+         x = get('b', 'blob').response; out.push(x instanceof Blob, x.size, x.type);
+         out.push(get('p', 'document').response.querySelector('p').textContent);
+         x = new XMLHttpRequest(); x.onload = () => {{ throw new Error('mine'); }};
+         x.addEventListener('load', () => out.push('still')); x.open('GET', 'http://127.0.0.1:{port}/j', false); x.send();
+         out.join('|')"
+    );
+    assert_eq!(
+        run(&mut b, &source),
+        "\"한|true|json|InvalidStateError|InvalidStateError||<p>not json</p>|15|\
+         true|0 255 65 10|11|true|4|x/y|not json|still\""
+    );
+    let lines = b.js.take_console_messages();
+    assert!(lines[0].text.contains("mine"), "{:?}", lines);
+}

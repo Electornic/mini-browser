@@ -15,6 +15,8 @@
     // Round 6 P2: each entry keeps the script that registered it (`src`)
     // and runs under it — the probe's error attribution only.
     var survey = globalThis.__mb_survey;
+    var apply = Reflect.apply, slice = Array.prototype.slice, sort = Array.prototype.sort;
+    function sooner(a, b) { return a.deadline - b.deadline; }
 
     // Push the current pending count out to Rust so `has_pending_work()`
     // (and through it `wants_continuous_redraw`) can decide whether the
@@ -32,7 +34,7 @@
         if (typeof cb !== 'function') { cancelled[id] = true; return id; }
         var delay = Math.max(0, +ms || 0);
         queue.push({
-            id: id, cb: cb, delay: delay, repeat: false,
+            id: id, cb: cb, args: apply(slice, arguments, [2]), delay: delay, repeat: false,
             deadline: globalThis.__mb_clock_now() + delay, src: survey.src(),
         });
         syncPending();
@@ -44,7 +46,7 @@
         if (typeof cb !== 'function') { cancelled[id] = true; return id; }
         var delay = Math.max(0, +ms || 0);
         queue.push({
-            id: id, cb: cb, delay: delay, repeat: true,
+            id: id, cb: cb, args: apply(slice, arguments, [2]), delay: delay, repeat: true,
             deadline: globalThis.__mb_clock_now() + delay, src: survey.src(),
         });
         syncPending();
@@ -82,17 +84,18 @@
             }
             queue = still;
             if (due.length === 0) break;
-            dueNow = due;
+            // By when they were due; those of one time as they were set.
+            dueNow = apply(sort, due, [sooner]);
             for (dueAt = 0; dueAt < dueNow.length;) {
                 var entry = dueNow[dueAt++];
                 if (cancelled[entry.id]) continue;
                 fired++;
                 survey.enter(entry.src);
-                try { entry.cb(); } catch (err) { globalThis.__mb_report_error('timer callback', err); }
+                try { apply(entry.cb, globalThis, entry.args); } catch (err) { globalThis.__mb_report_error('timer callback', err); }
                 finally { survey.leave(); }
                 if (entry.repeat && !cancelled[entry.id]) {
                     queue.push({
-                        id: entry.id, cb: entry.cb, delay: entry.delay, repeat: true,
+                        id: entry.id, cb: entry.cb, args: entry.args, delay: entry.delay, repeat: true,
                         deadline: globalThis.__mb_clock_now() + entry.delay, src: entry.src,
                     });
                 }
@@ -127,7 +130,7 @@
             var entry = rafNow[rafAt++];
             if (cancelled['raf:' + entry.id]) continue;
             survey.enter(entry.src);
-            try { entry.cb(timestamp); } catch (err) { globalThis.__mb_report_error('animation frame callback', err); }
+            try { apply(entry.cb, globalThis, [timestamp]); } catch (err) { globalThis.__mb_report_error('animation frame callback', err); }
             finally { survey.leave(); }
         }
         rafNow = [];

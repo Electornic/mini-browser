@@ -72,6 +72,13 @@
 - 서 있던 노드가 나무에서 빠지면 그 자리로 옮겨야 하는데(DOM 의 pre-removing steps), 빠진 뒤에는 어디였는지 알 수 없다. `mb-dom` `dom/iterators.rs` 의 `leaves` 를 **노드를 떼는 모든 길이 떼기 전에** 부른다. 새로 떼는 길을 만들면 같이 부를 것.
 - 끝난 것을 알 길이 없어 마지막에 쓴 16개만 따라간다.
 
+### 내장 기능이 페이지 코드를 부르고 받는 모양 (전수 점검 B10·B20·B21·B23–B26, 2027-01-02)
+- 페이지 함수는 `apply(cb, globalThis, args)` 로 부른다: `entry.cb()` 로 부르면 `this` 가 엔진의 것이 된다. `setTimeout(f, ms, a, b)` 의 나머지 인자도 넘기고, 밀린 타이머는 **기한 순서**로 돈다(같은 기한은 건 순서).
+- 페이지 함수가 던진 것은 삼키지 말고 `__mb_report_error` 로 콘솔에 남긴다. 콘솔에 넣는 글은 `shown()` 을 지난다: `String(Object.create(null))` 은 예외다. 한 줄은 1만 바이트까지(`console.rs` `cut`).
+- 요청에 싣는 것은 글로 바꾸기 전의 것이다: `Request` 는 `text()` 가 읽을 글과 보낼 바이트(`sent`)를 따로 든다. 온 몸이 UTF-8 이 아니면 바이트도 같이 온다(`response_tuple` 의 마지막, 한 글자에 한 바이트) — XHR 의 `arraybuffer`·`blob` 이 쓴다.
+- `new Response(스트림)` 은 끝까지 읽어 글이 된다. 스트림을 **보내는** 것과 그런 응답의 `clone()` 은 안 되고 `TypeError` 다.
+- `style` 의 글은 `;` 로 그냥 자르지 말고 `css::declaration_texts` 로 나눈다(`url(data:…;base64,…)`). 축약 속성과 그 세부 속성은 뒤에 쓴 것이 이기므로, 값을 바꿀 때 뒤에 겹치는 것이 있으면 맨 뒤로 옮긴다(`css::longhands_of`). 남은 것: 축약만 있을 때 세부를 읽거나 지우는 것은 안 된다(`margin: 1px` 에서 `style.marginTop` 은 `""`).
+
 ### 스크립트 에러 위치
 - 페이지 스크립트는 `EvalOptions::filename` 에 **라벨**을 달고 평가된다: 외부 = 원래 `src` 속성 값, 인라인 = `{쿼리 뺀 문서 URL}#inline-{n}`(0부터, 문서 순서). 에러 줄은 `js/error_location.rs` 한 곳에서 만든다 — `{message} (near "callee") at {url}:{line}:{col}`(URL 은 쿼리·프래그먼트 제거, `#inline-n` 만 유지). 최상위 에러는 `execute_with_url` 의 `ScriptError` → `install_document` 가 콘솔 버퍼에 `Uncaught in script: …`, 리스너·타이머·rAF 는 `__mb_report_error` 가 `err.stack` 을 Rust 로 넘겨 같은 함수를 탄다. 새 에러 경로를 만들면 이 둘 중 하나로 — `String(err)` 만 남기지 말 것.
 - quickjs-ng 의 열 번호는 줄 안 **1부터 세는 UTF-8 바이트** 오프셋이다(글자·UTF-16 아님 — 실측). 소스에서 위치를 찾을 땐 `error_location::char_index_at_byte` 처럼 바이트 → 글자로 바꿀 것(안 바꾸면 앞에 한글이 있는 줄에서 엉뚱한 토큰을 자른다 — 4차 2단계 daum 의 가짜 `this.ws.removeEventListener`). 표시하는 `:line:col` 은 QuickJS 값 그대로.

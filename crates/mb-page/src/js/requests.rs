@@ -42,7 +42,18 @@ use crate::net;
 
 /// What `__mb_net_settle` gets: `(ok, status, statusText, finalUrl, body,
 /// headers_flat)` — the shape the synchronous hooks return.
-pub(super) type ResponseTuple = List<(bool, u16, String, String, String, Vec<String>)>;
+///
+/// (ok, status, its phrase, the address it came from, the body as text, the
+/// headers flat, and the body one char per byte when it isn't that text).
+pub(super) type ResponseTuple = List<(
+    bool,
+    u16,
+    String,
+    String,
+    String,
+    Vec<String>,
+    Option<String>,
+)>;
 
 type Answer = std::result::Result<net::FetchResult, net::NetworkError>;
 
@@ -99,18 +110,21 @@ pub(super) type SharedRequests = Rc<RefCell<Requests>>;
 pub(super) fn settle_args(answer: Answer) -> (ResponseTuple, String) {
     match answer {
         Ok(result) => (response_tuple(result), String::new()),
-        Err(err) => (
-            List((
-                false,
-                0,
-                String::new(),
-                String::new(),
-                String::new(),
-                Vec::new(),
-            )),
-            format!("{err:?}"),
-        ),
+        Err(err) => (no_response(), format!("{err:?}")),
     }
+}
+
+/// The exchange that came to nothing: status 0, no address.
+pub(super) fn no_response() -> ResponseTuple {
+    List((
+        false,
+        0,
+        String::new(),
+        String::new(),
+        String::new(),
+        Vec::new(),
+        None,
+    ))
 }
 
 /// A finished exchange as the JS side reads it.
@@ -122,13 +136,21 @@ pub(super) fn response_tuple(result: net::FetchResult) -> ResponseTuple {
         .iter()
         .flat_map(|(n, v)| [n.clone(), v.clone()])
         .collect();
+    let (text, bytes) = match String::from_utf8(result.response.body) {
+        Ok(text) => (text, None),
+        Err(other) => (
+            String::from_utf8_lossy(other.as_bytes()).into_owned(),
+            Some(other.as_bytes().iter().copied().map(char::from).collect()),
+        ),
+    };
     List((
         ok,
         result.response.status_code,
         result.response.reason_phrase,
         result.final_url.to_string(),
-        String::from_utf8_lossy(&result.response.body).into_owned(),
+        text,
         headers_flat,
+        bytes,
     ))
 }
 

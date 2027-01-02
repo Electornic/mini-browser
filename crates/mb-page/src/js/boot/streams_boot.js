@@ -13,6 +13,7 @@
     var NumberCtor = Number;
     var push = Array.prototype.push, shift = Array.prototype.shift;
     var encode = TextEncoder.prototype.encode, encoder = new TextEncoder();
+    var decode = TextDecoder.prototype.decode, decoder = new TextDecoder();
     var responseBody = globalThis.__mb_response_body;
     delete globalThis.__mb_response_body;
 
@@ -242,6 +243,42 @@
 
     // ---- Response.body ------------------------------------------------------
     if (!responseBody) return;
+    // A response made from a page's own stream.
+    var Uint8ArrayCtor = Uint8Array, setBytes = Uint8Array.prototype.set;
+    responseBody.isStream = function (body) {
+        return body !== null && typeof body === 'object' && !!apply(weakGet, streams, [body]);
+    };
+    responseBody.adopt = function (stream, body) {
+        var st = apply(weakGet, streams, [stream]);
+        if (st.reader || st.disturbed) {
+            throw new TypeErrorCtor("Failed to construct 'Response': Response body object should not be disturbed or locked");
+        }
+        st.onDisturb = function () { body.used = true; };
+        body.isLocked = function () { return !!st.reader; };
+    };
+    // All its text, given to `use`.
+    responseBody.readAll = function (stream, use) {
+        var st = apply(weakGet, streams, [stream]), chunks = [], size = 0;
+        new ReadableStreamDefaultReader(stream);
+        function next() {
+            return then(readFrom(st), function (r) {
+                if (r.done) {
+                    var all = new Uint8ArrayCtor(size);
+                    for (var i = 0, at = 0; i < chunks.length; at += chunks[i++].length) apply(setBytes, all, [chunks[i], at]);
+                    return use(apply(decode, decoder, [all]));
+                }
+                if (!(r.value instanceof Uint8ArrayCtor)) {
+                    var e = new TypeErrorCtor('Received non-Uint8Array chunk');
+                    cancelStream(st, e);
+                    throw e;
+                }
+                apply(push, chunks, [r.value]);
+                size += r.value.length;
+                return next();
+            });
+        }
+        return next();
+    };
     var NULL_BODY_STATUS = [101, 204, 205, 304];
     var indexOf = Array.prototype.indexOf;
     getter(responseBody.proto, 'body', function () {

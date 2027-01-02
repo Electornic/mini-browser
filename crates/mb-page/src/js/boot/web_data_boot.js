@@ -453,6 +453,16 @@
         value: sendBeacon, writable: true, configurable: true, enumerable: true,
     });
 
+    // What came, for XMLHttpRequest's `responseType`: the bytes of a text, or
+    // those of a byte string.
+    bodySlot.blob = function (bytes, type) { return makeBlob(bytes, normalizeType(type)); };
+    bodySlot.bytes = function (text, byteText) {
+        if (byteText === null) return apply(encode, encoder, [text]);
+        var bytes = new Uint8ArrayCtor(byteText.length);
+        for (var i = 0; i < bytes.length; i++) bytes[i] = apply(charCodeAt, byteText, [i]);
+        return bytes;
+    };
+
     bodySlot.extract = function (body) {
         if (body !== null && typeof body === 'object' && apply(weakHas, prepared, [body])) {
             return apply(weakGet, prepared, [body]);

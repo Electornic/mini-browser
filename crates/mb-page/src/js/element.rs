@@ -1488,7 +1488,8 @@ fn walk_descendant_matches(
 // Parse an inline `style` attribute into ordered (property, value) pairs.
 // Property names are lowercased; empty / malformed chunks are dropped.
 fn parse_style_decls(s: &str) -> Vec<(String, String)> {
-    s.split(';')
+    css::declaration_texts(s)
+        .into_iter()
         .filter_map(|chunk| {
             let chunk = chunk.trim();
             if chunk.is_empty() {
@@ -1523,17 +1524,38 @@ fn style_get(style_attr: &str, prop: &str) -> String {
 }
 
 // Upsert `prop` = `value`, or delete it when `value` is empty, then
-// reserialize. Insertion order is preserved for stable round-trips.
+// reserialize. Insertion order is preserved for stable round-trips, as long
+// as no later declaration is for the same property: a shorthand and what it
+// is short for are. Those that `prop` is all of go with it.
 fn style_set(style_attr: &str, prop: &str, value: &str) -> String {
     let prop = prop.to_ascii_lowercase();
     let value = value.trim();
     let mut decls = parse_style_decls(style_attr);
-    if value.is_empty() {
-        decls.retain(|(k, _)| *k != prop);
-    } else if let Some(slot) = decls.iter_mut().find(|(k, _)| *k == prop) {
-        slot.1 = value.to_string();
-    } else {
-        decls.push((prop, value.to_string()));
+    // (One value and no more declarations after it.)
+    if css::declaration_texts(value).len() > 1 {
+        return serialize_style_decls(&decls);
+    }
+    let name = prop.as_str();
+    let all = css::longhands_of(&name);
+    let covered = |name: &str| {
+        css::longhands_of(&name)
+            .iter()
+            .all(|name| all.contains(name))
+    };
+    let shares = |name: &str| {
+        css::longhands_of(&name)
+            .iter()
+            .any(|name| all.contains(name))
+    };
+    let at = decls.iter().position(|(k, _)| *k == prop);
+    match at.filter(|at| !decls.iter().skip(at + 1).any(|(k, _)| shares(k))) {
+        Some(at) if !value.is_empty() => decls[at].1 = value.to_string(),
+        _ => {
+            decls.retain(|(k, _)| !covered(k));
+            if !value.is_empty() {
+                decls.push((prop, value.to_string()));
+            }
+        }
     }
     serialize_style_decls(&decls)
 }
