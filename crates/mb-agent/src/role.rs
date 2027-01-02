@@ -60,6 +60,16 @@ pub(crate) fn input_type(index: &DomIndex<'_>, id: NodeId) -> String {
         .to_ascii_lowercase()
 }
 
+/// Whether `id` is a field that text is typed in, whatever role the page gives
+/// it.
+pub(crate) fn is_typed_in(index: &DomIndex<'_>, id: NodeId) -> bool {
+    match index.tag(id) {
+        Some("textarea") => true,
+        Some("input") => is_text_input_type(&input_type(index, id)),
+        _ => false,
+    }
+}
+
 /// `None` = not interactive (or hidden by type). Explicit ARIA roles win
 /// over the tag, matching how assistive tech reads the page.
 pub(crate) fn classify(index: &DomIndex<'_>, id: NodeId) -> Option<Role> {
@@ -194,20 +204,23 @@ fn role_specific_name(index: &DomIndex<'_>, id: NodeId, role: Role) -> Option<St
 
     match role {
         Role::Textbox | Role::Checkbox | Role::Radio | Role::Combobox => label_text(index, id)
-            .or_else(|| {
-                if role == Role::Textbox {
+            .or_else(|| match role {
+                _ if role == Role::Textbox || is_typed_in(index, id) => {
                     non_empty(index.attr(id, "placeholder").unwrap_or(""))
-                } else {
-                    None
                 }
+                // (One the page made has its words in it.)
+                Role::Checkbox | Role::Radio if tag != "input" => name_from_content(index, id),
+                _ => None,
             }),
-        Role::Link | Role::Button | Role::Clickable => {
-            // Hidden descendants don't name it (accname 1.2 §2A) —
-            // `visibility` and, from round 5 1d, `aria-hidden`.
-            non_empty(&index.text_content(id, &|n| hidden_part(index, id, n)))
-                .or_else(|| descendant_img_alt(index, id))
-        }
+        Role::Link | Role::Button | Role::Clickable => name_from_content(index, id),
     }
+}
+
+fn name_from_content(index: &DomIndex<'_>, id: NodeId) -> Option<String> {
+    // Hidden descendants don't name it (accname 1.2 §2A) — `visibility`
+    // and, from round 5 1d, `aria-hidden`.
+    non_empty(&index.text_content(id, &|n| hidden_part(index, id, n)))
+        .or_else(|| descendant_img_alt(index, id))
 }
 
 /// Below `root`, a part accname leaves out of a name from content: not
