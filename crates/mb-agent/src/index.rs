@@ -104,7 +104,7 @@ impl<'a> DomIndex<'a> {
         for &root in document.roots() {
             index.visit(root, false, 1);
         }
-        index.collect_rects(layout_root, scroll);
+        index.collect_rects(layout_root, Affine::IDENTITY, scroll);
         // A `contents` element is hidden / inert when every box lifted out
         // of it is (its own `visibility` reaches them by inheritance).
         for (&id, &(visible, live)) in &index.contents {
@@ -150,44 +150,30 @@ impl<'a> DomIndex<'a> {
         }
     }
 
-    // Layout coordinates are already document-absolute (scroll is applied
-    // only at paint / hit-test time), so the border box is stored as-is.
-    // A node that owns several boxes gets the union of them.
+    /// Where each node's boxes paint, in document coordinates: a border box
+    /// under the transforms above it and its own (`inherited` is those above),
+    /// as [`find_visible_rect`] has it for a click. A node that owns several
+    /// boxes gets the union of them.
     /// A generated box (compat round 5 4a) isn't one of its host's boxes
     /// (`getBoundingClientRect` leaves it out too): skipped, with its
     /// children. The host's name still reads its text (`generated`).
     /// Gives back the union of the outermost floats with area in the box's
     /// tree, itself included: the rect of an element whose own box has none
     /// (see [`stand_ins`]).
-    fn collect_rects(&mut self, layout_box: &LayoutBox, scroll: Scrolled<'_>) -> Option<Rect> {
+    fn collect_rects(
+        &mut self,
+        layout_box: &LayoutBox,
+        inherited: Affine,
+        scroll: Scrolled<'_>,
+    ) -> Option<Rect> {
         if styled_node(layout_box).is_some_and(|n| n.is_generated()) {
             return None;
         }
+        let matrix = inherited.compose(render::transform_for(layout_box));
         let mut own = None;
-        let styled = match &layout_box.box_type {
-            BoxType::BlockNode(node)
-            | BoxType::FlexNode(node)
-            | BoxType::GridNode(node)
-            | BoxType::TableNode(node) => Some(node),
-            BoxType::AnonymousBlock => None,
-        };
-        if let Some(node) = styled.filter(|node| !node.is_around_a_text()) {
-            let d = &layout_box.dimensions;
-            let rect = Rect {
-                x: d.content.x - d.padding.left - d.border.left,
-                y: d.content.y - d.padding.top - d.border.top,
-                width: d.border.left
-                    + d.padding.left
-                    + d.content.width
-                    + d.padding.right
-                    + d.border.right,
-                height: d.border.top
-                    + d.padding.top
-                    + d.content.height
-                    + d.padding.bottom
-                    + d.border.bottom,
-            };
-            let rect = moved(rect, shift_of(scroll, node.node_id));
+        if let Some(node) = styled_node(layout_box).filter(|node| !node.is_around_a_text()) {
+            let painted = page_rect(border_box(layout_box), matrix);
+            let rect = moved(painted, shift_of(scroll, node.node_id));
             own = Some((node, rect));
             self.rects
                 .entry(node.node_id)
@@ -236,7 +222,7 @@ impl<'a> DomIndex<'a> {
         }
         let mut floats: Option<Rect> = None;
         for child in &layout_box.children {
-            if let Some(rect) = self.collect_rects(child, scroll) {
+            if let Some(rect) = self.collect_rects(child, matrix, scroll) {
                 floats = Some(floats.map_or(rect, |f| union(f, rect)));
             }
         }
@@ -285,6 +271,19 @@ impl<'a> DomIndex<'a> {
     /// The flat-tree children (4a).
     pub(crate) fn children(&self, id: NodeId) -> std::borrow::Cow<'a, [NodeId]> {
         self.document.flat_children(id)
+    }
+
+    /// Calls `each` with the flat-tree children of `id` in order, and whether
+    /// each directly follows a Text node, with only comments between (see
+    /// `text::push_text_piece_after`).
+    pub(crate) fn children_after_text(&self, id: NodeId, mut each: impl FnMut(NodeId, bool)) {
+        let mut after_text = false;
+        for &child in self.children(id).iter() {
+            each(child, after_text);
+            if !self.document.is_comment(child) {
+                after_text = self.document.text(child).is_some();
+            }
+        }
     }
 
     /// A list item's marker text (compat round 6 3c).
@@ -354,11 +353,18 @@ impl<'a> DomIndex<'a> {
     /// text — it inherits the value, so a `visible` child still counts).
     pub(crate) fn text_content(&self, id: NodeId, skip: &dyn Fn(NodeId) -> bool) -> String {
         let mut raw = String::new();
-        self.push_text(id, skip, &mut raw);
+        self.push_text(id, false, skip, &mut raw);
         collapse_whitespace(&raw)
     }
 
-    fn push_text(&self, id: NodeId, skip: &dyn Fn(NodeId) -> bool, out: &mut String) {
+    /// `continuing`: see [`Self::children_after_text`].
+    fn push_text(
+        &self,
+        id: NodeId,
+        continuing: bool,
+        skip: &dyn Fn(NodeId) -> bool,
+        out: &mut String,
+    ) {
         let Some(node) = self.document.get(id) else {
             return;
         };
@@ -367,7 +373,7 @@ impl<'a> DomIndex<'a> {
             NodeType::Comment(_) | NodeType::DocumentFragment => {}
             NodeType::Text(text) => {
                 if !skip(id) {
-                    push_text_piece_after(out, text, continues_text(self.document, id));
+                    push_text_piece_after(out, text, continuing);
                 }
             }
             NodeType::Element(element) => {
@@ -382,9 +388,9 @@ impl<'a> DomIndex<'a> {
                 if let Some((before, _)) = generated.filter(|(b, _)| !b.is_empty()) {
                     push_text_piece(out, before);
                 }
-                for &child in self.document.flat_children(id).iter() {
-                    self.push_text(child, skip, out);
-                }
+                self.children_after_text(id, |child, continuing| {
+                    self.push_text(child, continuing, skip, out);
+                });
                 if let Some((_, after)) = generated.filter(|(_, a)| !a.is_empty()) {
                     push_text_piece(out, after);
                 }
@@ -697,23 +703,4 @@ fn union(a: Rect, b: Rect) -> Rect {
         width: right - left,
         height: bottom - top,
     }
-}
-
-/// Whether Text node `id` directly follows another Text node of the same
-/// parent, with only comments between (see `text::push_text_piece_after`).
-pub(crate) fn continues_text(document: &Document, id: NodeId) -> bool {
-    let Some(parent) = document.get(id).and_then(|n| n.parent) else {
-        return false;
-    };
-    let Some(siblings) = document.get(parent).map(|p| &p.children) else {
-        return false;
-    };
-    let Some(at) = siblings.iter().position(|&c| c == id) else {
-        return false;
-    };
-    siblings[..at]
-        .iter()
-        .rev()
-        .find(|&&c| !document.is_comment(c))
-        .is_some_and(|&c| document.text(c).is_some())
 }
