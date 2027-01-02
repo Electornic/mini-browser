@@ -11,7 +11,7 @@ use mb_page::state::Session;
 
 use crate::frames::{FrameObservation, id_text};
 use crate::index::DomIndex;
-use crate::role::{Role, accessible_name, classify, input_type};
+use crate::role::{Role, accessible_name, classify, input_type, is_typed_in};
 use crate::text::{collapse_whitespace, push_text_piece_after, quote, truncate_chars};
 
 /// How far outside the viewport (each direction) still counts as "in view".
@@ -546,7 +546,9 @@ fn describe_element(
     }
 
     let mut href = None;
-    if role == Role::Link
+    // (Whatever role the page gives it: a link dressed as a button, a tab or a
+    // menu item goes to its address all the same.)
+    if matches!(index.tag(id), Some("a" | "area"))
         && let Some(raw) = index.attr(id, "href")
     {
         let (shown, other_origin) = display_target(page, raw);
@@ -574,11 +576,28 @@ fn describe_element(
         name,
         field,
         value: element_value(index, id, role, is_password),
-        checked: matches!(role, Role::Checkbox | Role::Radio)
-            .then(|| index.has_attr(id, "checked")),
+        checked: is_checked(index, id, role),
         href,
         flags,
         rect,
+    }
+}
+
+/// Whether a checkbox, a radio button or a switch is on. One that the page made
+/// says so in `aria-checked`; `None` when that is neither on nor off (`mixed`).
+fn is_checked(index: &DomIndex<'_>, id: NodeId, role: Role) -> Option<bool> {
+    if !matches!(role, Role::Checkbox | Role::Radio) {
+        return None;
+    }
+    if index.tag(id) == Some("input")
+        && matches!(input_type(index, id).as_str(), "checkbox" | "radio")
+    {
+        return Some(index.has_attr(id, "checked"));
+    }
+    match index.attr(id, "aria-checked").map(str::trim) {
+        Some(state) if state.eq_ignore_ascii_case("true") => Some(true),
+        Some(state) if state.eq_ignore_ascii_case("mixed") => None,
+        _ => Some(false),
     }
 }
 
@@ -589,7 +608,8 @@ fn element_value(
     is_password: bool,
 ) -> Option<ElementValue> {
     match role {
-        Role::Textbox => {
+        // (A search box that offers choices is a `combobox` that is typed in.)
+        _ if role == Role::Textbox || is_typed_in(index, id) => {
             let raw = match index.attr(id, "value") {
                 Some(value) => value.to_string(),
                 // A <textarea> starts out with its text content as value.
@@ -634,8 +654,11 @@ fn submit_flag(
     // Allowlist, never the raw attribute: it's printed unquoted, so a value
     // like "post\n# browser (trusted)" must not reach the output. Unknown
     // values fall back to GET, as the HTML spec does.
+    // (The button's own `formmethod` and `formaction` win, as in
+    // `try_submit_form`.)
     let method = match index
-        .attr(form, "method")
+        .attr(id, "formmethod")
+        .or_else(|| index.attr(form, "method"))
         .map(|m| m.trim().to_ascii_lowercase())
         .as_deref()
     {
@@ -644,7 +667,10 @@ fn submit_flag(
         _ => "GET",
     }
     .to_string();
-    let action = index.attr(form, "action").unwrap_or("");
+    let action = index
+        .attr(id, "formaction")
+        .or_else(|| index.attr(form, "action"))
+        .unwrap_or("");
     let (target, other_origin) = if action.trim().is_empty() {
         match page_url {
             Some(url) => (unquoted_url_text(&session.hide_secrets(&url.path)), false),
@@ -827,7 +853,7 @@ fn collect_text(
         marker: None,
     };
     for &root in index.document.roots() {
-        walk_text(index, root, in_scope, &mut collector);
+        walk_text(index, root, (false, 1), in_scope, &mut collector);
     }
     collector.flush();
 
@@ -848,9 +874,13 @@ fn collect_text(
     (out, false)
 }
 
+/// Over the flat tree, as `DomIndex` walks it: what a shadow tree shows is read
+/// where it shows. `continuing`: `id` directly follows a Text node
+/// (`DomIndex::children_after_text`).
 fn walk_text(
     index: &DomIndex<'_>,
     id: NodeId,
+    (continuing, depth): (bool, usize),
     in_scope: &dyn Fn(Rect) -> bool,
     out: &mut TextCollector,
 ) {
@@ -869,7 +899,6 @@ fn walk_text(
                 {
                     push_text_piece_after(&mut out.current, &marker, false);
                 }
-                let continuing = crate::index::continues_text(index.document, id);
                 push_text_piece_after(&mut out.current, text, continuing);
             }
         }
@@ -893,8 +922,10 @@ fn walk_text(
             {
                 push_text_piece_after(&mut out.current, &outer, false);
             }
-            for &child in &node.children {
-                walk_text(index, child, in_scope, out);
+            if depth < mb_page::dom::MAX_FLAT_DEPTH {
+                index.children_after_text(id, |child, continuing| {
+                    walk_text(index, child, (continuing, depth + 1), in_scope, out);
+                });
             }
             if marked.is_some()
                 && let Some(marker) = out.marker.take()
@@ -1025,7 +1056,7 @@ impl Observation {
                 out,
                 "dialog: {} {}{answer}",
                 dialog.kind,
-                quote(&dialog.message)
+                quote(&shown_on_a_line(&dialog.message))
             );
         }
         if !self.console.is_empty() {
@@ -1159,6 +1190,14 @@ impl Changes {
     }
 }
 
+/// How much of one field's value, one address or one dialog's message a line
+/// shows: a page decides how long they are, and the agent reads all of it.
+const MAX_LINE_VALUE_CHARS: usize = 500;
+
+fn shown_on_a_line(text: &str) -> String {
+    truncate_chars(text, MAX_LINE_VALUE_CHARS)
+}
+
 impl ElementObservation {
     pub(crate) fn to_line(&self) -> String {
         let mut line = format!(
@@ -1168,11 +1207,11 @@ impl ElementObservation {
             quote(&self.name)
         );
         if let Some(field) = &self.field {
-            let _ = write!(line, " field={}", quote(field));
+            let _ = write!(line, " field={}", quote(&shown_on_a_line(field)));
         }
         match &self.value {
             Some(ElementValue::Text(value)) => {
-                let _ = write!(line, " value={}", quote(value));
+                let _ = write!(line, " value={}", quote(&shown_on_a_line(value)));
             }
             Some(ElementValue::Hidden { chars }) => {
                 let _ = write!(line, " value=(hidden, {chars} chars)");
@@ -1183,7 +1222,7 @@ impl ElementObservation {
             let _ = write!(line, " checked={checked}");
         }
         if let Some(href) = &self.href {
-            let _ = write!(line, " → {href}");
+            let _ = write!(line, " → {}", shown_on_a_line(href));
         }
         for flag in &self.flags {
             line.push_str("  ");
@@ -1196,8 +1235,9 @@ impl ElementObservation {
                     target,
                     risky,
                 } => format!(
-                    "{}submits {method} {target}",
-                    if *risky { "⚠ " } else { "" }
+                    "{}submits {method} {}",
+                    if *risky { "⚠ " } else { "" },
+                    shown_on_a_line(target)
                 ),
                 Flag::OtherOrigin => "⚠ other origin".to_string(),
             });
