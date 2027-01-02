@@ -11,6 +11,7 @@ use super::parse::{
     length_with_unit, parse_color_value, parse_length_or_number, peek_math_function,
     peek_starts_length,
 };
+use super::properties::{self, CSS_WIDE_KEYWORDS};
 use super::{BackgroundSize, Declaration, ParseError, SizeAxis, Unit, Value};
 
 // -----------------------------------------------------------------------------
@@ -125,7 +126,14 @@ pub(super) fn parse_box_edge_shorthand<'i>(
         let from_math = peek_math_function(input);
         let mut value = match parse_length_or_number(input)? {
             Value::Number(0.0) => Value::Length(0.0, Unit::Px),
-            other => other,
+            length @ (Value::Length(..) | Value::Calc(_)) => length,
+            // `margin: 5`, `padding: 2foo`: an earlier one stays.
+            _ => {
+                return Err(ParseError::new(
+                    input.position().byte_index(),
+                    format!("{name}: not a length"),
+                ));
+            }
         };
         // Padding takes no negative length (CSS 2.1 §8.4): the whole
         // declaration drops, as in Chrome. A negative math function is
@@ -224,9 +232,7 @@ pub(super) fn parse_flex_shorthand<'i>(
     let mut grow: Option<f32> = None;
     let mut shrink: Option<f32> = None;
     let mut basis: Option<Value> = match keyword {
-        Ok(keyword)
-            if keyword.eq_ignore_ascii_case("auto") || keyword.eq_ignore_ascii_case("content") =>
-        {
+        Ok(keyword) if is_basis_keyword(&keyword) => {
             Some(Value::Keyword(keyword.to_ascii_lowercase()))
         }
         Ok(_) => return error(input, "unknown keyword"),
@@ -243,7 +249,7 @@ pub(super) fn parse_flex_shorthand<'i>(
         if basis.is_none()
             && let Ok(keyword) = input.try_parse(|i| i.expect_ident_cloned())
         {
-            if !(keyword.eq_ignore_ascii_case("auto") || keyword.eq_ignore_ascii_case("content")) {
+            if !is_basis_keyword(&keyword) {
                 return error(input, "unknown keyword");
             }
             basis = Some(Value::Keyword(keyword.to_ascii_lowercase()));
@@ -279,6 +285,87 @@ pub(super) fn parse_flex_shorthand<'i>(
     }
     let basis = basis.unwrap_or(Value::Length(0.0, Unit::Percent));
     Ok(flex_decls(grow_value, shrink_value, basis))
+}
+
+/// `text-decoration` and its `-line`: both set the lines, which is all that
+/// is painted of it. The shorthand's style, colour and thickness must parse.
+pub(super) fn parse_text_decoration<'i>(
+    name: &str,
+    input: &mut CssParser<'i>,
+) -> Result<Vec<Declaration>, ParseError> {
+    const LINES: [&str; 4] = ["underline", "overline", "line-through", "blink"];
+    const STYLES: [&str; 5] = ["solid", "double", "dotted", "dashed", "wavy"];
+    let shorthand = name == "text-decoration";
+    let mut lines: Vec<&str> = Vec::new();
+    let (mut none, mut style, mut thickness, mut color) = (false, false, false, false);
+    let mut parts = 0;
+    loop {
+        input.skip_whitespace();
+        if input.is_exhausted() {
+            break;
+        }
+        parts += 1;
+        let at = input.position().byte_index();
+        let keyword = input
+            .try_parse(|i| i.expect_ident_cloned())
+            .map(|ident| ident.to_ascii_lowercase());
+        let first_time = match keyword.as_deref() {
+            Ok("none") => !std::mem::replace(&mut none, true),
+            Ok(word) if LINES.contains(&word) => {
+                let new = !lines.contains(&word);
+                lines.extend(LINES.iter().find(|line| **line == word));
+                new
+            }
+            _ if !shorthand => false,
+            Ok(word) if STYLES.contains(&word) => !std::mem::replace(&mut style, true),
+            Ok("auto" | "from-font") => !std::mem::replace(&mut thickness, true),
+            Ok(word) => {
+                let is_color = word == "currentcolor"
+                    || word == "transparent"
+                    || matches!(
+                        super::parse_property_value("color", word).as_deref(),
+                        Some([Declaration {
+                            value: Value::Color(_),
+                            ..
+                        }])
+                    );
+                is_color && !std::mem::replace(&mut color, true)
+            }
+            Err(_) if peek_starts_length(input) => {
+                let length = parse_length_or_number(input)?;
+                matches!(length, Value::Length(..) | Value::Calc(_))
+                    && !std::mem::replace(&mut thickness, true)
+            }
+            Err(_) => {
+                matches!(parse_color_value(input)?, Value::Color(_))
+                    && !std::mem::replace(&mut color, true)
+            }
+        };
+        if !first_time {
+            return Err(ParseError::new(at, "text-decoration: unexpected value"));
+        }
+    }
+    if parts == 0 || none && !lines.is_empty() {
+        return Err(ParseError::new(
+            input.position().byte_index(),
+            "text-decoration: no value",
+        ));
+    }
+    let value = match lines.as_slice() {
+        [] => "none".to_string(),
+        lines => lines.join(" "),
+    };
+    Ok(["text-decoration", "text-decoration-line"]
+        .map(|name| decl(name, Value::Keyword(value.clone())))
+        .to_vec())
+}
+
+/// A `flex-basis` keyword.
+fn is_basis_keyword(keyword: &str) -> bool {
+    properties::lookup("flex-basis").is_some_and(|kind| {
+        kind.accepts_keyword(keyword)
+            && !CSS_WIDE_KEYWORDS.contains(&keyword.to_ascii_lowercase().as_str())
+    })
 }
 
 fn flex_decls(grow: f32, shrink: f32, basis: Value) -> Vec<Declaration> {
@@ -369,7 +456,9 @@ fn parse_layer<'i>(input: &mut CssParser<'i>, mask: bool) -> Result<BackgroundLa
             Value::Keyword(ref k) if k == "currentcolor" && color.is_none() && !mask => {
                 color = Some(value)
             }
-            Value::ImageUrl(_) | Value::Gradient(_) if image.is_none() => image = Some(value),
+            Value::ImageUrl(_) | Value::Gradient(_) | Value::Relative(_) if image.is_none() => {
+                image = Some(value)
+            }
             Value::Keyword(ref k) if k.eq_ignore_ascii_case("none") && image.is_none() => {
                 image = Some(Value::Keyword("none".into()))
             }
@@ -493,7 +582,12 @@ pub(super) fn parse_background_shorthand<'i>(
     }
     let top = layers
         .iter()
-        .find(|layer| matches!(layer.image, Some(Value::ImageUrl(_) | Value::Gradient(_))))
+        .find(|layer| {
+            matches!(
+                layer.image,
+                Some(Value::ImageUrl(_) | Value::Gradient(_) | Value::Relative(_))
+            )
+        })
         .unwrap_or(last);
     let color = last.color.clone();
     let image = top.image.clone();
@@ -658,7 +752,12 @@ pub(super) fn parse_mask_shorthand<'i>(
     let layers = comma_list(input, parse_mask_layer)?;
     let top = layers
         .iter()
-        .find(|layer| matches!(layer.image, Some(Value::ImageUrl(_) | Value::Gradient(_))))
+        .find(|layer| {
+            matches!(
+                layer.image,
+                Some(Value::ImageUrl(_) | Value::Gradient(_) | Value::Relative(_))
+            )
+        })
         .or(layers.first())
         .ok_or_else(|| ParseError::new(input.position().byte_index(), "mask: empty"))?;
     let repeat = if top.repeat.is_empty() {
@@ -993,7 +1092,10 @@ fn parse_border_width<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseError
     if peek_math_function(input) {
         return match parse_length_or_number(input)? {
             Value::Number(0.0) => Ok(Value::Length(0.0, Unit::Px)),
-            length @ (Value::Length(_, _) | Value::Calc(_)) => Ok(length),
+            // (A negative result is clamped, CSS Values 4 §10.12: here, or
+            // by the style pass once the units are known.)
+            Value::Length(width, unit) => Ok(Value::Length(width.max(0.0), unit)),
+            length @ Value::Calc(_) => Ok(length),
             _ => Err(ParseError::new(
                 input.position().byte_index(),
                 "border width: expected a length",
@@ -1054,7 +1156,7 @@ pub(super) fn parse_background_image_list<'i>(
             .expect_exhausted()
             .map_err(|e| convert_basic_error_at(input.position().byte_index(), e))?;
         match value {
-            Value::ImageUrl(_) | Value::Gradient(_) => Ok(value),
+            Value::ImageUrl(_) | Value::Gradient(_) | Value::Relative(_) => Ok(value),
             Value::Keyword(ref k) if k.eq_ignore_ascii_case("none") => {
                 Ok(Value::Keyword("none".into()))
             }

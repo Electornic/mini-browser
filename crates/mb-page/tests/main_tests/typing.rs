@@ -220,6 +220,43 @@ fn js_set_value_is_visible_to_browser_state_layout_pass() {
 
 // ---- compat round 7 4e: a keystroke repaints the field, no restyle ----
 
+/// A rule in a shadow tree can match on what a field outside it holds: the
+/// field is styled again.
+#[test]
+fn a_shadow_rule_on_what_is_typed_styles_the_field_again() {
+    let mut browser = browser_with_html(
+        r#"<main><div id="h"><input id="q"></div><script>
+            document.getElementById('h').attachShadow({mode: 'open'}).innerHTML =
+              '<style>::slotted([value="ab"]) { background: rgb(1, 2, 3) }</style><slot></slot>';
+        </script></main>"#,
+    );
+    browser.set_progressive_load(true);
+    browser.address_bar_focused = false;
+    browser
+        .js
+        .execute("document.getElementById('q').focus()")
+        .unwrap();
+    let mut is_styled = |typed: &str| {
+        let typed = input::WindowInput {
+            typed: typed.into(),
+            ..input::WindowInput::default()
+        };
+        let mut found = false;
+        render::walk_commands(&browser.display_list(800, 600, &typed), &mut |command| {
+            if let render::DisplayCommand::SolidRect(color, _)
+            | render::DisplayCommand::RoundedRect(color, ..) = command
+            {
+                found |= (color.r, color.g, color.b) == (1, 2, 3);
+            }
+        });
+        found
+    };
+    assert!(!is_styled(""));
+    assert!(!is_styled("a"));
+    assert!(is_styled("b"));
+    assert!(!is_styled("c"));
+}
+
 /// The display lists of a frame, three keystrokes and a backspace in the
 /// first `<input>` of `html` (styled by `css`), and how many of those
 /// frames only repainted the field.

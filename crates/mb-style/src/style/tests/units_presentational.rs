@@ -397,21 +397,15 @@ fn link_pseudo_does_not_match_anchors_missing_href() {
     // CSS spec: `:link` only matches anchors that are hyperlinks
     // (i.e. carry an href). A bare `<a>name="…">` style fragment
     // should fall through, so the author's red `a:link` rule does
-    // not apply — the anchor keeps the UA default `<a>` colour
-    // (~#0066CC) instead of becoming red.
+    // not apply, and neither does the UA's colour of a link.
     let (document, root) = parse_html(r#"<a>Just a label</a>"#);
     let stylesheet = parse_css(r#"a:link { color: #ff0000; }"#);
     let styled = style::style_tree(&document, root, &[stylesheet]);
 
     assert_eq!(
         styled.value("color"),
-        Some(&Value::Color(Color {
-            r: 0,
-            g: 102,
-            b: 204,
-            a: 255,
-        })),
-        "anchor without href must keep the UA-default link colour, not the author's :link rule"
+        None,
+        "an anchor without href is no link"
     );
 }
 

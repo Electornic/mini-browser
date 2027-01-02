@@ -3896,6 +3896,42 @@ fn jquery_reads_and_sets_a_select() {
     );
 }
 
+#[test]
+fn a_computed_size_is_of_the_box_that_box_sizing_names() {
+    let html = "<html><body><div id=a style='width: 100px; height: 50px; padding: 5px; border: 2px solid'></div>\
+         <div id=b style='box-sizing: border-box; width: 100px; height: 50px; padding: 5px;\
+           border: 2px solid'></div>";
+    let mut b = page(html);
+    frame(&mut b, 800, 600);
+    let size = "(id => { var s = getComputedStyle(document.getElementById(id));\
+         return s.width + ' ' + s.height })";
+    assert_eq!(run(&mut b, &format!("{size}('a')")), "\"100px 50px\"");
+    assert_eq!(run(&mut b, &format!("{size}('b')")), "\"100px 50px\"");
+}
+
+/// `insertRule` closes what a rule leaves open, so that the next one is not
+/// in it.
+#[test]
+fn a_rule_that_breaks_off_leaves_the_next_one_alone() {
+    let html = "<style id=s>p { color: red }</style><p id=p>x</p>";
+    let mut b = page(html);
+    frame(&mut b, 800, 600);
+    run(
+        &mut b,
+        "var sheet = document.getElementById('s').sheet;\
+         sheet.insertRule('i { width: calc(1px', 0);\
+         sheet.insertRule('p { background-color: blue', 2); ''",
+    );
+    frame(&mut b, 800, 600);
+    assert_eq!(
+        run(
+            &mut b,
+            "var c = getComputedStyle(document.getElementById('p')); c.color + c.backgroundColor"
+        ),
+        "\"rgb(255, 0, 0)rgb(0, 0, 255)\""
+    );
+}
+
 // ---- 전수 점검 5번 묶음: 입력칸과 문서 구조 -----------------------------------
 
 #[test]

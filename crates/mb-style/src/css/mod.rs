@@ -25,6 +25,7 @@ pub mod media;
 mod parse;
 mod position;
 pub mod properties;
+mod relative;
 mod report;
 pub mod rule_index;
 mod selector;
@@ -47,6 +48,7 @@ use layout_values::{
     parse_aspect_ratio, parse_flex_flow_shorthand, parse_gap_shorthand, parse_overflow_shorthand,
 };
 use parse::{is_parse_only, parse_clip, parse_font_family, parse_raw, parse_value};
+pub use relative::{Relative, ShadowParts, StopParts};
 pub use report::{
     AtRuleSeen, DropReason, DroppedDeclaration, DroppedRule, MediaVerdict, Origin, ParseReport,
     STEP5_FEATURES, iacvt_origin, keyword_fallback_origin, media_verdict, parse_with_report,
@@ -63,7 +65,7 @@ use shorthand::{
     parse_background_size, parse_border_radius_shorthand, parse_border_shorthand,
     parse_border_side_width, parse_border_sides, parse_box_edge_shorthand, parse_flex_shorthand,
     parse_inset_shorthand, parse_mask_position, parse_mask_repeat, parse_mask_shorthand,
-    parse_outline_shorthand,
+    parse_outline_shorthand, parse_text_decoration,
 };
 use transform::parse_transform_value;
 
@@ -154,10 +156,15 @@ pub enum Value {
     // `box-shadow` value. MVP supports a single outset shadow with optional
     // blur, spread, and color — no inset, no comma-separated shadow lists.
     BoxShadow(BoxShadow),
-    // `text-shadow` value. Same shape as box-shadow minus the spread.
-    // The blur radius is parsed but not applied to glyph rendering yet;
-    // sharpness vs softness on glyphs needs a real blur kernel.
-    TextShadow(TextShadow),
+    // `text-shadow` layers, the topmost first. Same shape as box-shadow
+    // minus the spread. The blur radius is parsed but not applied to glyph
+    // rendering yet; sharpness vs softness on glyphs needs a real blur
+    // kernel. Shared (`Arc`): every text in the element inherits it.
+    TextShadow(std::sync::Arc<[TextShadow]>),
+    // A shadow or gradient whose lengths or colours the element decides
+    // (`css::relative`). The style pass makes the plain one of it: none
+    // reaches the styled tree.
+    Relative(Box<Relative>),
     // `transform` value: an ordered list of transform functions applied
     // right-to-left to the box. The list grows by appending more variants
     // to `TransformOp` (translate first; scale/rotate land in later commits).
@@ -461,6 +468,11 @@ pub struct ColorStop {
 pub enum StopPosition {
     Fraction(f32),
     Px(f32),
+    /// `calc(100% - 20px)`.
+    Both {
+        fraction: f32,
+        px: f32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

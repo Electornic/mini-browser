@@ -19,6 +19,7 @@ mod shadow;
 mod supports_ua;
 mod units_presentational;
 mod units_tags;
+mod values_of_the_element;
 mod variables_report;
 
 thread_local! {

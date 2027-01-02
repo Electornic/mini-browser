@@ -592,9 +592,7 @@ fn paint_self(
     if let Some(command) = frame_command(layout_box, alpha) {
         commands.push(command);
     }
-    if let Some(command) = text_shadow_command(layout_box, alpha) {
-        commands.push(command);
-    }
+    text_shadow_commands(layout_box, alpha, commands);
     if let Some(command) = text_command(layout_box, alpha) {
         commands.push(command);
     }
@@ -1536,6 +1534,8 @@ fn resolve_gradient_stops(stops: &[ColorStop], alpha: f32, line: f32) -> Vec<Res
                 StopPosition::Fraction(f) => f,
                 StopPosition::Px(px) if line > 0.0 => px / line,
                 StopPosition::Px(_) => 0.0,
+                StopPosition::Both { fraction, px } if line > 0.0 => fraction + px / line,
+                StopPosition::Both { fraction, .. } => fraction,
             })
         })
         .collect();
@@ -1597,17 +1597,18 @@ fn corner_radius(node: &crate::style::NodeStyle, name: &str) -> f32 {
     }
 }
 
-fn text_shadow_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
+fn text_shadow_commands(layout_box: &LayoutBox, alpha: f32, commands: &mut Vec<DisplayCommand>) {
     // Only the actual text-bearing layout box paints a shadow — Element
     // boxes never carry text on their own, so they short-circuit here.
-    let node = layout_box.styled_node()?;
+    let Some(node) = layout_box.styled_node() else {
+        return;
+    };
     let text = match &node.node_type {
         NodeType::Text(text) => crate::layout::collapsed_text(node, text),
-        NodeType::Element(_) | NodeType::Comment(_) | NodeType::DocumentFragment => return None,
+        NodeType::Element(_) | NodeType::Comment(_) | NodeType::DocumentFragment => return,
     };
-    let shadow = match node.value("text-shadow") {
-        Some(Value::TextShadow(shadow)) => *shadow,
-        _ => return None,
+    let Some(Value::TextShadow(shadows)) = node.value("text-shadow") else {
+        return;
     };
 
     let lines = text_lines(layout_box, node, &text);
@@ -1615,18 +1616,22 @@ fn text_shadow_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayComm
     // The shadow is just a second Text command at the offset position with
     // the shadow color. blur_radius is parsed but ignored for now — proper
     // glyph blur would need a per-glyph rasterize-then-blur pass. It
-    // mirrors the visible text's lines (wrap, leading, spacing).
-    Some(DisplayCommand::Text(TextCommand {
-        text,
-        x: layout_box.dimensions.content.x + shadow.offset_x,
-        y: layout_box.dimensions.content.y + lines.leading + shadow.offset_y,
-        color: apply_alpha(shadow.color, alpha),
-        font_size: lines.font_size,
-        wrap_width: lines.wrap_width,
-        font_family: font_families(node),
-        font_weight: font_weight_value(node),
-        line_height: Some(lines.line_height),
-    }))
+    // mirrors the visible text's lines (wrap, leading, spacing). The first
+    // shadow is the topmost (CSS Text Decoration 3 §4).
+    let shadows = shadows.iter().rev().map(|shadow| {
+        DisplayCommand::Text(TextCommand {
+            text: text.clone(),
+            x: layout_box.dimensions.content.x + shadow.offset_x,
+            y: layout_box.dimensions.content.y + lines.leading + shadow.offset_y,
+            color: apply_alpha(shadow.color, alpha),
+            font_size: lines.font_size,
+            wrap_width: lines.wrap_width,
+            font_family: font_families(node),
+            font_weight: font_weight_value(node),
+            line_height: Some(lines.line_height),
+        })
+    });
+    commands.extend(shadows);
 }
 
 /// How a text box's glyph rows sit in the line boxes layout gave it.

@@ -588,6 +588,20 @@ fn box_shadow_hole_follows_rounded_corners() {
 }
 
 #[test]
+fn every_shadow_of_a_text_is_painted_the_first_on_top() {
+    let css = "p { font-size: 10px; color: #010203; text-shadow: 0 1em red, 2px 0 }";
+    let commands = display_list("<p>x</p>", css);
+    let mut seen = Vec::new();
+    render::walk_commands(&commands, &mut |command| {
+        if let DisplayCommand::Text(text) = command {
+            seen.push((text.color.r, text.x, text.y));
+        }
+    });
+    let (_, x, y) = seen[2];
+    assert_eq!(seen, [(1, x + 2.0, y), (255, x, y + 10.0), (1, x, y)]);
+}
+
+#[test]
 fn a_box_that_is_scaled_has_corners_as_large_and_where_it_has_them() {
     let corners = |css: &str| {
         let css = format!(

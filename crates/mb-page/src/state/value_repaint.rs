@@ -87,7 +87,8 @@ impl BrowserState {
                 .rules
                 .iter()
                 .any(|r| r.selectors.reads_control_value())
-        }) {
+        }) || style::shadow_sheets_read_control_value(&self.parsed_document.borrow())
+        {
             return None;
         }
         let cached = self.cached_view.as_mut()?;

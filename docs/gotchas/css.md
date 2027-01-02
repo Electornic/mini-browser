@@ -79,3 +79,13 @@
 ### `@supports` 의 "지원" = 렌더링함 (호환성 3차 2.3)
 - 조건은 파싱 때 한 번 평가된다(`css::supports::evaluate` — 뷰포트와 무관). 거짓 블록도 본문은 파싱한다(레이어 순서·보고) — 규칙만 버린다. `(prop: value)` 가 참이려면 아는 속성 + 우리가 모델링하는 값 종류(`ValueKind::Other` 는 거짓) + 그 종류의 값으로 파싱(`Keyword` 폴백·`var()` 거짓) + 펼친 longhand 가 모두 엔진이 읽는 속성(`css::properties::RENDERED` — 손으로 관리, probe 의 "파싱만" 열도 이것) + `css::supports::UNRENDERED` 에 없음. `(--x: …)` 는 참, `-webkit-` 별칭은 표준 이름으로(`properties::unprefixed`), `selector()` 는 캐스케이드와 같은 비관용 파서.
 - **엔진이 새 속성을 읽기 시작하면 `RENDERED` 에 넣고, 기능을 구현하면 `UNRENDERED` 에서 빼고**(`display: contents` 는 4차 3a, `aspect-ratio` 는 4차 5a, `position: sticky` 는 5차 4b, `display: -webkit-box`·`-webkit-inline-box` 는 5차 4c 에서 뺐다 — `-webkit-sticky` 는 파싱하지 않아 계속 거짓; 4c 는 `-webkit-line-clamp`·`-webkit-box-*` 넷을 `RENDERED` 에 넣음 — `subgrid` 는 받지 않아 계속 거짓), 값 종류가 `Other` 인 속성을 모델링하면 `properties.rs` 의 종류도 바꿀 것 — 안 그러면 `@supports` 가 계속 폴백 쪽을 고른다. 값 항목은 mb-render `supports_unrendered_list_matches_layout` 이 고정한다.
+
+### 요소가 정하는 값과 버리는 값 (전수 점검 D6–D9·D13–D21·C35, 2027-01-02)
+- 그림자와 그라디언트에 `em`·`rem`·`vw` 나 `currentcolor`(색을 안 적은 그림자도) 가 있으면 파서는 `Value::Relative`(`css::relative`)로 들고, 스타일 패스(`computed_values`)가 요소의 글자 크기와 색으로 `BoxShadow`·`TextShadow`·`Gradient` 를 만든다. **스타일 트리에는 `Relative` 가 없다** — 그리는 쪽은 안 봐도 된다. `<image>` 를 받는 파서를 새로 쓰면 `ImageUrl`·`Gradient` 옆에 `Relative` 도 받을 것.
+- `text-shadow` 는 목록이다(첫 것이 맨 위, 32개까지 그림). `box-shadow` 는 아직 첫 바깥 그림자 하나.
+- 길이 자리에 단위 없는 수(`width: 300`)나 모르는 단위(`2foo`)가 오면 그 선언을 **버린다**. 0 으로 담으면 앞의 맞는 선언까지 덮는다. 쿼크 모드의 단위 없는 길이는 없다.
+- `line-height: 150%` 는 스타일 패스에서 px 가 된다: 상속되는 것은 길이다(수 `1.5` 만 그대로 상속).
+- `text-decoration` 과 `text-decoration-line` 은 늘 같은 값 둘로 담긴다. 어느 이름으로 읽어도 된다.
+- `--a: var(--b, x); --b: var(--a, y)` 같은 고리는 **모두** 무효다(폴백이 있어도). 찾은 차례에 기대지 않게 `OwnProperties::cyclic` 이 고리를 기억한다.
+- 인라인 `<svg>` 자손의 `fill` 같은 속성은 캐스케이드에 안 들어간다. 속성도 있고 CSS 도 있으면 `-internal-declared-paint` 에 이름이 남고 `style::svg` 가 CSS 값을 `style` 로 적는다.
+- 레이아웃이나 그리기가 새 속성을 읽기 시작하면 `properties::RENDERED` 에 넣을 것(`@supports` 가 본다). 여덟 개가 빠져 있었다.

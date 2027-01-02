@@ -71,6 +71,7 @@ impl CustomScope {
             resolved: BTreeMap::new(),
             too_deep_from: BTreeMap::new(),
             in_progress: Vec::new(),
+            cyclic: BTreeMap::new(),
         };
         for name in raws.keys() {
             own.resolve(name, 0, &Cell::new(false));
@@ -131,9 +132,27 @@ struct OwnProperties<'a> {
     /// so from: from there or deeper they will again.
     too_deep_from: BTreeMap<String, usize>,
     in_progress: Vec<String>,
+    /// The properties of a cycle, each with the first one in progress that it
+    /// leads back to.
+    cyclic: BTreeMap<String, String>,
 }
 
 impl OwnProperties<'_> {
+    /// If `name` is in progress, all from it on are in a cycle.
+    fn note_cycle(&mut self, name: &str) -> bool {
+        let position = |name: &str| self.in_progress.iter().position(|n| n == name);
+        let Some(first) = position(name) else {
+            return false;
+        };
+        for member in &self.in_progress[first..] {
+            let earlier = self.cyclic.get(member).and_then(|known| position(known));
+            if earlier.is_none_or(|known| known > first) {
+                self.cyclic.insert(member.clone(), name.to_string());
+            }
+        }
+        true
+    }
+
     /// Substitute the one called `name`, recursing into the node's others it
     /// references. A name met again while in progress is a cycle:
     /// guaranteed-invalid. Each link counts towards [`MAX_VAR_NESTING`]
@@ -146,14 +165,19 @@ impl OwnProperties<'_> {
     /// `--a: var(--b, var(--b))` would double the walk at every one.
     fn resolve(&mut self, name: &str, depth: usize, too_deep: &Cell<bool>) -> Option<Rc<str>> {
         if let Some(done) = self.resolved.get(name) {
-            return done.clone();
+            let done = done.clone();
+            // One that leads back to another in progress has us in its cycle.
+            if let Some(first) = self.cyclic.get(name).cloned() {
+                self.note_cycle(&first);
+            }
+            return done;
         }
         let fails_from = self.too_deep_from.get(name);
         if depth > MAX_VAR_NESTING || fails_from.is_some_and(|&from| depth >= from) {
             too_deep.set(true);
             return None;
         }
-        if self.in_progress.iter().any(|n| n == name) {
+        if self.note_cycle(name) {
             return None;
         }
         let Some(Some(raw)) = self.raws.get(name) else {
@@ -182,6 +206,9 @@ impl OwnProperties<'_> {
             self.too_deep_from.insert(name.to_string(), depth);
             return None;
         }
+        // Every property of a cycle is invalid, whichever of them the walk
+        // began with and whatever its fallback (CSS Variables 1 §2.3).
+        let text = text.filter(|_| !self.cyclic.contains_key(name));
         let value: Option<Rc<str>> = text.map(Rc::from);
         self.resolved.insert(name.to_string(), value.clone());
         value

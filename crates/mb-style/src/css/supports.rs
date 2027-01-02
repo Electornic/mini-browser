@@ -40,6 +40,8 @@ pub const UNRENDERED: &[(&str, Option<&str>)] = &[
     ("display", Some("ruby")),
     ("display", Some("ruby-text")),
     ("display", Some("math")),
+    // Words of Korean and Chinese break as they do without it.
+    ("word-break", Some("keep-all")),
     // Whole properties nothing reads (all `ValueKind::Other` today, so
     // already false — listed so a later typed entry doesn't flip them).
     ("backdrop-filter", None),
@@ -252,7 +254,7 @@ fn clip_value_drawn(name: &str, value: &Value) -> bool {
             _ => false,
         },
         // A gradient mask parses but isn't drawn (3f paints `url()` masks).
-        "mask-image" => !matches!(value, Value::Gradient(_)),
+        "mask-image" => !matches!(value, Value::Gradient(_) | Value::Relative(_)),
         _ => true,
     }
 }
@@ -278,7 +280,7 @@ fn value_fits(kind: ValueKind, value: &Value) -> bool {
         Value::Length(..) => matches!(kind, ValueKind::Length(_) | ValueKind::Dedicated),
         Value::Number(_) => matches!(kind, ValueKind::Number(_) | ValueKind::Dedicated),
         Value::Color(_) => matches!(kind, ValueKind::Color(_) | ValueKind::Dedicated),
-        Value::ImageUrl(_) | Value::Gradient(_) => {
+        Value::ImageUrl(_) | Value::Gradient(_) | Value::Relative(_) => {
             matches!(kind, ValueKind::Image(_) | ValueKind::Dedicated)
         }
         _ => kind == ValueKind::Dedicated,
@@ -322,9 +324,23 @@ mod tests {
         // Every named colour (mdn's `not (color: light-dark(tan, tan))`).
         assert_eq!(supports("(color: light-dark(tan, tan))"), Some(true));
         assert_eq!(supports("not (color: light-dark(tan, tan))"), Some(false));
-        // Typed, parsed, but nothing reads it: unsupported.
-        assert_eq!(supports("(overflow-wrap: anywhere)"), Some(false));
-        assert_eq!(supports("(word-break: break-word)"), Some(false));
+        // Layout reads these.
+        for read in [
+            "overflow-wrap: anywhere",
+            "word-break: break-word",
+            "table-layout: fixed",
+            "text-indent: 1em",
+            "justify-self: center",
+            "box-shadow: 0 0 1em currentcolor",
+            "background-image: linear-gradient(currentcolor, red 2rem)",
+            "text-decoration: underline dotted",
+            "flex: 1 1 max-content",
+        ] {
+            assert_eq!(supports(&format!("({read})")), Some(true), "{read}");
+        }
+        // Typed, parsed, but nothing does it: unsupported.
+        assert_eq!(supports("(word-break: keep-all)"), Some(false));
+        assert_eq!(supports("(order: 1)"), Some(false));
         // Read since compat round 4 step 1a.
         assert_eq!(supports("(visibility: hidden)"), Some(true));
     }

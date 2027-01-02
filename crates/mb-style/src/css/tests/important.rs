@@ -118,6 +118,6 @@ fn unitless_zero_is_a_px_length_for_length_properties() {
     for name in ["line-height", "z-index", "opacity", "flex-grow"] {
         assert_eq!(value(name), Value::Number(0.0), "{name}");
     }
-    // Only zero: a unitless non-zero length stays invalid-ish as before.
-    assert_eq!(flagged(".a{top:5}")[0].1, Value::Number(5.0));
+    // Only zero: any other is no length, and an earlier value stays.
+    assert!(flagged(".a{top:5}").is_empty());
 }
