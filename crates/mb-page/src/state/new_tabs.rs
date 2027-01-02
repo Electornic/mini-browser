@@ -180,7 +180,6 @@ impl BrowserState {
         self.restore_entry(entry);
         self.failed_address = None;
         self.address_bar_focused = false;
-        self.favicon = None;
     }
 
     fn blank_entry(&self) -> HistoryEntry {
@@ -222,7 +221,8 @@ impl BrowserState {
             self.address_input.clear();
         } else {
             // (To come back to.)
-            self.back_stack.push(self.snapshot());
+            let left = self.snapshot();
+            super::history::remember(&mut self.back_stack, left);
             self.forward_stack.clear();
             self.start_blank();
         }

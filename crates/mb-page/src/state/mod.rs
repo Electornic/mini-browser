@@ -157,14 +157,16 @@ pub struct BrowserState {
     /// Favicon for the current document, if `<link rel="icon">` was
     /// present and the fetch + decode succeeded. The chrome paints it
     /// in the tab strip when present and shifts the title right to
-    /// make room. Cleared on every fresh navigation; back/forward
-    /// restores the document but not the favicon (that would need
-    /// `HistoryEntry` plumbing — Phase 5.9c+ if requested).
+    /// make room. Cleared on every fresh navigation; back/forward brings
+    /// it back with the document.
     pub favicon: Option<resource::LoadedImage>,
 
     // UI state that is shown in the chrome.
     pub status_text: String,
     pub status_color: crate::palette::Tone,
+    /// The status the page itself came with: to go back to it by. What is
+    /// shown may be about the navigation that leaves it.
+    page_status: (String, crate::palette::Tone),
     /// What the embedder adds to the chrome (an agent window's pill slot,
     /// tab marker, ⋮ pressed). `mb-shell` leaves it at the default.
     pub chrome_extras: ChromeExtras,
@@ -281,6 +283,8 @@ pub struct BrowserState {
     /// The window's `load` waits for dynamic scripts still downloading
     /// (compat round 7 4b — the shell only).
     load_event_pending: bool,
+    /// The document's own scripts that are still to run.
+    after_parse: scripts::AfterParse,
     /// Typed edits the cached view hasn't seen (compat round 7 4e).
     value_edit: Option<value_repaint::ValueEdit>,
     /// Frames that took that path (for tests).
@@ -595,6 +599,12 @@ pub struct HistoryEntry {
     pub link_sheets: HashMap<String, String>,
     /// Its `Cross-Origin-Opener-Policy`: which windows it may reach.
     pub opener_policy: js::OpenerPolicy,
+    /// What a tab shows it by.
+    pub favicon: Option<resource::LoadedImage>,
+    /// What is to be fetched once it is in: what its load left for then, what
+    /// hadn't come when it was left, and the pictures it let go of since
+    /// (`history.rs`).
+    pub due: crate::navigation::Deferred,
 }
 
 impl BrowserState {
@@ -629,6 +639,8 @@ impl BrowserState {
                 content_language: None,
                 link_sheets: HashMap::new(),
                 opener_policy: Default::default(),
+                favicon: None,
+                due: Default::default(),
             },
             (Session::default(), TabOwner::default()),
             js::JsOptions::default(),
@@ -662,6 +674,8 @@ impl BrowserState {
             content_language,
             link_sheets,
             opener_policy,
+            favicon,
+            due,
         } = page;
         let (embedding, frames) = match frame {
             Some((embedding, frames)) => (Some(embedding), frames),
@@ -692,6 +706,7 @@ impl BrowserState {
         }
         js.install_link_sheets(&link_sheets);
         js.seed_images(&images);
+        js.expect_images(due.images.iter().map(net::Url::to_string));
         let mut font_files = font_files;
         if font_files.document.is_none() {
             font_files.document = current_url.clone();
@@ -724,6 +739,7 @@ impl BrowserState {
             current_url,
             last_site: None,
             had_shown: false,
+            page_status: (status_text.clone(), status_color),
             status_text,
             status_color,
             chrome_extras: ChromeExtras::default(),
@@ -756,6 +772,7 @@ impl BrowserState {
             progressive_load: false,
             recent: None,
             load_event_pending: false,
+            after_parse: scripts::AfterParse::default(),
             value_edit: None,
             value_repaints: 0,
             restyle_misses: 0,
@@ -764,11 +781,7 @@ impl BrowserState {
             view_report: view_report::ViewReport::default(),
             view_diff: false,
             incremental_stats: view_report::IncrementalStats::default(),
-            // Favicon arrives via `land_load` (navigation, refresh and
-            // the shell's start URL); the constructor only receives the
-            // document strings + resources, not the favicon. Tests
-            // without a favicon naturally see `None`.
-            favicon: None,
+            favicon,
             input_from_agent: false,
             by_hand: false,
             touched: false,
@@ -821,6 +834,7 @@ impl BrowserState {
         state.apply_default_language();
         state.run_scripts();
         state.absorb_script_images();
+        state.start_deferred_loads(due);
         state
     }
 

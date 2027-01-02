@@ -647,6 +647,7 @@ impl BrowserState {
             }
         };
         let (kind, by_hand, unsaid) = (pending.kind, pending.by_hand, pending.unsaid);
+        let untyped = self.address_input == pending.bar;
         self.pending_navigation = None;
         let handed = std::mem::take(&mut self.handed);
         self.turned_away = false;
@@ -665,6 +666,10 @@ impl BrowserState {
             // page, no history entry.
             LoadOutcome::Refused => {
                 self.set_status("blocked by policy", crate::palette::Tone::Stop);
+                // Nor is the address it was to go to in the bar any longer.
+                if untyped {
+                    self.address_input = self.own_address();
+                }
                 self.turned_away = handed;
                 // (A tab that was opened for it has nothing to show.)
                 self.windows().set_awaits(self.window, false);
@@ -737,50 +742,39 @@ impl BrowserState {
         address: &str,
         landing: Landing,
     ) {
-        let mut deferred = crate::navigation::Deferred::default();
         let loaded_ok = result.is_ok();
-        let (entry, favicon) = match result {
-            Ok(loaded) => (
-                HistoryEntry {
-                    address_input: loaded.final_url.to_string(),
-                    document_html: loaded.document_html,
-                    stylesheet: loaded.stylesheet,
-                    images: loaded.images,
-                    font_data: loaded.font_data,
-                    font_files: loaded.font_files,
-                    external_scripts: loaded.external_scripts,
-                    current_url: Some(loaded.final_url),
-                    status_text: "loaded".into(),
-                    status_color: crate::palette::Tone::Muted,
-                    content_language: loaded.content_language,
-                    link_sheets: loaded.link_sheets,
-                    opener_policy: loaded.opener_policy,
-                },
-                {
-                    deferred = loaded.deferred;
-                    loaded.favicon
-                },
-            ),
+        let entry = match result {
+            Ok(loaded) => HistoryEntry {
+                address_input: loaded.final_url.to_string(),
+                document_html: loaded.document_html,
+                stylesheet: loaded.stylesheet,
+                images: loaded.images,
+                font_data: loaded.font_data,
+                font_files: loaded.font_files,
+                external_scripts: loaded.external_scripts,
+                current_url: Some(loaded.final_url),
+                status_text: "loaded".into(),
+                status_color: crate::palette::Tone::Muted,
+                content_language: loaded.content_language,
+                link_sheets: loaded.link_sheets,
+                opener_policy: loaded.opener_policy,
+                favicon: loaded.favicon,
+                due: loaded.deferred,
+            },
             Err(error) => {
                 page_log!("{error}");
-                (self.error_entry(error_title, &error, address), None)
+                self.error_entry(error_title, &error, address)
             }
         };
-        // The deferred images are the new document's (`js/images.rs`).
-        self.expected_images = deferred.images.iter().map(|u| u.to_string()).collect();
         match landing {
             Landing::Push => self.commit_navigation(entry),
             Landing::Replace => self.restore_entry(entry),
         }
-        // Favicon is owned by `BrowserState` rather than `HistoryEntry`
-        // for now — back/forward does not restore the icon. Set after the
-        // commit so a push doesn't snapshot the new icon onto the
-        // *previous* page's history record.
-        self.favicon = favicon;
-        // Images a progressive load left for now (compat round 7 4b).
-        self.start_deferred_loads(deferred);
         if loaded_ok {
-            self.record_visit();
+            self.after_parse.visited = self.after_parse.is_waiting();
+            if !self.after_parse.visited {
+                self.record_visit();
+            }
         }
     }
 
@@ -792,7 +786,7 @@ impl BrowserState {
 
     // The landed page into the recent list, under its `<title>` as the
     // scripts left it at landing (a title set later is not seen).
-    fn record_visit(&mut self) {
+    pub(super) fn record_visit(&mut self) {
         let Some(store) = &self.recent else { return };
         let Some(url) = &self.current_url else { return };
         let title = document_title(&self.parsed_document.borrow());

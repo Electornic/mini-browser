@@ -32,6 +32,8 @@ pub(super) struct PendingImages {
     receiver: mpsc::Receiver<Arrived>,
     /// The image URLs still out.
     urls: Vec<String>,
+    /// The favicon's, as long as it is.
+    favicon: Option<net::Url>,
 }
 
 /// What came since the last time.
@@ -41,6 +43,8 @@ struct Arrived {
     urls: Vec<String>,
     images: Vec<resource::LoadedImage>,
     favicon: Option<resource::LoadedImage>,
+    /// The favicon was answered for.
+    favicon_came: bool,
 }
 
 enum One {
@@ -67,7 +71,10 @@ fn group(ones: &mpsc::Receiver<One>, mut tell: impl FnMut(Arrived) -> bool) {
                     arrived.urls.push(url);
                     arrived.images.extend(image);
                 }
-                One::Favicon(icon) => arrived.favicon = icon,
+                One::Favicon(icon) => {
+                    arrived.favicon = icon;
+                    arrived.favicon_came = true;
+                }
             }
             let left = until.saturating_duration_since(Instant::now());
             next = ones.recv_timeout(left).ok();
@@ -121,6 +128,7 @@ impl BrowserState {
             return;
         }
         let urls = deferred.images.iter().map(|u| u.to_string()).collect();
+        let favicon = deferred.favicon.clone();
         let (sender, receiver) = mpsc::channel();
         let wake = self.session.wake().clone();
         async_runtime::handle().spawn_blocking(move || {
@@ -150,7 +158,23 @@ impl BrowserState {
             generation: self.document_generation(),
             receiver,
             urls,
+            favicon,
         });
+    }
+
+    /// What of those is still out, for a page that is left: it asks again when
+    /// it is back.
+    pub(super) fn still_due(&self) -> Deferred {
+        let pending = self.pending_images.as_ref();
+        let pending = pending.filter(|one| one.generation == self.document_generation());
+        pending.map_or_else(Deferred::default, |pending| Deferred {
+            images: pending
+                .urls
+                .iter()
+                .filter_map(|url| net::Url::parse(url).ok())
+                .collect(),
+            favicon: pending.favicon.clone(),
+        })
     }
 
     /// Fold arrived images into the page (top of every frame): the next
@@ -166,6 +190,9 @@ impl BrowserState {
             match pending.receiver.try_recv() {
                 Ok(arrived) => {
                     pending.urls.retain(|url| !arrived.urls.contains(url));
+                    if arrived.favicon_came {
+                        pending.favicon = None;
+                    }
                     self.take_in(arrived);
                 }
                 Err(mpsc::TryRecvError::Empty) => {

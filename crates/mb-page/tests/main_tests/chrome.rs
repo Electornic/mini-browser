@@ -257,6 +257,8 @@ fn history_navigation_restores_previous_entries() {
         status_color: mb_page::palette::Tone::Ink,
         content_language: None,
         opener_policy: Default::default(),
+        favicon: None,
+        due: Default::default(),
     });
 
     browser.go_back();

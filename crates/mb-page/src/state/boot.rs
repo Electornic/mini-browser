@@ -273,6 +273,8 @@ fn first_page(
             content_language: None,
             link_sheets: HashMap::new(),
             opener_policy: Default::default(),
+            favicon: None,
+            due: Default::default(),
         },
         tab,
         js::JsOptions::default(),
