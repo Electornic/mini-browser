@@ -2755,3 +2755,23 @@ fn the_line_of_a_link_is_painted_with_its_text() {
     );
     assert!(!painted("a { text-decoration: none }").iter().any(is_line));
 }
+
+#[test]
+fn a_heading_cell_sticks_all_the_way_down_its_table() {
+    let html = "<table><thead><tr><th>a</th></tr></thead>\
+        <tbody><tr><td><div class=tall>x</div></td></tr></tbody></table><div class=tall>y</div>";
+    for sticky in ["th", "tr", "thead"] {
+        let css = format!(
+            "body {{ margin: 0 }} table {{ border-spacing: 0 }} th {{ height: 20px; padding: 0 }}
+             td {{ padding: 0 }} .tall {{ height: 1000px }} tbody tr {{ position: static !important }}
+             {sticky} {{ position: sticky; top: 0 }}"
+        );
+        let view = page_view(&format!("<html><body>{html}</body></html>"), &css);
+        let (node, _) = view.scrolls.pins().next().expect("it sticks");
+        for (page_y, shift) in [(0.0, 0.0), (500.0, 500.0), (1500.0, 1000.0)] {
+            let state = ScrollState::default().with_page(page_y, Some((400.0, 300.0)));
+            let (_, moved) = state.box_shift(&view.scrolls, node);
+            assert_eq!(moved, -shift, "{sticky} at {page_y}");
+        }
+    }
+}

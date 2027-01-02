@@ -3,7 +3,10 @@
 // painter expects (non-positioned descendants first, then positioned
 // descendants ordered by z-index).
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::OnceCell,
+    collections::{HashMap, HashSet},
+};
 
 use crate::{
     css::{Color, ColorStop, StopPosition, TransformOp, Unit, Value, media::MediaContext},
@@ -88,6 +91,8 @@ pub fn build_display_list_with_hidden(
         clips,
         scrolls,
         underlined,
+        root: layout_root,
+        table_rows: OnceCell::new(),
     };
     let mut commands = Vec::new();
     let mut hidden = Vec::new();
@@ -144,6 +149,24 @@ struct Painter<'a> {
     clips: &'a ClipTable,
     scrolls: &'a ScrollTable,
     underlined: &'a HashSet<BoxKey>,
+    root: &'a LayoutBox,
+    /// The boxes under `root` that are a table's rows and groups, found once
+    /// one of them may have a background.
+    table_rows: OnceCell<HashSet<*const LayoutBox>>,
+}
+
+impl Painter<'_> {
+    /// Whether `layout_box` is a row or a group of rows of a table. (With the
+    /// same `display` outside one it is a block.)
+    fn is_table_row(&self, layout_box: &LayoutBox) -> bool {
+        layout_box
+            .styled_node()
+            .is_some_and(crate::layout::is_row_or_group)
+            && self
+                .table_rows
+                .get_or_init(|| crate::layout::rows_of_tables(self.root))
+                .contains(&std::ptr::from_ref(layout_box))
+    }
 }
 
 // Chrome UI and scrolling both reuse this helper to move already-built commands around.
@@ -547,6 +570,7 @@ fn paint_self(
     // through the image instead.
     match super::mask::mask_command(layout_box, alpha, ctx.paint) {
         Some(masked) => commands.extend(masked),
+        None if ctx.is_table_row(layout_box) => row_background(layout_box, alpha, commands),
         None => commands.extend(background_command(layout_box, alpha)),
     }
     if let Some(command) = gradient_command(layout_box, alpha) {
@@ -1185,6 +1209,43 @@ fn shadow_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> 
         color: apply_alpha(shadow.color, alpha),
         hole: Some((border, border_radii(node))),
     }))
+}
+
+/// The background colour of a table's row or group of rows: in its cells, not
+/// in the spacing between them.
+fn row_background(layout_box: &LayoutBox, alpha: f32, commands: &mut Vec<DisplayCommand>) {
+    let Some(DisplayCommand::SolidRect(color, _) | DisplayCommand::RoundedRect(color, ..)) =
+        background_command(layout_box, alpha)
+    else {
+        return;
+    };
+    let mut strip: Option<Rect> = None;
+    let mut boxes: Vec<&LayoutBox> = layout_box.children.iter().rev().collect();
+    while let Some(row) = boxes.pop() {
+        if row
+            .styled_node()
+            .is_some_and(crate::layout::is_row_or_group)
+        {
+            boxes.extend(row.children.iter().rev());
+            continue;
+        }
+        let cell = row.dimensions.border_box();
+        match &mut strip {
+            // (Cells with nothing between them are one.)
+            Some(strip)
+                if strip.x + strip.width == cell.x
+                    && (strip.y, strip.height) == (cell.y, cell.height) =>
+            {
+                strip.width += cell.width;
+            }
+            _ => commands.extend(
+                strip
+                    .replace(cell)
+                    .map(|strip| DisplayCommand::SolidRect(color, strip)),
+            ),
+        }
+    }
+    commands.extend(strip.map(|strip| DisplayCommand::SolidRect(color, strip)));
 }
 
 fn background_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {

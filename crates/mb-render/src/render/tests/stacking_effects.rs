@@ -375,3 +375,140 @@ fn linear_gradient_explicit_stop_positions_pin_color_at_those_points() {
     assert_eq!(pixels[2], 0x000000FF);
     assert_eq!(pixels[3], 0x000000FF);
 }
+
+#[test]
+fn a_row_of_a_table_has_its_background_in_its_cells() {
+    let red = Color {
+        r: 255,
+        g: 0,
+        b: 0,
+        a: 255,
+    };
+    let blue = Color {
+        r: 0,
+        g: 0,
+        b: 255,
+        ..red
+    };
+    let cells = "<td></td><td></td>";
+    let html = format!(
+        "<table><thead><tr>{cells}</tr></thead><tbody><tr>{cells}</tr><tr class=x>{cells}</tr>\
+         </tbody></table>"
+    );
+    let painted = |css: &str| -> Vec<(Color, [f32; 4])> {
+        let css = format!("td {{ width: 20px; height: 10px }} {css}");
+        let commands = display_list(&html, &css);
+        let solid = commands.iter().filter_map(|command| match command {
+            DisplayCommand::SolidRect(color, r) => Some((*color, [r.x, r.y, r.width, r.height])),
+            _ => None,
+        });
+        solid.collect()
+    };
+    // (Between the cells is the table's.)
+    for css in [
+        "tbody tr:nth-child(even) { background: red }",
+        ".x { background: red }",
+        ".x { background-color: red; position: relative; overflow: hidden }",
+    ] {
+        assert_eq!(
+            painted(css),
+            [
+                (red, [2.0, 26.0, 20.0, 10.0]),
+                (red, [24.0, 26.0, 20.0, 10.0])
+            ],
+            "{css}"
+        );
+    }
+    let close = "table { border-spacing: 0 }";
+    assert_eq!(
+        painted(&format!("{close} .x {{ background: red }}")),
+        [(red, [0.0, 20.0, 40.0, 10.0])]
+    );
+    // A group, its rows and then the cells, each over the one before.
+    assert_eq!(
+        painted(&format!(
+            "{close} thead {{ background: red }} .x {{ background: red }}
+             .x td {{ background: blue }}"
+        )),
+        [
+            (red, [0.0, 0.0, 40.0, 10.0]),
+            (red, [0.0, 20.0, 40.0, 10.0]),
+            (blue, [0.0, 20.0, 20.0, 10.0]),
+            (blue, [20.0, 20.0, 20.0, 10.0]),
+        ]
+    );
+}
+
+#[test]
+fn a_row_outside_a_table_is_a_block_with_its_background() {
+    let css = "div { display: table-row; background: red }";
+    for html in ["<div>text</div>", "<div><p>text</p></div>"] {
+        assert_eq!(
+            solid_rect_colors(&display_list(html, css)).len(),
+            1,
+            "{html}"
+        );
+    }
+    // Whatever is in it, as large as it says to be.
+    let css = "div { display: table-row; width: 100px; height: 90px; background: red }
+        p { display: table-cell; width: 20px; height: 10px }";
+    for html in ["<div><p></p></div>", "<div><p>a</p><p>b</p></div>"] {
+        let commands = display_list(html, css);
+        let sizes = commands.iter().filter_map(|command| match command {
+            DisplayCommand::SolidRect(_, r) => Some((r.width, r.height)),
+            _ => None,
+        });
+        assert_eq!(sizes.collect::<Vec<_>>(), [(100.0, 90.0)], "{html}");
+    }
+}
+
+#[test]
+fn a_table_is_as_wide_as_before_its_rows_are_moved() {
+    for moved in ["tbody", "tr", "tbody, tr"] {
+        let css = format!(
+            "table {{ width: 100px; border-spacing: 0; background: blue }}
+             td {{ width: 100px; height: 20px; background: red }}
+             {moved} {{ position: relative; left: 30px }}"
+        );
+        let commands = display_list("<table><tbody><tr><td></td></tr></tbody></table>", &css);
+        let rects = commands.iter().filter_map(|command| match command {
+            DisplayCommand::SolidRect(_, r) => Some((r.x, r.width)),
+            _ => None,
+        });
+        let x = if moved == "tbody, tr" { 60.0 } else { 30.0 };
+        assert_eq!(
+            rects.collect::<Vec<_>>(),
+            [(0.0, 100.0), (x, 100.0)],
+            "{moved}"
+        );
+    }
+}
+
+#[test]
+fn a_row_that_is_moved_or_see_through_takes_its_cells_along() {
+    let html = "<table><tr class=x><td>a</td></tr></table>";
+    let text = |css: &str| {
+        let css = format!("td {{ width: 20px; height: 10px }} .x {{ {css} }}");
+        let commands = display_list(html, &css);
+        let text = text_commands(&commands)[0].clone();
+        (text.x, text.y, text.color.a)
+    };
+    let (x, y, a) = text("");
+    assert_eq!(
+        text("position: relative; left: 5px; top: 3px"),
+        (x + 5.0, y + 3.0, a)
+    );
+    // (A percentage is of the table.)
+    assert_eq!(
+        text("position: relative; top: 50% } table { height: 100px"),
+        (x, y + 50.0, a)
+    );
+    // (As wide as it got: its columns need more than it says.)
+    let wider = "} table { width: 100px; border-spacing: 0 } td { min-width: 200px; padding: 0 ";
+    let (x, y, _) = text(wider);
+    assert_eq!(
+        text(&format!("position: relative; left: 50% {wider}")),
+        (x + 100.0, y, a)
+    );
+    assert!(text("opacity: 0.5").2 < a);
+}
