@@ -17,7 +17,11 @@
 //   - table-cell vertical-align (cells stretched to row height paint
 //     their content from the top)
 
-use crate::{css::Value, dom::NodeType, style::StyledNode};
+use crate::{
+    css::Value,
+    dom::NodeType,
+    style::{NodeStyle, StyledNode},
+};
 
 use super::inline::{
     SizeKind, layout_flex_item_at_width, layout_inline_block_node, measure_inline_text,
@@ -44,7 +48,7 @@ std::thread_local! {
 // in pathological author CSS (e.g. percent margins on a probed cell).
 const MAX_PROBE_WIDTH: f32 = 100_000.0;
 
-pub(super) fn is_table_container(node: &StyledNode) -> bool {
+pub(super) fn is_table_container(node: &NodeStyle) -> bool {
     matches!(node.value("display"), Some(Value::Keyword(kw)) if kw == "table")
 }
 
@@ -52,7 +56,7 @@ fn is_table_row(node: &StyledNode) -> bool {
     matches!(node.value("display"), Some(Value::Keyword(kw)) if kw == "table-row")
 }
 
-pub(super) fn is_table_cell(node: &StyledNode) -> bool {
+pub(super) fn is_table_cell(node: &NodeStyle) -> bool {
     matches!(node.value("display"), Some(Value::Keyword(kw)) if kw == "table-cell")
 }
 

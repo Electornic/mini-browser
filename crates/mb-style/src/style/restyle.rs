@@ -31,12 +31,12 @@
 //! and the tests hold the result to a whole pass.
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use super::{Cascade, CustomScope};
 use super::{
-    InteractionState, MatchingState, Own, PassSetup, PropertyMap, StyledNode, style_node,
-    style_tree_inner,
+    InteractionState, MatchingState, NodeStyle, Own, PassSetup, PropertyMap, StyledNode,
+    style_node, style_tree_inner,
 };
 use crate::css::class_reach::{ClassReach, Mark, Need, Reach};
 use crate::css::{Stylesheet, media::MediaContext};
@@ -81,7 +81,7 @@ impl KeptStyle {
         let mut stack = vec![&mut self.tree];
         while let Some(styled) = stack.pop() {
             if styled.node_id == node {
-                let NodeType::Element(element) = &mut styled.node_type else {
+                let NodeType::Element(element) = &mut styled.own_mut().node_type else {
                     return false;
                 };
                 match value {
@@ -1131,12 +1131,15 @@ impl Walk<'_, '_> {
         #[cfg(test)]
         WALKED.with(|walked| walked.set(walked.get() + 1));
         let StyledNode {
+            own,
+            children: old_children,
+        } = old;
+        let NodeStyle {
             node_type,
             specified_values: old_values,
-            children: old_children,
             generated,
             ..
-        } = old;
+        } = Arc::unwrap_or_clone(own);
         let old_custom = self
             .old_scopes
             .get(&node)

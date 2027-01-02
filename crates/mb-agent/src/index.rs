@@ -514,7 +514,7 @@ fn contents_rect(layout_box: &LayoutBox, id: NodeId) -> Option<Rect> {
     out
 }
 
-fn styled_node(b: &LayoutBox) -> Option<&mb_page::style::StyledNode> {
+fn styled_node(b: &LayoutBox) -> Option<&mb_page::style::NodeStyle> {
     match &b.box_type {
         BoxType::BlockNode(node)
         | BoxType::FlexNode(node)

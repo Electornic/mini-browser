@@ -70,7 +70,7 @@ fn limit_ignores_content(value: Option<&css::Value>) -> bool {
     }
 }
 
-fn keyword(node: &style::StyledNode, name: &str) -> Option<String> {
+fn keyword(node: &style::NodeStyle, name: &str) -> Option<String> {
     match node.value(name) {
         Some(css::Value::Keyword(k)) => Some(k.to_ascii_lowercase()),
         _ => None,
@@ -79,7 +79,7 @@ fn keyword(node: &style::StyledNode, name: &str) -> Option<String> {
 
 /// `width` is `auto` or a `%`: the box fills (a share of) what its parent
 /// gives it.
-fn fills_its_container(node: &style::StyledNode) -> bool {
+fn fills_its_container(node: &style::NodeStyle) -> bool {
     match node.value("width") {
         None => true,
         Some(css::Value::Keyword(k)) => k.eq_ignore_ascii_case("auto"),
@@ -178,18 +178,38 @@ fn grid_columns_ignore_content(grid: &style::StyledNode) -> bool {
         })
 }
 
+/// The styled tree that the boxes asked about are of, and what a planning pass
+/// found of each grid's columns in it ([`grid_columns_ignore_content`] reads
+/// every item): once per grid, however many boundaries sit in it.
+pub(crate) struct Grids<'a> {
+    nodes: &'a layout::Nodes<'a>,
+    found: HashMap<BoxKey, bool>,
+}
+
+impl<'a> Grids<'a> {
+    pub(crate) fn of(nodes: &'a layout::Nodes<'a>) -> Self {
+        Grids {
+            nodes,
+            found: HashMap::new(),
+        }
+    }
+
+    fn columns_ignore_content(&mut self, grid: &style::NodeStyle) -> bool {
+        *self.found.entry(BoxKey::of(grid)).or_insert_with(|| {
+            self.nodes
+                .get(grid)
+                .is_some_and(grid_columns_ignore_content)
+        })
+    }
+}
+
 /// Whether `layout_box`'s width is decided from outside it — by `px`, or
 /// by filling a parent whose width is decided from outside — so nothing
 /// inside it can change it. `ancestors` ends with its parent.
-/// What a planning pass found of each grid's columns
-/// ([`grid_columns_ignore_content`] reads every item): once per grid, however
-/// many boundaries sit in it.
-pub(crate) type GridMemo = HashMap<*const style::StyledNode, bool>;
-
 fn width_from_outside(
     layout_box: &layout::LayoutBox,
     ancestors: &[&layout::LayoutBox],
-    grids: &mut GridMemo,
+    grids: &mut Grids<'_>,
 ) -> bool {
     let Some(node) = layout_box.styled_node() else {
         return false;
@@ -206,7 +226,7 @@ fn width_from_outside(
         node.value("width"),
         Some(css::Value::Length(_, css::Unit::Px))
     ) {
-        return px_width_miss(layout_box, node, ancestors).is_none();
+        return px_width_miss(layout_box, node, ancestors, grids.nodes).is_none();
     }
     let Some((parent, above)) = ancestors.split_last() else {
         // The root fills the viewport — unless its width is a content
@@ -243,9 +263,7 @@ fn width_from_outside(
         }
         // A grid item stretches over its columns, whose sizes ignore content.
         layout::BoxType::GridNode(grid) => {
-            *grids
-                .entry(grid as *const style::StyledNode)
-                .or_insert_with(|| grid_columns_ignore_content(grid))
+            grids.columns_ignore_content(grid)
                 && stretches_over_its_columns(node, grid)
                 && width_from_outside(parent, above, grids)
         }
@@ -254,7 +272,7 @@ fn width_from_outside(
 }
 
 /// Whether `node` is as wide as its columns of `grid`, or a percentage of them.
-fn stretches_over_its_columns(node: &style::StyledNode, grid: &style::StyledNode) -> bool {
+fn stretches_over_its_columns(node: &style::NodeStyle, grid: &style::NodeStyle) -> bool {
     let is_auto = |side: &str| {
         let value = node.value(side).or_else(|| node.value("margin"));
         matches!(value, Some(css::Value::Keyword(k)) if k.eq_ignore_ascii_case("auto"))
@@ -280,7 +298,7 @@ fn stretches_over_its_columns(node: &style::StyledNode, grid: &style::StyledNode
 /// and its height limits don't read content. Its height may follow its
 /// content: a partial layout keeps it only when its outer size came out
 /// the same (the result check — here, the boundary box not moving).
-pub fn is_layout_boundary_style(node: &style::StyledNode) -> bool {
+pub fn is_layout_boundary_style(node: &style::NodeStyle) -> bool {
     let clips = |axis: &str| {
         let value = keyword(node, axis).or_else(|| keyword(node, "overflow"));
         // `clip` clips without making a formatting context: margins still
@@ -345,7 +363,7 @@ fn keeps_its_positioned_descendants(layout_box: &layout::LayoutBox) -> bool {
 
 /// A flex item the flex lays out at its own size: `px` width and height,
 /// no growing, no shrinking, its basis its size.
-fn flex_keeps_its_size(node: &style::StyledNode) -> bool {
+fn flex_keeps_its_size(node: &style::NodeStyle) -> bool {
     let px = |name: &str| matches!(node.value(name), Some(css::Value::Length(_, css::Unit::Px)));
     let number = |name: &str, default: f32| match node.value(name) {
         Some(css::Value::Number(n)) => *n,
@@ -366,7 +384,7 @@ fn flex_keeps_its_size(node: &style::StyledNode) -> bool {
 pub(super) fn is_boundary(
     layout_box: &layout::LayoutBox,
     ancestors: &[&layout::LayoutBox],
-    grids: &mut GridMemo,
+    grids: &mut Grids<'_>,
 ) -> bool {
     matches!(
         layout_box.box_type,
@@ -391,14 +409,14 @@ pub(super) fn is_boundary(
 
 /// Whether `node` is an inline, which no `width` is for (CSS 2.1 §10.2): an
 /// `<a>` or `<span>` that doesn't say so has no `display` value.
-fn is_as_wide_as_its_text(node: &style::StyledNode) -> bool {
+fn is_as_wide_as_its_text(node: &style::NodeStyle) -> bool {
     layout::is_splittable_inline(node) && !layout::is_out_of_flow(node)
 }
 
 /// Whether `block`, the node of a box that is laid out as a block, is on a line,
 /// as wide as what is in it: a `<button>` that is a flex or grid box, a `<span>`
 /// that is a cell. (Not an `inline-block` that says how many px it is wide.)
-fn is_on_a_line(block: &style::StyledNode) -> bool {
+fn is_on_a_line(block: &style::NodeStyle) -> bool {
     let says_px = matches!(
         block.value("width"),
         Some(css::Value::Length(_, css::Unit::Px))
@@ -413,8 +431,9 @@ fn is_on_a_line(block: &style::StyledNode) -> bool {
 /// `node` says how many px it is wide.
 fn px_width_miss(
     layout_box: &layout::LayoutBox,
-    node: &style::StyledNode,
+    node: &style::NodeStyle,
     ancestors: &[&layout::LayoutBox],
+    nodes: &layout::Nodes<'_>,
 ) -> Option<&'static str> {
     // Columns hold their longest words, and a flex item shrinks to its own at
     // most.
@@ -426,7 +445,9 @@ fn px_width_miss(
     }
     match ancestors.last().map(|parent| &parent.box_type) {
         Some(layout::BoxType::FlexNode(flex))
-            if may_shrink(node, flex) && !layout::has_all_its_px_width(layout_box, node) =>
+            if may_shrink(node, flex)
+                && !(nodes.get(node))
+                    .is_some_and(|node| layout::has_all_its_px_width(layout_box, node)) =>
         {
             Some("a flex item's px width shrinks to its words")
         }
@@ -436,7 +457,7 @@ fn px_width_miss(
 
 /// Whether an item with a px width in the `flex` container may shrink, until
 /// its longest word stops it.
-fn may_shrink(node: &style::StyledNode, flex: &style::StyledNode) -> bool {
+fn may_shrink(node: &style::NodeStyle, flex: &style::NodeStyle) -> bool {
     let is_row = !keyword(flex, "flex-direction").is_some_and(|d| d.starts_with("column"));
     let rigid = matches!(
         node.value("flex-shrink"),
@@ -450,7 +471,7 @@ fn may_shrink(node: &style::StyledNode, flex: &style::StyledNode) -> bool {
 fn width_miss(
     layout_box: &layout::LayoutBox,
     ancestors: &[&layout::LayoutBox],
-    grids: &mut GridMemo,
+    grids: &mut Grids<'_>,
 ) -> Option<&'static str> {
     let Some(node) = layout_box.styled_node() else {
         return Some("no styled node");
@@ -467,7 +488,7 @@ fn width_miss(
         node.value("width"),
         Some(css::Value::Length(_, css::Unit::Px))
     ) {
-        return px_width_miss(layout_box, node, ancestors);
+        return px_width_miss(layout_box, node, ancestors, grids.nodes);
     }
     let Some((parent, above)) = ancestors.split_last() else {
         return matches!(
@@ -501,10 +522,7 @@ fn width_miss(
         layout::BoxType::BlockNode(_) => (!width_from_outside(parent, above, grids))
             .then_some("its parent's width is not from outside"),
         layout::BoxType::GridNode(grid) => {
-            if !*grids
-                .entry(grid as *const style::StyledNode)
-                .or_insert_with(|| grid_columns_ignore_content(grid))
-            {
+            if !grids.columns_ignore_content(grid) {
                 Some("its grid's columns read content")
             } else if !stretches_over_its_columns(node, grid) {
                 Some("not stretched over its grid columns")
@@ -519,7 +537,7 @@ fn width_miss(
 }
 
 /// Every rule of [`is_layout_boundary_style`] that `node` fails, in order.
-fn style_misses(node: &style::StyledNode, out: &mut Vec<&'static str>) {
+fn style_misses(node: &style::NodeStyle, out: &mut Vec<&'static str>) {
     let clips = |axis: &str| {
         let value = keyword(node, axis).or_else(|| keyword(node, "overflow"));
         matches!(value.as_deref(), Some("hidden" | "auto" | "scroll"))
@@ -578,7 +596,7 @@ fn style_misses(node: &style::StyledNode, out: &mut Vec<&'static str>) {
 pub fn boundary_misses(
     layout_box: &layout::LayoutBox,
     ancestors: &[&layout::LayoutBox],
-    grids: &mut GridMemo,
+    grids: &mut Grids<'_>,
 ) -> Vec<&'static str> {
     let mut out = Vec::new();
     if !matches!(
@@ -628,21 +646,22 @@ pub const MISSES_KEPT: usize = 8;
 /// For each box of `unbounded` in `root`, its nearest [`MISSES_KEPT`]
 /// ancestors (and the box itself first when it is in `hosts` — a box that
 /// could have been its own boundary) with the rules each fails.
-fn misses_above(
+fn misses_above<'a>(
     root: &layout::LayoutBox,
     unbounded: &BTreeSet<BoxKey>,
     hosts: &BTreeSet<BoxKey>,
+    nodes: &'a layout::Nodes<'a>,
 ) -> BTreeMap<BoxKey, Vec<Miss>> {
     let mut out: BTreeMap<BoxKey, Vec<Miss>> = BTreeMap::new();
     if unbounded.is_empty() {
         return out;
     }
-    let mut grids = GridMemo::new();
+    let mut grids = Grids::of(nodes);
     // Siblings changed under one container share its ancestors: each box's
     // misses (its subtree scan for positioned boxes included) once a pass.
     let mut memo: HashMap<*const layout::LayoutBox, Vec<&'static str>> = HashMap::new();
     let mut misses_of =
-        |b: &layout::LayoutBox, ancestors: &[&layout::LayoutBox], grids: &mut GridMemo| {
+        |b: &layout::LayoutBox, ancestors: &[&layout::LayoutBox], grids: &mut Grids<'_>| {
             memo.entry(b as *const _)
                 .or_insert_with(|| boundary_misses(b, ancestors, grids))
                 .clone()
@@ -687,15 +706,16 @@ fn misses_above(
 /// The nearest boundary above each box of `changed` in `root` — or at it,
 /// for the boxes of `hosts` (a box whose own style stayed, where a new box
 /// came in).
-fn boundaries_above(
+fn boundaries_above<'a>(
     root: &layout::LayoutBox,
     changed: &BTreeSet<BoxKey>,
     hosts: &BTreeSet<BoxKey>,
+    nodes: &'a layout::Nodes<'a>,
 ) -> BTreeMap<BoxKey, Option<BoxKey>> {
     // Iterative walk with the ancestor chain (the tree can be very deep).
     let mut above: BTreeMap<BoxKey, Option<BoxKey>> = BTreeMap::new();
     let mut memo: BTreeMap<*const layout::LayoutBox, bool> = BTreeMap::new();
-    let mut grids = GridMemo::new();
+    let mut grids = Grids::of(nodes);
     let mut chain: Vec<&layout::LayoutBox> = Vec::new();
     let mut stack: Vec<(&layout::LayoutBox, usize)> = vec![(root, 0)];
     while let Some((b, depth)) = stack.pop() {
@@ -772,8 +792,8 @@ fn nearest_old_ancestors(
 }
 
 pub(super) fn boundaries(
-    old: &layout::LayoutBox,
-    new: &layout::LayoutBox,
+    (old, old_styled): (&layout::LayoutBox, &style::StyledNode),
+    (new, new_styled): (&layout::LayoutBox, &style::StyledNode),
     changes: &StyleChanges,
     old_keys: &BTreeSet<BoxKey>,
 ) -> Boundaries {
@@ -801,7 +821,9 @@ pub(super) fn boundaries(
     if changed.is_empty() {
         return report;
     }
-    let above = boundaries_above(old, &changed, &hosts);
+    let old_nodes = layout::Nodes::of(old_styled, |_| true);
+    let new_nodes = layout::Nodes::of(new_styled, |_| true);
+    let above = boundaries_above(old, &changed, &hosts, &old_nodes);
     for key in &changed {
         match above.get(key).copied().flatten() {
             Some(boundary) => {
@@ -812,11 +834,11 @@ pub(super) fn boundaries(
             }
         }
     }
-    report.misses = misses_above(old, &report.unbounded, &hosts);
+    report.misses = misses_above(old, &report.unbounded, &hosts, &old_nodes);
     // A boundary still has to be one in the new view: a box inside that
     // became fixed (or absolute under an unpositioned one) is placed
     // against something outside it.
-    let mut grids = GridMemo::new();
+    let mut grids = Grids::of(&new_nodes);
     let mut chain: Vec<&layout::LayoutBox> = Vec::new();
     let mut stack: Vec<(&layout::LayoutBox, usize)> = vec![(new, 0)];
     while let Some((b, depth)) = stack.pop() {

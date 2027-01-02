@@ -5,14 +5,26 @@ use crate::{html, render::DisplayCommand};
 // the NodeId of the first <input> in document order. Lets the caret
 // tests below stay terse: each test only cares about "the input" and
 // the helper hides the parse/style/layout boilerplate.
-fn setup(html_source: &str) -> (layout::LayoutBox, NodeId) {
+fn setup(html_source: &str) -> (DocumentView, NodeId) {
     let document = html::parse(html_source).unwrap();
     let root = document.roots()[0];
-    let styled = style::style_tree(&document, root, &[]);
-    let layout_root = layout::layout_tree(&styled, 400.0);
+    let view = view_of_root(&document, &[]);
     let input_id = find_input_node_id(&document, root)
         .expect("test fixtures must contain at least one <input>");
-    (layout_root, input_id)
+    (view, input_id)
+}
+
+/// The first root of `document` laid out 400 wide, with what the caret reads
+/// of a view.
+fn view_of_root(document: &dom::Document, sheets: &[css::Stylesheet]) -> DocumentView {
+    let styled = layout::prepare_owned(style::style_tree(document, document.roots()[0], sheets));
+    let layout_root = layout::layout_prepared_tree(&styled, 400.0, None);
+    DocumentView {
+        transforms: TransformTable::build(&layout_root),
+        layout_root,
+        styled: Some(styled),
+        ..page_view("<p></p>", "")
+    }
 }
 
 fn find_input_node_id(document: &dom::Document, current: NodeId) -> Option<NodeId> {
@@ -446,13 +458,8 @@ fn caret_is_emitted_for_focused_input_during_blink_on_phase() {
     // exactly one SolidRect command —
     // the 1px black caret. Empty fonts make measure_text_width fall
     // back to its fixed-width estimate, so the assertion is determinist.
-    let (layout_root, input_id) = setup(r#"<input type="text" value=""/>"#);
-    let commands = caret_commands_for_focused_input(
-        &layout_root,
-        &TransformTable::default(),
-        Some(input_id),
-        true,
-    );
+    let (view, input_id) = setup(r#"<input type="text" value=""/>"#);
+    let commands = caret_commands_for_focused_input(&view, Some(input_id), true);
 
     assert_eq!(commands.len(), 1);
     match &commands[0] {
@@ -471,13 +478,8 @@ fn caret_offsets_to_end_of_value_text() {
     // The caret sits at content.x + measure_text_width(value). With
     // the empty-fonts fallback (each char 12px @ 16pt), "ab" is 24px
     // wide, so the caret lands 24px to the right of content.x.
-    let (layout_root, input_id) = setup(r#"<input type="text" value="ab"/>"#);
-    let commands = caret_commands_for_focused_input(
-        &layout_root,
-        &TransformTable::default(),
-        Some(input_id),
-        true,
-    );
+    let (view, input_id) = setup(r#"<input type="text" value="ab"/>"#);
+    let commands = caret_commands_for_focused_input(&view, Some(input_id), true);
     let rect = match &commands[0] {
         DisplayCommand::SolidRect(_, rect) => *rect,
         other => panic!("expected caret SolidRect, got {other:?}"),
@@ -491,30 +493,19 @@ fn caret_offsets_to_end_of_value_text() {
 #[test]
 fn caret_disappears_during_blink_off_phase() {
     // The off half — no SolidRect emitted at all.
-    let (layout_root, input_id) = setup(r#"<input type="text"/>"#);
-    let commands = caret_commands_for_focused_input(
-        &layout_root,
-        &TransformTable::default(),
-        Some(input_id),
-        false,
-    );
+    let (view, input_id) = setup(r#"<input type="text"/>"#);
+    let commands = caret_commands_for_focused_input(&view, Some(input_id), false);
     assert!(commands.is_empty());
 
     // And the next on half paints it again.
-    let on_again = caret_commands_for_focused_input(
-        &layout_root,
-        &TransformTable::default(),
-        Some(input_id),
-        true,
-    );
+    let on_again = caret_commands_for_focused_input(&view, Some(input_id), true);
     assert_eq!(on_again.len(), 1);
 }
 
 #[test]
 fn caret_skips_when_no_focus() {
-    let (layout_root, _input_id) = setup(r#"<input type="text"/>"#);
-    let commands =
-        caret_commands_for_focused_input(&layout_root, &TransformTable::default(), None, true);
+    let (view, _input_id) = setup(r#"<input type="text"/>"#);
+    let commands = caret_commands_for_focused_input(&view, None, true);
     assert!(commands.is_empty());
 }
 
@@ -522,28 +513,22 @@ fn caret_skips_when_no_focus() {
 fn caret_skips_when_focused_node_is_not_an_input() {
     // Focus pointed at a non-input NodeId → no caret. Uses a fake
     // NodeId guaranteed to not match the input slot.
-    let (layout_root, input_id) = setup(r#"<input type="text"/>"#);
+    let (view, input_id) = setup(r#"<input type="text"/>"#);
     let bogus_id = NodeId::from_raw(input_id.raw().wrapping_add(99));
-    let commands = caret_commands_for_focused_input(
-        &layout_root,
-        &TransformTable::default(),
-        Some(bogus_id),
-        true,
-    );
+    let commands = caret_commands_for_focused_input(&view, Some(bogus_id), true);
     assert!(commands.is_empty());
 }
 
 // Textarea-side variant of `setup`. The walker mirrors find_input_node_id
 // but matches `<textarea>` elements, so multi-line caret tests don't
 // accidentally pick up an unrelated `<input>` from the same fixture.
-fn setup_textarea(html_source: &str) -> (layout::LayoutBox, NodeId) {
+fn setup_textarea(html_source: &str) -> (DocumentView, NodeId) {
     let document = html::parse(html_source).unwrap();
     let root = document.roots()[0];
-    let styled = style::style_tree(&document, root, &[]);
-    let layout_root = layout::layout_tree(&styled, 400.0);
+    let view = view_of_root(&document, &[]);
     let textarea_id = find_textarea_node_id(&document, root)
         .expect("test fixtures must contain at least one <textarea>");
-    (layout_root, textarea_id)
+    (view, textarea_id)
 }
 
 fn find_textarea_node_id(document: &dom::Document, current: NodeId) -> Option<NodeId> {
@@ -568,13 +553,8 @@ fn caret_on_textarea_rides_last_line_when_value_has_newlines() {
     // That's the contract that lets a freshly-typed Enter park the
     // caret on a blank trailing row, and a typed char after that
     // appear on the new line rather than the previous one.
-    let (layout_root, textarea_id) = setup_textarea("<textarea value=\"ab\ncd\"></textarea>");
-    let commands = caret_commands_for_focused_input(
-        &layout_root,
-        &TransformTable::default(),
-        Some(textarea_id),
-        true,
-    );
+    let (view, textarea_id) = setup_textarea("<textarea value=\"ab\ncd\"></textarea>");
+    let commands = caret_commands_for_focused_input(&view, Some(textarea_id), true);
 
     assert_eq!(commands.len(), 1);
     let render::DisplayCommand::SolidRect(_, rect) = &commands[0] else {
@@ -587,7 +567,7 @@ fn caret_on_textarea_rides_last_line_when_value_has_newlines() {
     // Two lines → row index 1 → y offset = font-size * 1 = 16. The
     // -1.0 in the y formula is the visual bleed the chrome caret
     // also uses; matches how the input caret is positioned.
-    let content_y = layout_root.dimensions.content.y + 3.0; // padding-top
+    let content_y = view.layout_root.dimensions.content.y + 3.0; // padding-top
     // We don't pin the absolute y exactly — the test below
     // exercises the *delta* between lines instead.
     let _ = content_y;
@@ -602,18 +582,8 @@ fn caret_y_advances_by_font_size_per_textarea_line() {
     let (one_line_root, one_line_id) = setup_textarea("<textarea value=\"hi\"></textarea>");
     let (two_line_root, two_line_id) = setup_textarea("<textarea value=\"hi\n\"></textarea>");
 
-    let one_caret = caret_commands_for_focused_input(
-        &one_line_root,
-        &TransformTable::default(),
-        Some(one_line_id),
-        true,
-    );
-    let two_caret = caret_commands_for_focused_input(
-        &two_line_root,
-        &TransformTable::default(),
-        Some(two_line_id),
-        true,
-    );
+    let one_caret = caret_commands_for_focused_input(&one_line_root, Some(one_line_id), true);
+    let two_caret = caret_commands_for_focused_input(&two_line_root, Some(two_line_id), true);
 
     let render::DisplayCommand::SolidRect(_, one_rect) = &one_caret[0] else {
         panic!()
@@ -627,16 +597,29 @@ fn caret_y_advances_by_font_size_per_textarea_line() {
 }
 
 #[test]
-fn the_caret_of_a_textarea_on_a_line_is_after_the_text_it_came_with() {
-    let caret_x = |html: &str| {
+fn the_caret_of_a_textarea_is_after_the_text_it_came_with() {
+    let caret = |html: &str| {
         let (root, id) = setup_textarea(html);
-        let caret = field_caret_rect(&root, &TransformTable::default(), id).unwrap();
-        caret.x
+        field_caret_rect(&root, id).unwrap()
     };
-    let typed =
-        caret_x("<div><textarea style=\"display: inline\" value=\"abc\">abc</textarea></div>");
-    let untouched = caret_x("<div><textarea style=\"display: inline\">abc</textarea></div>");
-    assert_eq!(untouched, typed);
+    for style in ["", "display: inline", "display: block; width: 60px"] {
+        for text in [
+            "abc",
+            "ab\ncd",
+            "ab\n",
+            "  ",
+            " a  b ",
+            "some words that wrap",
+        ] {
+            let typed = caret(&format!(
+                "<div><textarea style=\"{style}\" value=\"{text}\">{text}</textarea></div>"
+            ));
+            let untouched = caret(&format!(
+                "<div><textarea style=\"{style}\">{text}</textarea></div>"
+            ));
+            assert_eq!(untouched, typed, "{style:?} {text:?}");
+        }
+    }
 }
 
 // --- compat round 5 4a: generated-content boxes --------------------
@@ -968,27 +951,24 @@ fn transform_table_composes_nested_transforms() {
          #q { display: block; width: 100px; height: 20px; padding: 0; border: 0; }",
     )
     .unwrap();
-    let styled = style::style_tree(&document, root, std::slice::from_ref(&sheet));
-    let layout_root = layout::layout_tree(&styled, 400.0);
-    let table = TransformTable::build(&layout_root);
+    let mut view = view_of_root(&document, std::slice::from_ref(&sheet));
     let q = find_input_node_id(&document, root).unwrap();
-    let m = table.matrix(q);
+    let m = view.transforms.matrix(q);
     assert_eq!((m.e, m.f), (10.0, 5.0), "outer then inner translate");
-    let caret = field_caret_rect(&layout_root, &table, q).unwrap();
-    let plain = field_caret_rect(&layout_root, &TransformTable::default(), q).unwrap();
+    let caret = field_caret_rect(&view, q).unwrap();
+    view.transforms = TransformTable::default();
+    let plain = field_caret_rect(&view, q).unwrap();
     assert_eq!((caret.x - plain.x, caret.y - plain.y), (10.0, 5.0));
 
     let rotated =
         css::parse("#q { display: block; width: 100px; transform: rotate(90deg); }").unwrap();
-    let styled = style::style_tree(&document, root, std::slice::from_ref(&rotated));
-    let layout_root = layout::layout_tree(&styled, 400.0);
-    let table = TransformTable::build(&layout_root);
-    let commands = caret_commands_for_focused_input(&layout_root, &table, Some(q), true);
+    let view = view_of_root(&document, std::slice::from_ref(&rotated));
+    let commands = caret_commands_for_focused_input(&view, Some(q), true);
     assert!(
         matches!(commands.as_slice(), [DisplayCommand::TransformGroup(..)]),
         "{commands:?}"
     );
-    let bar = field_caret_rect(&layout_root, &table, q).unwrap();
+    let bar = field_caret_rect(&view, q).unwrap();
     assert!(
         bar.width > bar.height,
         "a vertical bar turned flat: {bar:?}"
@@ -1150,7 +1130,7 @@ fn a_colour_change_is_paint_only() {
     let css = ".a { color: rgb(200, 0, 0) } .b { color: rgb(0, 0, 200) }";
     let before = page_view(r#"<div><p class="a">one</p><p>two</p></div>"#, css);
     let after = page_view(r#"<div><p class="b">one</p><p>two</p></div>"#, css);
-    let changes = style_changes(&before.layout_root, &after.layout_root);
+    let changes = style_changes(&before, &after);
     assert!(!changes.restyled.is_empty());
     assert!(changes.moved.is_empty());
     assert!(changes.paint_only(), "{changes:?}");
@@ -1160,7 +1140,7 @@ fn a_colour_change_is_paint_only() {
             .iter()
             .any(|(name, _)| name == "color")
     );
-    assert!(style_changes(&before.layout_root, &before.layout_root).is_empty());
+    assert!(style_changes(&before, &before).is_empty());
     assert!(before.build_times.total_ms() >= 0.0);
 }
 
@@ -1169,7 +1149,7 @@ fn a_size_change_moves_boxes_and_is_not_paint_only() {
     let css = ".a { height: 10px } .b { height: 40px }";
     let before = page_view(r#"<div><p class="a">one</p><p>two</p></div>"#, css);
     let after = page_view(r#"<div><p class="b">one</p><p>two</p></div>"#, css);
-    let changes = style_changes(&before.layout_root, &after.layout_root);
+    let changes = style_changes(&before, &after);
     assert!(!changes.paint_only());
     // The resized paragraph and the one pushed down below it.
     assert!(changes.moved.len() >= 2, "{changes:?}");
@@ -1186,7 +1166,7 @@ fn a_box_that_goes_away_is_counted() {
     let css = ".gone { display: none }";
     let before = page_view(r#"<div><p>one</p><p>two</p></div>"#, css);
     let after = page_view(r#"<div><p class="gone">one</p><p>two</p></div>"#, css);
-    let changes = style_changes(&before.layout_root, &after.layout_root);
+    let changes = style_changes(&before, &after);
     assert!(!changes.disappeared.is_empty());
     assert!(!changes.paint_only());
 }
@@ -1216,7 +1196,7 @@ fn a_change_inside_a_fixed_size_scroller_stays_inside_it() {
                .on { font-weight: bold; padding-left: 12px }";
     let before = page_view(&toc(""), css);
     let after = page_view(&toc("on"), css);
-    let changes = style_changes(&before.layout_root, &after.layout_root);
+    let changes = style_changes(&before, &after);
     assert!(!changes.paint_only());
     let found = &changes.boundaries;
     let nav = key_of_tag(&before.layout_root, "nav").unwrap();
@@ -1241,7 +1221,7 @@ fn no_boundary_without_a_width_from_outside_and_a_clip() {
         let css = format!("{css} .on {{ font-weight: bold; padding-left: 12px }}");
         let before = page_view(&toc(""), &css);
         let after = page_view(&toc("on"), &css);
-        let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+        let found = style_changes(&before, &after).boundaries;
         assert!(!found.would_hold(), "{css}: {found:?}");
         assert!(!found.unbounded.is_empty(), "{css}: {found:?}");
     }
@@ -1250,7 +1230,7 @@ fn no_boundary_without_a_width_from_outside_and_a_clip() {
                .on { padding-left: 12px } main.wide { width: 300px }";
     let before = page_view(&toc(""), css);
     let after = page_view(&toc("on").replace("<main>", r#"<main class="wide">"#), css);
-    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    let found = style_changes(&before, &after).boundaries;
     assert!(!found.would_hold(), "{found:?}");
 }
 
@@ -1262,13 +1242,13 @@ fn a_content_tall_scroller_holds_only_when_its_size_stays() {
     let nav_key = |view: &DocumentView| key_of_tag(&view.layout_root, "nav").unwrap();
     let before = page_view(&toc(""), css);
     let after = page_view(&toc("on"), css);
-    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    let found = style_changes(&before, &after).boundaries;
     assert_eq!(found.boundaries, [nav_key(&before)].into(), "{found:?}");
     assert!(found.would_hold(), "{found:?}");
     // The item grows with its content: the scroller moves, the result
     // check fails.
     let after = page_view(&toc("tall"), css);
-    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    let found = style_changes(&before, &after).boundaries;
     assert!(
         found.changed_outside.contains(&nav_key(&before)),
         "{found:?}"
@@ -1278,7 +1258,7 @@ fn a_content_tall_scroller_holds_only_when_its_size_stays() {
     let css = ".row { display: block } .on { color: rgb(200, 0, 0) }";
     let before = page_view(&toc(""), css);
     let after = page_view(&toc("on"), css);
-    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    let found = style_changes(&before, &after).boundaries;
     assert!(
         found.boundaries.is_empty() && found.unbounded.is_empty(),
         "{found:?}"
@@ -1299,7 +1279,7 @@ fn a_box_that_comes_into_a_boundary_and_one_that_breaks_it() {
     // style stayed, is its boundary.
     let before = page_view(&page("hide"), css);
     let after = page_view(&page(""), css);
-    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    let found = style_changes(&before, &after).boundaries;
     let nav = key_of_tag(&before.layout_root, "nav").unwrap();
     assert_eq!(found.boundaries, [nav].into(), "{found:?}");
     assert!(found.would_hold(), "{found:?}");
@@ -1307,7 +1287,7 @@ fn a_box_that_comes_into_a_boundary_and_one_that_breaks_it() {
     // view.
     let after = page_view(&page("out"), css);
     let before = page_view(&page(""), css);
-    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    let found = style_changes(&before, &after).boundaries;
     assert!(!found.broken.is_empty(), "{found:?}");
     assert!(!found.would_hold(), "{found:?}");
 }
@@ -1360,7 +1340,7 @@ fn a_box_moved_out_of_the_boundary_is_outside_it() {
     document.detach(mv);
     document.append_child(aside, mv).unwrap();
     let after = build(&document);
-    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    let found = style_changes(&before, &after).boundaries;
     let moved = layout::BoxKey {
         node: mv,
         part: None,
@@ -1464,6 +1444,70 @@ fn assert_same_views(view: &DocumentView, whole: &DocumentView, what: &str) {
     };
     assert_eq!(view.clips.len(), whole.clips.len(), "clips ({what})");
     same("clips", same_but_rounding(&clips(view), &clips(whole)));
+    assert_boxes_are_of_the_views_tree(view, what);
+}
+
+/// Each element's box has the style its node has in the view's styled tree.
+fn assert_boxes_are_of_the_views_tree(view: &DocumentView, what: &str) {
+    let nodes = layout::Nodes::of(view.styled.as_ref().unwrap(), |_| true);
+    let mut stack = vec![&view.layout_root];
+    while let Some(layout_box) = stack.pop() {
+        if let Some(own) = layout_box.styled_node()
+            && matches!(own.node_type, NodeType::Element(_))
+        {
+            assert_eq!(nodes.get(own).map(|node| &*node.own), Some(own), "{what}");
+        }
+        stack.extend(&layout_box.children);
+    }
+}
+
+#[test]
+fn a_views_boxes_share_their_nodes_styles_with_its_tree() {
+    let mut view = page_view(
+        r#"<div class="row"><p>one <b>two</b></p><input value="a"><div class="abs">three</div></div>"#,
+        ".row { display: flex; position: relative } .abs { position: absolute; top: 0; bottom: 0 }",
+    );
+    let shared = |view: &DocumentView| {
+        let nodes = layout::Nodes::of(view.styled.as_ref().unwrap(), |_| true);
+        let (mut elements, mut shared) = (0, 0);
+        let mut stack = vec![&view.layout_root];
+        while let Some(layout_box) = stack.pop() {
+            if let Some(own) = layout_box.styled_node()
+                && matches!(own.node_type, NodeType::Element(_))
+            {
+                elements += 1;
+                shared += usize::from(std::ptr::eq(own, &*nodes.get(own).unwrap().own));
+            }
+            stack.extend(&layout_box.children);
+        }
+        (elements, shared)
+    };
+    let (elements, all) = shared(&view);
+    assert_eq!((elements, all), (5, 5));
+
+    // What is typed goes to the one they share.
+    let root = view.styled.as_ref().unwrap();
+    let input = {
+        let mut stack = vec![root];
+        loop {
+            let node = stack.pop().unwrap();
+            if matches!(&node.node_type, NodeType::Element(e) if e.tag_name == "input") {
+                break node.node_id;
+            }
+            stack.extend(&node.children);
+        }
+    };
+    assert!(repaint_field_value(
+        &mut view,
+        input,
+        Some("ab"),
+        400,
+        300,
+        None,
+        &HashMap::new()
+    ));
+    assert_eq!(shared(&view), (elements, all));
+    assert_boxes_are_of_the_views_tree(&view, "typed");
 }
 
 /// Builds `before`, then the view of `after` from it, and checks it
@@ -2217,8 +2261,9 @@ fn boundary_misses_are_empty_exactly_where_a_box_is_a_boundary() {
     for page in &pages {
         for css in sheets {
             let view = page_view(page, css);
-            let mut grids = boundary::GridMemo::new();
-            let mut grids_too = boundary::GridMemo::new();
+            let nodes = layout::Nodes::of(view.styled.as_ref().unwrap(), |_| true);
+            let mut grids = boundary::Grids::of(&nodes);
+            let mut grids_too = boundary::Grids::of(&nodes);
             each_box_with_ancestors(&view.layout_root, &mut |b, ancestors| {
                 let is = boundary::is_boundary(b, ancestors, &mut grids);
                 let misses = boundary::boundary_misses(b, ancestors, &mut grids_too);
@@ -2243,7 +2288,7 @@ fn an_unbounded_change_names_what_each_ancestor_misses() {
                .on { font-weight: bold; padding-left: 12px }";
     let before = page_view(&toc(""), css);
     let after = page_view(&toc("on"), css);
-    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    let found = style_changes(&before, &after).boundaries;
     let li = key_of_tag(&before.layout_root, "li").unwrap();
     let nav = key_of_tag(&before.layout_root, "nav").unwrap();
     assert!(found.unbounded.contains(&li), "{found:?}");
@@ -2260,7 +2305,7 @@ fn an_unbounded_change_names_what_each_ancestor_misses() {
                .on { font-weight: bold; padding-left: 12px }";
     let before = page_view(&toc(""), css);
     let after = page_view(&toc("on"), css);
-    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    let found = style_changes(&before, &after).boundaries;
     assert!(found.would_hold() && found.misses.is_empty(), "{found:?}");
 }
 

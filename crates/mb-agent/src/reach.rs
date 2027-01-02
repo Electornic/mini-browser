@@ -31,7 +31,7 @@ use mb_page::input::WindowInput;
 use mb_page::layout::{BoxType, ClipTable, LayoutBox, Rect, ScrollTable};
 use mb_page::render;
 use mb_page::state::clamped_scroll;
-use mb_page::style::StyledNode;
+use mb_page::style::NodeStyle;
 use mb_page::view::{self, DocumentView, ScrollAlign, ScrollPlan, ScrollState};
 
 use crate::error::ClipHint;
@@ -813,7 +813,7 @@ fn collect_facts(
 
 fn own_facts(
     layout_box: &LayoutBox,
-    node: &StyledNode,
+    node: &NodeStyle,
     inherited: BoxFacts,
     viewport_width: f32,
 ) -> BoxFacts {
@@ -837,7 +837,7 @@ fn own_facts(
     }
 }
 
-fn styled(layout_box: &LayoutBox) -> Option<&StyledNode> {
+fn styled(layout_box: &LayoutBox) -> Option<&NodeStyle> {
     match &layout_box.box_type {
         BoxType::BlockNode(node)
         | BoxType::FlexNode(node)

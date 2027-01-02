@@ -7,18 +7,21 @@
 // `ContainingBlock` lives here because the only callers that build one
 // are the entry shim in mod.rs and this module itself.
 
+use std::sync::Arc;
+
 use super::{
-    BoxType, LayoutBox, Rect,
+    BoxType, LayoutBox, Nodes, Rect,
     block::{float_width, layout_node, layout_out_of_flow_in_block},
     box_is_absolute, box_is_fixed, box_is_positioned, box_styled_node, clamp_height,
     content_width_value, definite_height, establishes_fixed_containing_block, has_percent,
     inline::is_replaced,
-    is_table_container, length_like, length_value, outer_rect, shift_layout_subtree,
-    with_containing_block_height,
+    is_out_of_flow, is_table_container, length_like, length_value, outer_rect,
+    shift_layout_subtree, with_containing_block_height,
 };
 use crate::{
     css::{Unit, Value},
     dom::NodeType,
+    style::StyledNode,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -36,8 +39,10 @@ pub(super) fn reposition_absolutes(
     layout_box: &mut LayoutBox,
     cb: ContainingBlock,
     fixed_cb: ContainingBlock,
+    tree: &StyledNode,
 ) {
-    reposition(layout_box, cb, fixed_cb, cb.width, 0);
+    let tree = Nodes::of(tree, is_out_of_flow);
+    reposition(layout_box, cb, fixed_cb, cb.width, 0, &tree);
 }
 
 /// The containing blocks that boxes in a subtree were laid out again for
@@ -58,6 +63,7 @@ fn reposition(
     fixed_cb: ContainingBlock,
     parent_width: f32,
     mut widened: u32,
+    tree: &Nodes<'_>,
 ) -> WidenedFor {
     let mut widened_for = WidenedFor::default();
     let resolution_cb = if box_is_fixed(layout_box) {
@@ -70,7 +76,9 @@ fn reposition(
     // The box's own height first (compat round 5 4c): its descendants'
     // containing block is its padding box.
     if let Some(target_cb) = resolution_cb {
-        if widened < MAX_NESTED_WIDENINGS && widen_squeezed(layout_box, target_cb, parent_width) {
+        if widened < MAX_NESTED_WIDENINGS
+            && widen_squeezed(layout_box, target_cb, parent_width, tree)
+        {
             widened += 1;
             if box_is_fixed(layout_box) {
                 widened_for.fixed = true;
@@ -79,7 +87,7 @@ fn reposition(
             }
         }
         resolve_percent_height(layout_box, target_cb);
-        resolve_inset_height(layout_box, target_cb);
+        resolve_inset_height(layout_box, target_cb, tree);
         // Then to its place, before what is in it: a fixed box in it is
         // placed in the window and stays there.
         let (delta_x, delta_y) = absolute_offset_delta(layout_box, target_cb);
@@ -109,7 +117,7 @@ fn reposition(
     let width = layout_box.dimensions.content.width;
     let mut inside = WidenedFor::default();
     for child in &mut layout_box.children {
-        let child = reposition(child, child_cb, child_fixed_cb, width, widened);
+        let child = reposition(child, child_cb, child_fixed_cb, width, widened, tree);
         inside.absolute |= child.absolute;
         inside.fixed |= child.fixed;
     }
@@ -139,7 +147,12 @@ fn reposition(
 /// one with a `%` width of no width at all (`%` of a parent that has some
 /// stays as pass 1 resolved it), and a picture whose size has any (a photo
 /// over a flex item that has nothing else in it).
-fn widen_squeezed(layout_box: &mut LayoutBox, cb: ContainingBlock, parent_width: f32) -> bool {
+fn widen_squeezed(
+    layout_box: &mut LayoutBox,
+    cb: ContainingBlock,
+    parent_width: f32,
+    tree: &Nodes<'_>,
+) -> bool {
     let Some(node) = box_styled_node(layout_box) else {
         return false;
     };
@@ -147,11 +160,12 @@ fn widen_squeezed(layout_box: &mut LayoutBox, cb: ContainingBlock, parent_width:
     // (Where the walk of changes ended may be above it: nothing in it counts
     // as unchanged.)
     let at = |available| {
-        super::reuse::with_under(true, || {
+        let node = tree.get(node)?;
+        Some(super::reuse::with_under(true, || {
             with_containing_block_height(Some(cb.height), || {
                 layout_out_of_flow_in_block(node, outer.x, outer.y, available)
             })
-        })
+        }))
     };
     let is_percent = |names: &[&str]| names.iter().any(|name| has_percent(node, name));
     if is_replaced(node)
@@ -159,7 +173,9 @@ fn widen_squeezed(layout_box: &mut LayoutBox, cb: ContainingBlock, parent_width:
         && cb.width > parent_width + 0.5
         && is_percent(&["width", "max-width", "min-width"])
     {
-        let relaid = at(cb.width);
+        let Some(relaid) = at(cb.width) else {
+            return false;
+        };
         if relaid.dimensions.content.width <= layout_box.dimensions.content.width + 0.5 {
             return false;
         }
@@ -197,7 +213,10 @@ fn widen_squeezed(layout_box: &mut LayoutBox, cb: ContainingBlock, parent_width:
             }
             _ => available,
         };
-        *layout_box = at(widest.max(available));
+        let Some(relaid) = at(widest.max(available)) else {
+            return false;
+        };
+        *layout_box = relaid;
         return true;
     }
     let taken = left.or(right).unwrap_or(outer.x - cb.x);
@@ -213,12 +232,15 @@ fn widen_squeezed(layout_box: &mut LayoutBox, cb: ContainingBlock, parent_width:
         content_width_value(node, "width", available)
             .map(|width| super::clamp_width(node, width, available))
     } else {
-        float_width(node, available)
+        tree.get(node).and_then(|node| float_width(node, available))
     };
     if wanted.is_none_or(|width| width <= layout_box.dimensions.content.width + 0.5) {
         return false;
     }
-    *layout_box = at(available);
+    let Some(relaid) = at(available) else {
+        return false;
+    };
+    *layout_box = relaid;
     true
 }
 
@@ -250,7 +272,7 @@ fn resolve_percent_height(layout_box: &mut LayoutBox, cb: ContainingBlock) {
 /// lays the box out again at it — its flex items stretch, its centring
 /// and its children's `%` heights follow — at the same place, width and
 /// edges (its descendants are repositioned afterwards, by the caller).
-fn resolve_inset_height(layout_box: &mut LayoutBox, cb: ContainingBlock) {
+fn resolve_inset_height(layout_box: &mut LayoutBox, cb: ContainingBlock, tree: &Nodes<'_>) {
     let Some(node) = box_styled_node(layout_box) else {
         return;
     };
@@ -306,14 +328,17 @@ fn resolve_inset_height(layout_box: &mut LayoutBox, cb: ContainingBlock) {
         ("padding-left", Some(px(d.padding.left))),
         ("aspect-ratio", None),
     ];
+    let Some(node) = tree.get(node) else {
+        return;
+    };
+    let own = Arc::clone(&node.own);
     let mut forced = node.clone();
-    let mut saved = Vec::with_capacity(forced_values.len());
+    let values = &mut forced.own_mut().specified_values;
     for (name, value) in forced_values {
-        let old = match value {
-            Some(value) => forced.specified_values.insert(name.into(), value),
-            None => forced.specified_values.remove(name),
+        match value {
+            Some(value) => values.insert(name.into(), value),
+            None => values.remove(name),
         };
-        saved.push((name, old));
     }
     let outer = outer_rect(layout_box);
     let mut cursor = outer.y;
@@ -327,12 +352,7 @@ fn resolve_inset_height(layout_box: &mut LayoutBox, cb: ContainingBlock) {
     | BoxType::GridNode(n)
     | BoxType::TableNode(n) = &mut relaid.box_type
     {
-        for (name, old) in saved {
-            match old {
-                Some(value) => n.specified_values.insert(name.into(), value),
-                None => n.specified_values.remove(name),
-            };
-        }
+        *n = own;
     }
     *layout_box = relaid;
 }

@@ -34,7 +34,7 @@ pub(super) fn mask_command(
 
 fn tinted(
     layout_box: &LayoutBox,
-    node: &crate::style::StyledNode,
+    node: &crate::style::NodeStyle,
     raw: &str,
     alpha: f32,
     ctx: &PaintContext,

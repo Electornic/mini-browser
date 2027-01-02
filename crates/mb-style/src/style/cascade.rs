@@ -21,10 +21,10 @@ use crate::{
 
 use super::shadow::{ShadowSheets, match_scopes, own_tree_depth};
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use super::{
-    Cascade, GeneratedText, INERT_FLAG, PropertyMap, Pseudo, PseudoPart, StyledNode,
+    Cascade, GeneratedText, INERT_FLAG, NodeStyle, PropertyMap, Pseudo, PseudoPart, StyledNode,
     computed_values, defaults::default_values, presentational::presentational_hints,
     variables::CustomScope,
 };
@@ -697,29 +697,31 @@ fn pseudo_box(
                 leaf_values.insert("height".into(), em);
             }
         }
-        children.push(StyledNode {
+        children.push(StyledNode::from(NodeStyle {
             node_id,
             node_type,
             specified_values: leaf_values,
-            children: Vec::new(),
             contents_ancestors: Vec::new(),
             generated: None,
             pseudo: Some(part(children.len() + 1)),
             svg: None,
-        });
+        }));
     }
-    Some(StyledNode {
+    let own = NodeStyle {
         node_id,
         node_type: NodeType::Element(crate::dom::ElementData::new(
             pseudo.tag(),
             Default::default(),
         )),
         specified_values: values,
-        children,
         contents_ancestors: Vec::new(),
         generated: None,
         pseudo: Some(part(0)),
         svg: None,
+    };
+    Some(StyledNode {
+        own: Arc::new(own),
+        children,
     })
 }
 

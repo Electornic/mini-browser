@@ -3,7 +3,7 @@
 
 use crate::{
     css::{GridLine, TrackBreadth, TrackSize, Unit, Value, calc::Calc},
-    style::StyledNode,
+    style::{NodeStyle, StyledNode},
 };
 
 use super::inline::{
@@ -16,7 +16,7 @@ use super::{
 };
 
 /// `grid` or `inline-grid` (compat round 7 3c — see `is_flex_container`).
-pub(super) fn is_grid_container(node: &StyledNode) -> bool {
+pub(super) fn is_grid_container(node: &NodeStyle) -> bool {
     matches!(node.value("display"), Some(Value::Keyword(keyword)) if keyword == "grid" || keyword == "inline-grid")
 }
 

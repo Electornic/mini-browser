@@ -13,13 +13,13 @@
 use crate::{
     css::{Unit, Value, calc::Calc},
     dom::{ElementData, NodeType},
-    style::StyledNode,
+    style::NodeStyle,
 };
 
 use super::{EdgeSizes, LayoutBox};
 use crate::style::MAX_CSS_LENGTH;
 
-pub(crate) fn edge_sizes(node: &StyledNode, prefix: &str, base: f32) -> EdgeSizes {
+pub(crate) fn edge_sizes(node: &NodeStyle, prefix: &str, base: f32) -> EdgeSizes {
     // CSS resolves percent margin/padding against the containing block's *width*, even
     // for the top and bottom sides — a common gotcha worth keeping in mind here.
     // Inside an intrinsic-size probe the width is a proxy, and a percentage
@@ -99,7 +99,7 @@ pub(crate) fn with_intrinsic_probe<R>(probe: bool, layout: impl FnOnce() -> R) -
 
 /// Whether the author lets `node`'s words break where they don't fit. By
 /// itself a word sticks out of its line (`overflow-wrap: normal`).
-pub(crate) fn words_may_break(node: &StyledNode) -> bool {
+pub(crate) fn words_may_break(node: &NodeStyle) -> bool {
     let is = |name: &str, values: [&str; 2]| match node.value(name) {
         Some(Value::Keyword(keyword)) => values.contains(&keyword.as_str()),
         _ => false,
@@ -107,7 +107,7 @@ pub(crate) fn words_may_break(node: &StyledNode) -> bool {
     is("overflow-wrap", ["break-word", "anywhere"]) || is("word-break", ["break-all", "break-word"])
 }
 
-pub(crate) fn length_value(node: &StyledNode, name: &str, base: f32) -> Option<f32> {
+pub(crate) fn length_value(node: &NodeStyle, name: &str, base: f32) -> Option<f32> {
     // `base` is the containing-block dimension a Percent length resolves against. For
     // properties that should never see a percent (font-size after style resolution, etc.)
     // callers can safely pass any value.
@@ -146,7 +146,7 @@ impl LengthLike<'_> {
     }
 }
 
-pub(crate) fn length_like<'a>(node: &'a StyledNode, name: &str) -> Option<LengthLike<'a>> {
+pub(crate) fn length_like<'a>(node: &'a NodeStyle, name: &str) -> Option<LengthLike<'a>> {
     length_like_of(node.value(name)?)
 }
 
@@ -161,7 +161,7 @@ pub(crate) fn length_like_of(value: &Value) -> Option<LengthLike<'_>> {
 }
 
 /// Whether the property holds a percentage (or a calc with one).
-pub(crate) fn has_percent(node: &StyledNode, name: &str) -> bool {
+pub(crate) fn has_percent(node: &NodeStyle, name: &str) -> bool {
     length_like(node, name).is_some_and(LengthLike::has_percent)
 }
 
@@ -215,7 +215,7 @@ pub(crate) fn with_containing_block_height<R>(
 /// A percentage padding comes off as 0 here: it resolves against the
 /// containing block's width, which this read doesn't have. The common case
 /// (`height: 0; padding-top: 56%`) clamps to 0 either way.
-pub(crate) fn height_value(node: &StyledNode, name: &str) -> Option<f32> {
+pub(crate) fn height_value(node: &NodeStyle, name: &str) -> Option<f32> {
     let length = length_like(node, name)?;
     let declared = if length.has_percent() {
         containing_block_height().map(|base| length.resolve(base))?
@@ -231,7 +231,7 @@ pub(crate) fn height_value(node: &StyledNode, name: &str) -> Option<f32> {
 
 /// `height` clamped by `max-height` then `min-height` (min wins, CSS 2.1
 /// §10.7). Used for both a definite `height` and the auto content height.
-pub(crate) fn clamp_height(node: &StyledNode, height: f32) -> f32 {
+pub(crate) fn clamp_height(node: &NodeStyle, height: f32) -> f32 {
     let mut height = height;
     if let Some(max) = height_value(node, "max-height") {
         height = height.min(max);
@@ -245,7 +245,7 @@ pub(crate) fn clamp_height(node: &StyledNode, height: f32) -> f32 {
 /// The box's definite content height, if it has one: an explicit or
 /// definitely-resolved `height`, clamped. This is what its children's
 /// percentages resolve against.
-pub(crate) fn definite_height(node: &StyledNode) -> Option<f32> {
+pub(crate) fn definite_height(node: &NodeStyle) -> Option<f32> {
     height_value(node, "height").map(|height| clamp_height(node, height))
 }
 
@@ -263,12 +263,12 @@ pub(crate) fn definite_height(node: &StyledNode) -> Option<f32> {
 /// `<img>`'s natural ratio (CSS Sizing 4 §5.1, `auto`): its loaded
 /// picture's, else its `width`/`height` attributes' (HTML maps them to
 /// `aspect-ratio: auto w / h` — a picture still on its way keeps its box).
-pub(crate) fn aspect_ratio(node: &StyledNode) -> Option<f32> {
+pub(crate) fn aspect_ratio(node: &NodeStyle) -> Option<f32> {
     css_aspect_ratio(node).or_else(|| natural_ratio(node))
 }
 
 /// The `aspect-ratio` property's own ratio, if it has one.
-fn css_aspect_ratio(node: &StyledNode) -> Option<f32> {
+fn css_aspect_ratio(node: &NodeStyle) -> Option<f32> {
     match node.value("aspect-ratio") {
         Some(Value::Number(ratio)) if *ratio > 0.0 && ratio.is_finite() => Some(*ratio),
         _ => None,
@@ -278,12 +278,12 @@ fn css_aspect_ratio(node: &StyledNode) -> Option<f32> {
 /// Whether the box's ratio holds for its border box: a CSS `aspect-ratio`
 /// does under `box-sizing: border-box`; a natural ratio (a picture's) is
 /// always its content box's (CSS Sizing 4 §5.1).
-pub(crate) fn ratio_holds_for_border_box(node: &StyledNode) -> bool {
+pub(crate) fn ratio_holds_for_border_box(node: &NodeStyle) -> bool {
     is_border_box(node) && css_aspect_ratio(node).is_some()
 }
 
 /// An `<img>`'s or `<canvas>`'s natural ratio — see [`aspect_ratio`].
-fn natural_ratio(node: &StyledNode) -> Option<f32> {
+fn natural_ratio(node: &NodeStyle) -> Option<f32> {
     let NodeType::Element(element) = &node.node_type else {
         return None;
     };
@@ -300,7 +300,7 @@ fn natural_ratio(node: &StyledNode) -> Option<f32> {
     (width > 0.0 && height > 0.0 && ratio.is_finite()).then_some(ratio)
 }
 
-fn vertical_edges(node: &StyledNode, base: f32) -> f32 {
+fn vertical_edges(node: &NodeStyle, base: f32) -> f32 {
     let padding = edge_sizes(node, "padding", base);
     let border = edge_sizes(node, "border", base);
     padding.top + padding.bottom + border.top + border.bottom
@@ -308,11 +308,7 @@ fn vertical_edges(node: &StyledNode, base: f32) -> f32 {
 
 /// The content height the ratio gives a box of `content_width`, when its
 /// height is not definite. `base`: the containing block's width (padding).
-pub(crate) fn ratio_content_height(
-    node: &StyledNode,
-    content_width: f32,
-    base: f32,
-) -> Option<f32> {
+pub(crate) fn ratio_content_height(node: &NodeStyle, content_width: f32, base: f32) -> Option<f32> {
     if definite_height(node).is_some() {
         return None;
     }
@@ -320,7 +316,7 @@ pub(crate) fn ratio_content_height(
 }
 
 /// [`ratio_content_height`], whatever height the box has.
-pub(crate) fn height_by_its_ratio(node: &StyledNode, content_width: f32, base: f32) -> Option<f32> {
+pub(crate) fn height_by_its_ratio(node: &NodeStyle, content_width: f32, base: f32) -> Option<f32> {
     let ratio = aspect_ratio(node)?;
     let height = if ratio_holds_for_border_box(node) {
         (content_width + horizontal_edges(node, base)) / ratio - vertical_edges(node, base)
@@ -332,12 +328,12 @@ pub(crate) fn height_by_its_ratio(node: &StyledNode, content_width: f32, base: f
 
 /// The content width the ratio gives a box whose width is `auto` and whose
 /// height is definite.
-pub(crate) fn ratio_content_width(node: &StyledNode, base: f32) -> Option<f32> {
+pub(crate) fn ratio_content_width(node: &NodeStyle, base: f32) -> Option<f32> {
     width_by_its_ratio(node, definite_height(node)?, base)
 }
 
 /// The content width the ratio gives a box with a content height of `height`.
-pub(crate) fn width_by_its_ratio(node: &StyledNode, height: f32, base: f32) -> Option<f32> {
+pub(crate) fn width_by_its_ratio(node: &NodeStyle, height: f32, base: f32) -> Option<f32> {
     let ratio = aspect_ratio(node)?;
     let width = if ratio_holds_for_border_box(node) {
         (height + vertical_edges(node, base)) * ratio - horizontal_edges(node, base)
@@ -349,7 +345,7 @@ pub(crate) fn width_by_its_ratio(node: &StyledNode, height: f32, base: f32) -> O
 
 /// The content width that the height limits of a box give it through its ratio
 /// where it would be `width` wide. `None` where they are no limit to that.
-pub(crate) fn width_by_height_limits(node: &StyledNode, width: f32) -> Option<f32> {
+pub(crate) fn width_by_height_limits(node: &NodeStyle, width: f32) -> Option<f32> {
     let ratio = aspect_ratio(node)?;
     let height = if ratio_holds_for_border_box(node) {
         ((width + horizontal_edges(node, 0.0)) / ratio - vertical_edges(node, 0.0)).max(0.0)
@@ -364,7 +360,7 @@ pub(crate) fn width_by_height_limits(node: &StyledNode, width: f32) -> Option<f3
 /// whose content laid out `content` tall: the automatic minimum
 /// (`min-height: auto`, a box that isn't a scroll container) lets content
 /// grow it; `min-height`/`max-height` clamp as usual.
-pub(crate) fn ratio_used_height(node: &StyledNode, ratio_height: f32, content: f32) -> f32 {
+pub(crate) fn ratio_used_height(node: &NodeStyle, ratio_height: f32, content: f32) -> f32 {
     let scrolls = ["overflow-x", "overflow-y"].iter().any(
         |name| matches!(node.value(name), Some(Value::Keyword(k)) if k != "visible" && k != "clip"),
     );
@@ -387,13 +383,13 @@ pub(crate) fn ratio_used_height(node: &StyledNode, ratio_height: f32, content: f
 // come off (never below 0).
 
 /// The box's horizontal padding + borders against `base`.
-fn horizontal_edges(node: &StyledNode, base: f32) -> f32 {
+fn horizontal_edges(node: &NodeStyle, base: f32) -> f32 {
     let padding = edge_sizes(node, "padding", base);
     let border = edge_sizes(node, "border", base);
     padding.left + padding.right + border.left + border.right
 }
 
-pub(crate) fn is_border_box(node: &StyledNode) -> bool {
+pub(crate) fn is_border_box(node: &NodeStyle) -> bool {
     matches!(node.value("box-sizing"), Some(Value::Keyword(k)) if k == "border-box")
 }
 
@@ -404,7 +400,7 @@ pub(crate) fn is_border_box(node: &StyledNode) -> bool {
 /// an intrinsic-size probe: it is cyclic against the 0 / 1e6 proxy and
 /// behaves as `auto` (CSS Sizing 3 §5.2.1; step 5f — `width: 100%` of the
 /// proxy made a non-shrinking flex item 1,000,000px wide).
-pub(crate) fn content_width_value(node: &StyledNode, name: &str, base: f32) -> Option<f32> {
+pub(crate) fn content_width_value(node: &NodeStyle, name: &str, base: f32) -> Option<f32> {
     if in_intrinsic_probe() && has_percent(node, name) {
         return None;
     }
@@ -420,7 +416,7 @@ pub(crate) fn content_width_value(node: &StyledNode, name: &str, base: f32) -> O
 /// CSS 2.1 §10.4), never below 0. Inside an intrinsic-size probe a
 /// percentage limit is cyclic and ignored (like `%` padding, F1b): against
 /// the 0 / 1e6 proxy it would pin every min-content size to 0.
-pub(crate) fn clamp_width(node: &StyledNode, width: f32, base: f32) -> f32 {
+pub(crate) fn clamp_width(node: &NodeStyle, width: f32, base: f32) -> f32 {
     let limit = |name: &str| {
         if has_percent(node, name) && in_intrinsic_probe() {
             return None;
@@ -438,14 +434,14 @@ pub(crate) fn clamp_width(node: &StyledNode, width: f32, base: f32) -> f32 {
 }
 
 /// Whether `min-width` or `max-width` can change this box's width.
-pub(crate) fn has_width_limits(node: &StyledNode) -> bool {
+pub(crate) fn has_width_limits(node: &NodeStyle) -> bool {
     ["min-width", "max-width"]
         .iter()
         .any(|name| length_like(node, name).is_some())
 }
 
 /// Whether `min-height` or `max-height` can change this box's height.
-pub(crate) fn has_height_limits(node: &StyledNode) -> bool {
+pub(crate) fn has_height_limits(node: &NodeStyle) -> bool {
     ["min-height", "max-height"]
         .iter()
         .any(|name| length_like(node, name).is_some())
@@ -453,7 +449,7 @@ pub(crate) fn has_height_limits(node: &StyledNode) -> bool {
 
 /// The cascaded `font-family` list as text carries it
 /// (`font_names::family_list`); `font_names::find` picks the font.
-pub(crate) fn font_families(node: &StyledNode) -> Option<String> {
+pub(crate) fn font_families(node: &NodeStyle) -> Option<String> {
     match node.value("font-family") {
         Some(Value::Keyword(name)) => Some(name.to_lowercase()),
         Some(Value::FontFamilies(names)) => Some(crate::font_names::family_list(names)),
@@ -461,41 +457,41 @@ pub(crate) fn font_families(node: &StyledNode) -> Option<String> {
     }
 }
 
-pub(crate) fn is_auto(node: &StyledNode, name: &str) -> bool {
+pub(crate) fn is_auto(node: &NodeStyle, name: &str) -> bool {
     matches!(node.value(name), Some(Value::Keyword(keyword)) if keyword == "auto")
 }
 
-pub(crate) fn is_position_relative(node: &StyledNode) -> bool {
+pub(crate) fn is_position_relative(node: &NodeStyle) -> bool {
     matches!(node.value("position"), Some(Value::Keyword(keyword)) if keyword == "relative")
 }
 
-pub(crate) fn is_position_absolute(node: &StyledNode) -> bool {
+pub(crate) fn is_position_absolute(node: &NodeStyle) -> bool {
     matches!(node.value("position"), Some(Value::Keyword(keyword)) if keyword == "absolute")
 }
 
-pub(crate) fn is_position_fixed(node: &StyledNode) -> bool {
+pub(crate) fn is_position_fixed(node: &NodeStyle) -> bool {
     matches!(node.value("position"), Some(Value::Keyword(keyword)) if keyword == "fixed")
 }
 
-pub(crate) fn is_out_of_flow(node: &StyledNode) -> bool {
+pub(crate) fn is_out_of_flow(node: &NodeStyle) -> bool {
     // Both `absolute` and `fixed` skip in-flow placement during pass 1; they
     // differ only in which containing block pass 2 resolves them against.
     is_position_absolute(node) || is_position_fixed(node)
 }
 
-pub(crate) fn is_float_left(node: &StyledNode) -> bool {
+pub(crate) fn is_float_left(node: &NodeStyle) -> bool {
     matches!(node.value("float"), Some(Value::Keyword(k)) if k == "left")
 }
 
-pub(crate) fn is_float_right(node: &StyledNode) -> bool {
+pub(crate) fn is_float_right(node: &NodeStyle) -> bool {
     matches!(node.value("float"), Some(Value::Keyword(k)) if k == "right")
 }
 
-pub(crate) fn has_float(node: &StyledNode) -> bool {
+pub(crate) fn has_float(node: &NodeStyle) -> bool {
     is_float_left(node) || is_float_right(node)
 }
 
-pub(crate) fn is_display_none(node: &StyledNode) -> bool {
+pub(crate) fn is_display_none(node: &NodeStyle) -> bool {
     // `display: none` removes the element (and its subtree) from the box tree
     // entirely — no layout, no paint, no hit test. Every algorithm's child
     // iteration filters on this so a hidden node never contributes to flow,
@@ -511,14 +507,14 @@ pub(crate) fn is_display_none(node: &StyledNode) -> bool {
 /// item. Inline layout intentionally does NOT filter on this — there the
 /// whitespace text contributes the space the author wrote between
 /// adjacent inline elements.
-pub(crate) fn is_layout_whitespace_text(node: &StyledNode) -> bool {
+pub(crate) fn is_layout_whitespace_text(node: &NodeStyle) -> bool {
     matches!(
         &node.node_type,
         NodeType::Text(text) if text.chars().all(super::is_document_white_space)
     )
 }
 
-pub(crate) fn relative_offset(node: &StyledNode, base: f32) -> Option<(f32, f32)> {
+pub(crate) fn relative_offset(node: &NodeStyle, base: f32) -> Option<(f32, f32)> {
     // `left`/`right` percentages are of the containing block's width
     // (`base`); `top`/`bottom` of its height — the definite height in scope
     // (callers run in the parent's `with_containing_block_height`, i.e. this
@@ -549,7 +545,7 @@ pub(crate) fn relative_offset(node: &StyledNode, base: f32) -> Option<(f32, f32)
     }
 }
 
-pub(crate) fn apply_relative_offset(layout_box: &mut LayoutBox, node: &StyledNode, base: f32) {
+pub(crate) fn apply_relative_offset(layout_box: &mut LayoutBox, node: &NodeStyle, base: f32) {
     if let Some((dx, dy)) = relative_offset(node, base) {
         shift_layout_subtree(layout_box, dx, dy);
     }
@@ -579,7 +575,7 @@ pub(crate) fn shift_layout_subtree(layout_box: &mut LayoutBox, dx: f32, dy: f32)
 /// §10.3.2) and tall by the ratio, not 300×150 (compat round 7 3e — the
 /// google apps icon, a 24px box). The size for a `base`-wide containing
 /// block; `None` for anything else.
-pub(crate) fn svg_fill_size(node: &StyledNode, base: f32) -> Option<(f32, f32)> {
+pub(crate) fn svg_fill_size(node: &NodeStyle, base: f32) -> Option<(f32, f32)> {
     if !(base.is_finite() && base > 0.0) {
         return None;
     }
@@ -588,7 +584,7 @@ pub(crate) fn svg_fill_size(node: &StyledNode, base: f32) -> Option<(f32, f32)> 
 }
 
 /// The ratio of an `<svg>` [`svg_fill_size`] applies to.
-pub(crate) fn svg_fill_ratio(node: &StyledNode) -> Option<f32> {
+pub(crate) fn svg_fill_ratio(node: &NodeStyle) -> Option<f32> {
     let NodeType::Element(element) = &node.node_type else {
         return None;
     };
@@ -618,7 +614,7 @@ fn svg_view_box_ratio(element: &ElementData) -> Option<f32> {
     }
 }
 
-pub(crate) fn svg_intrinsic_size(node: &StyledNode, element: &ElementData) -> (f32, f32) {
+pub(crate) fn svg_intrinsic_size(node: &NodeStyle, element: &ElementData) -> (f32, f32) {
     const DEFAULT: (f32, f32) = (300.0, 150.0);
     // The used CSS size when there is one (hints included), else the
     // attribute itself — Blink's intrinsic size reads the attribute even
@@ -642,7 +638,7 @@ pub(crate) fn svg_intrinsic_size(node: &StyledNode, element: &ElementData) -> (f
 /// How wide an `<svg>` is by itself, whatever width CSS gives it: its `width`,
 /// or what its height, or a limit of that, and its ratio make. `None` where it
 /// says no width.
-pub(crate) fn svg_width_by_itself(node: &StyledNode, element: &ElementData) -> Option<f32> {
+pub(crate) fn svg_width_by_itself(node: &NodeStyle, element: &ElementData) -> Option<f32> {
     let [width, height] = ["width", "height"].map(|name| svg_attribute(node, element, name));
     let by_itself = width.unwrap_or(300.0);
     let by_height = if aspect_ratio(node).is_some() {
@@ -664,7 +660,7 @@ pub(crate) fn svg_width_by_itself(node: &StyledNode, element: &ElementData) -> O
 }
 
 /// The px that the attribute `name` of an `<svg>` says.
-fn svg_attribute(node: &StyledNode, element: &ElementData, name: &str) -> Option<f32> {
+fn svg_attribute(node: &NodeStyle, element: &ElementData, name: &str) -> Option<f32> {
     let font_size = match node.value("font-size") {
         Some(Value::Length(v, Unit::Px)) if v.is_finite() => *v,
         _ => 16.0,

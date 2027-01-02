@@ -31,7 +31,7 @@ use std::collections::{HashMap, HashSet};
 use super::floats::{self, Touched};
 use super::{BoxKey, LayoutBox, box_styled_node, shift_layout_subtree};
 use crate::dom::NodeType;
-use crate::style::StyledNode;
+use crate::style::{NodeStyle, StyledNode};
 
 /// Where the new styled tree differs from the old (`view::partial`'s
 /// sites).
@@ -633,7 +633,7 @@ pub(super) fn record(
 
 /// The box laid out for `node` this frame was changed afterwards by
 /// something its record doesn't hold: the next frame doesn't take it.
-pub(super) fn spoil(node: &StyledNode) {
+pub(super) fn spoil(node: &NodeStyle) {
     RECORDS.with(|r| {
         if let Some(record) = r
             .borrow_mut()
