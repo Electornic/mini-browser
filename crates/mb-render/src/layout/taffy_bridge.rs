@@ -95,12 +95,15 @@ pub fn to_taffy_style(node: &StyledNode) -> Style {
     style.margin = edge_lpa(node, "margin");
     style.padding = edge_lp(node, "padding");
     style.border = border_widths(node);
-    style.inset = TaffyRect {
-        left: lpa_or_auto(node.value("left")),
-        right: lpa_or_auto(node.value("right")),
-        top: lpa_or_auto(node.value("top")),
-        bottom: lpa_or_auto(node.value("bottom")),
-    };
+    // (Taffy has no `static`, and moves what sticks as if it were `relative`.)
+    if super::properties::is_position_relative(node) || is_out_of_flow(node) {
+        style.inset = TaffyRect {
+            left: lpa_or_auto(node.value("left")),
+            right: lpa_or_auto(node.value("right")),
+            top: lpa_or_auto(node.value("top")),
+            bottom: lpa_or_auto(node.value("bottom")),
+        };
+    }
 
     style.flex_direction = flex_direction_value(node);
     style.flex_wrap = flex_wrap_value(node);
@@ -125,6 +128,11 @@ pub fn to_taffy_style(node: &StyledNode) -> Style {
         && list.calcs.is_empty()
     {
         style.grid_auto_columns = list.tracks.iter().map(track_to_taffy).collect();
+    }
+    if let Some(Value::TrackList(list)) = node.value("grid-auto-rows")
+        && list.calcs.is_empty()
+    {
+        style.grid_auto_rows = list.tracks.iter().map(track_to_taffy).collect();
     }
     style.grid_column = grid_line_pair(node.value("grid-column"));
     style.grid_row = grid_line_pair(node.value("grid-row"));
@@ -652,12 +660,16 @@ fn grid_template(value: Option<&Value>) -> Vec<GridTemplateComponent<String>> {
 /// line names (items may be placed by them) or a track `calc()` that keeps
 /// a `%` (taffy's `TaffyTree` resolves calc to 0 — 5s).
 fn grid_needs_legacy(node: &StyledNode) -> bool {
-    ["grid-template-columns", "grid-template-rows"]
-        .iter()
-        .any(|name| match node.value(name) {
-            Some(Value::TrackList(list)) => !list.names.is_empty() || !list.calcs.is_empty(),
-            _ => false,
-        })
+    [
+        "grid-template-columns",
+        "grid-template-rows",
+        "grid-auto-rows",
+    ]
+    .iter()
+    .any(|name| match node.value(name) {
+        Some(Value::TrackList(list)) => !list.names.is_empty() || !list.calcs.is_empty(),
+        _ => false,
+    })
 }
 
 fn track_to_taffy(track: &TrackSize) -> TrackSizingFunction {
@@ -1382,6 +1394,11 @@ pub(super) fn layout_via_taffy(
                     }
                     if let Some(child) = boundary.child_bottom.get() {
                         output.bottom_margin = to_taffy(child);
+                    }
+                    // (Its style there doesn't say so: CSS 2.1 §8.3.1.)
+                    if let BoundaryContent::Node(node) = &boundary.content {
+                        output.margins_can_collapse_through &=
+                            super::block::in_parent_flow_context(node);
                     }
                 }
                 output
@@ -2737,7 +2754,10 @@ impl Drop for RestoreInGrid {
 
 /// Whether `node` is a grid that says how tall its rows are.
 fn says_its_rows(node: &StyledNode) -> bool {
-    super::grid::is_grid_container(node) && says_a_length(node, "grid-template-rows")
+    super::grid::is_grid_container(node)
+        && ["grid-template-rows", "grid-auto-rows"]
+            .iter()
+            .any(|name| says_a_length(node, name))
 }
 
 /// Whether `child` is as tall as its container `node`, which has a height, makes

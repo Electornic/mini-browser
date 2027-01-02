@@ -43,7 +43,7 @@ pub(super) fn layout_inline_children(
     // current line (`line_flow`). Intrinsic-size probes keep the one-box
     // packing below — min-/max-content stay what they were.
     if !in_intrinsic_probe() {
-        let (mut boxes, height) = super::line_flow::layout_lines(
+        return super::line_flow::layout_lines(
             children,
             content_x,
             content_y,
@@ -51,8 +51,6 @@ pub(super) fn layout_inline_children(
             line_style,
             indent,
         );
-        place_out_of_flow(children, content_x, content_y, content_width, &mut boxes);
-        return (boxes, height);
     }
     let mut lines: Vec<Vec<usize>> = Vec::new();
     let mut line_widths: Vec<f32> = Vec::new();
@@ -314,10 +312,17 @@ pub(super) enum InlineAlign {
     Right,
 }
 
+/// Whether the lines of `node` say that they start on the right. (They don't
+/// yet; what says of their end goes by it.)
+fn is_rtl(node: &StyledNode) -> bool {
+    matches!(node.value("direction"), Some(Value::Keyword(keyword)) if keyword == "rtl")
+}
+
 fn inline_align_for(node: &StyledNode) -> InlineAlign {
     match node.value("text-align") {
         Some(Value::Keyword(keyword)) if keyword == "center" => InlineAlign::Center,
         Some(Value::Keyword(keyword)) if keyword == "right" => InlineAlign::Right,
+        Some(Value::Keyword(keyword)) if keyword == "end" && !is_rtl(node) => InlineAlign::Right,
         _ => InlineAlign::Left,
     }
 }
@@ -438,9 +443,14 @@ fn layout_inline_sequence_no_wrap(
             continue;
         }
         if is_out_of_flow(child) {
-            // Static position approximation: at the parent's content origin.
-            // Pass 2 will move it once the containing block is known.
-            let abs_box = layout_out_of_flow(child, content_x, y, containing_width);
+            // Its static position: pass 2 moves it once the containing block
+            // is known.
+            let x = if is_inline_node(child) {
+                cursor_x
+            } else {
+                content_x
+            };
+            let abs_box = layout_out_of_flow(child, x, y, containing_width);
             boxes.push(abs_box);
             continue;
         }
@@ -537,10 +547,10 @@ pub(super) enum BlockChild {
 /// siblings renders as nothing); whitespace *inside* a run stays so words
 /// keep their separating spaces. `display: none` children never start a run
 /// and are dropped; inside a run they are kept (inline layout skips them).
-/// Absolute/fixed children are not inline-level: they end a run and stay
-/// `Single` so the block algorithm places them. So do floats before and
-/// between blocks; one after inline content on the same line stays in the
-/// run, which places it beside that line (CSS 2.1 §9.5).
+/// Floats and absolute/fixed children before and between blocks stay
+/// `Single`, so the block algorithm places them; those after inline content
+/// on the same line stay in the run, which places them beside that line (CSS
+/// 2.1 §9.5) or where they stand on it.
 pub(super) fn group_block_children(children: &[StyledNode]) -> Vec<BlockChild> {
     let is_run_member =
         |child: &StyledNode| is_inline_node(child) && !has_float(child) && !is_out_of_flow(child);
@@ -561,7 +571,8 @@ pub(super) fn group_block_children(children: &[StyledNode]) -> Vec<BlockChild> {
         let in_run = |child: &StyledNode| {
             is_run_member(child)
                 || is_display_none(child)
-                || (has_float(child) && !is_out_of_flow(child))
+                || has_float(child)
+                || is_out_of_flow(child)
         };
         while i < children.len() && in_run(&children[i]) {
             i += 1;
@@ -570,7 +581,7 @@ pub(super) fn group_block_children(children: &[StyledNode]) -> Vec<BlockChild> {
         let mut run = start..i;
         while run.start < run.end {
             let first = &children[run.start];
-            if is_display_none(first) || !has_float(first) {
+            if is_display_none(first) || !(has_float(first) || is_out_of_flow(first)) {
                 if !skippable(first) {
                     break;
                 }

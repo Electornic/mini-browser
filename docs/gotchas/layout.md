@@ -155,3 +155,17 @@
 - 상자마다 자기를 다시 부르는 함수(`build_taffy_node`)에 taffy `Style` 을 지역 변수로 두지 말 것. 디버그 빌드는 그것마다 스택에
   자리를 잡아, 한 단계가 32KB 가 되면 256단계에서 8MB 가 찬다. 아이템 하나를 손보는 일은 `size_item` 처럼 따로 둔다
   (`tests/fuzz_layout`, `mb-page/tests/dom_depth.rs` 가 6MB 로 본다. 지금은 3MB 를 안 넘는다).
+
+### 상자의 자리 (전수 점검 5번, 2027-01-02)
+
+- **`left`·`right`·`top`·`bottom` 은 자리를 말하는 상자에만 듣는다.** taffy 의 `Position` 에는 `static` 이 없어서 `relative` 로 넘기고, 그대로 두면 `inset` 만큼 옮긴다. `to_taffy_style` 은 `relative`·`absolute`·`fixed` 에만 `inset` 을 준다(`static` 과 `sticky` 는 안 준다).
+- **흐름 밖의 상자(`absolute`·`fixed`)는 줄을 안 끊는다.** 글 사이에 있으면 줄 안의 `Item::Out` 으로 지나가고, 인라인이면 줄에서 선 자리, 블록이면 줄 첫머리(앞에 글이 있으면 다음 줄)가 원래 자리다. 그런 것만 있는 줄은 줄이 아니다(높이 0, CSS 2.1 §9.4.2). 나중에 놓이므로 위에서 바뀐 것이 있는지(`reuse::under`)를 들고 간다. 빠뜨리면 지난 프레임의 상자를 쓴다.
+- **`margin: auto` 는 흐름 안의 블록에서만 남는 폭을 나눈다**(`used_content_width`). float 에서는 0 이고, 흐름 밖의 상자는 두 변을 다 말할 때만 그 사이를 나눈다(가로·세로, `absolute.rs`).
+- **높이가 퍼센트이거나 위아래 변으로 정해지는 `absolute` 상자는 그 높이로 안을 다시 놓는다**(안의 퍼센트 높이·세로 가운데).
+- **내용이 없고 자르는 상자의 위아래 여백은 하나가 되지 않는다.** taffy 잎은 `overflow` 를 모르므로 `margins_can_collapse_through` 를 잎을 잰 뒤에 끈다.
+- **`overflow: overlay` 는 `auto` 다.** 계산된 값에서 바꾸니(`resolve_overflow_axes`) 레이아웃과 그리기는 `overlay` 를 따로 묻지 않는다.
+- **HTML 의 크기 속성은 `style::html_dimension` 하나로 읽는다**(`-50`·`inf` 는 없는 것, `50%` 는 퍼센트).
+- **flex 항목은 제 크기(안쪽 상자)에 비례해 줄어든다**, 바깥 여백·테두리·안쪽 여백은 빼고(§9.7).
+- **격자에서 자리를 말한 항목이 먼저 앉는다.** 나머지는 빈 칸에 앉는다. 이름 없는 줄의 높이는 `grid-auto-rows`.
+- **화면 밖의 `fixed` 는 문서를 길게 하지 않고**, 안의 것에 초점이 가도 문서를 안 굴린다.
+- **남은 것:** 표를 잘못 쓴 글(`<table>` 안의 `<section>`) 옆에서 빈 `<a>` 의 x 가 지난 프레임과 다를 수 있다(빈 상자라 그림은 같다).
