@@ -25,6 +25,7 @@
 //   no wall clock decides it. A survey asks for it explicitly, with the
 //   number a watchdog line gave.
 
+use super::util::Text;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -91,7 +92,7 @@ const PRELUDE_SINK: &str = "__mb_survey_stderr";
 /// probe's `console.txt` and error counts read.
 pub(crate) fn run_prelude(ctx: &Ctx<'_>, source: &str, sink: impl Fn(String) + 'static) {
     let globals = ctx.globals();
-    if let Err(err) = globals.set(PRELUDE_SINK, Func::from(move |text: String| sink(text))) {
+    if let Err(err) = globals.set(PRELUDE_SINK, Func::from(move |Text(text): Text| sink(text))) {
         eprintln!("[survey] prelude sink: {err}");
         return;
     }

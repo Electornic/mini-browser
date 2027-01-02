@@ -60,7 +60,7 @@ pub use boot::{
     StartOptions, agent_tab, empty_tab, initial_state, initial_state_with, load_initial_state,
     new_tab, start_page, start_state,
 };
-pub use editing::{is_text_field, page_step};
+pub use editing::{is_editable, is_text_field, page_step};
 pub(crate) use scripts::{
     data_script_body, has_script_text, is_classic_script_type, is_import_map_type,
     is_module_script_type,
@@ -1931,6 +1931,18 @@ impl BrowserState {
                 self.queued.extend(started.map(|item| (Some(next), item)));
                 // (As many as script can queue at once.)
                 self.queued.truncate(js::MAX_QUEUED);
+            }
+        }
+    }
+
+    /// Carry out the `focus()` and `blur()` calls that wait in the queue, and
+    /// only them: before the next key of the same frame.
+    fn follow_script_focus(&mut self) {
+        for action in self.js.take_queued_focus() {
+            match action {
+                js::ActivationAction::Focus(id) => self.focus_from_script(id),
+                js::ActivationAction::Blur(id) => self.blur_from_script(id),
+                _ => {}
             }
         }
     }

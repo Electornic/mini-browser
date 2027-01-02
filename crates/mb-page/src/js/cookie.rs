@@ -23,6 +23,7 @@
 // - limits: 4096 bytes per cookie (name + value), 180 cookies per domain
 //   (Chrome) — the oldest goes.
 
+use super::util::Text;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -417,7 +418,7 @@ pub(super) fn register_cookie(
     )?;
     globals.set(
         "__mb_cookie_set",
-        Func::from(move |line: String| {
+        Func::from(move |Text(line): Text| {
             let url = location_url.borrow().clone();
             if !is_http_url(&url) {
                 return;

@@ -5,6 +5,7 @@
 // `url.search = …` re-reads the params, a params mutation writes the URL's
 // query back.
 
+use super::util::Text;
 use rquickjs::{Ctx, Result, prelude::Func};
 use url::{Url, quirks};
 
@@ -70,8 +71,8 @@ pub(super) fn register_url(ctx: &Ctx<'_>) -> Result<()> {
     globals.set(
         "__mb_url_parse",
         Func::from(
-            |input: String, base: Option<String>| -> Option<Vec<String>> {
-                parse(&input, base.as_deref()).map(|u| parts(&u))
+            |Text(input): Text, base: Option<Text>| -> Option<Vec<String>> {
+                parse(&input, base.as_ref().map(|Text(base)| base.as_str())).map(|u| parts(&u))
             },
         ),
     )?;
@@ -80,14 +81,14 @@ pub(super) fn register_url(ctx: &Ctx<'_>) -> Result<()> {
     globals.set(
         "__mb_url_set",
         Func::from(
-            |href: String, which: String, value: String| -> Option<Vec<String>> {
+            |Text(href): Text, Text(which): Text, Text(value): Text| -> Option<Vec<String>> {
                 set_part(&href, &which, &value)
             },
         ),
     )?;
     globals.set(
         "__mb_form_parse",
-        Func::from(|query: String| -> Vec<String> {
+        Func::from(|Text(query): Text| -> Vec<String> {
             url::form_urlencoded::parse(query.as_bytes())
                 .flat_map(|(k, v)| [k.into_owned(), v.into_owned()])
                 .collect()
@@ -95,10 +96,10 @@ pub(super) fn register_url(ctx: &Ctx<'_>) -> Result<()> {
     )?;
     globals.set(
         "__mb_form_serialize",
-        Func::from(|flat: Vec<String>| -> String {
+        Func::from(|flat: Vec<Text>| -> String {
             let mut out = url::form_urlencoded::Serializer::new(String::new());
             for pair in flat.chunks(2) {
-                if let [k, v] = pair {
+                if let [Text(k), Text(v)] = pair {
                     out.append_pair(k, v);
                 }
             }
