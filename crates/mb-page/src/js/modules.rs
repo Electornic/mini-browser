@@ -40,6 +40,7 @@ use rquickjs::module::Declared;
 use rquickjs::{Ctx, Exception, Module, Object, Result, Value, qjs};
 
 use super::console::{self, ConsoleBuffer, ScriptSources};
+use super::wake::WakeSlot;
 use crate::net;
 
 /// Modules one document may load (compat round 5 공통 규칙).
@@ -75,17 +76,27 @@ pub(crate) struct ModuleHost {
     depth: HashMap<String, usize>,
     loaded: usize,
     cap_reported: bool,
-    /// Entry bodies the host already has (absolute URL → source): the
-    /// navigation's pre-fetch, an inserted module's fetch.
-    prefetched: HashMap<String, String>,
+    /// What came before the loader asked for it (absolute URL → source): an
+    /// entry's body, from the navigation or an inserted module's fetch, and
+    /// the downloads of `inflight` that are over.
+    prefetched: HashMap<String, Fetched>,
     /// Static imports downloading ahead of the loader asking for them
     /// (compat round 7 4b): absolute URL → the worker's answer.
     inflight: HashMap<String, Download>,
     /// URLs loaded or started already (no second prefetch).
     seen: HashSet<String>,
+    /// The http(s) modules each one read so far imports (static imports).
+    imports: HashMap<String, Vec<String>>,
+    /// Rung for each download that is over.
+    wake: WakeSlot,
 }
 
-type Download = mpsc::Receiver<std::result::Result<String, net::NetworkError>>;
+type Fetched = std::result::Result<String, net::NetworkError>;
+type Download = mpsc::Receiver<Fetched>;
+
+fn worker_gone() -> net::NetworkError {
+    net::NetworkError::Io("download worker went away".into())
+}
 
 /// Prefetches one document may start (on top of what the loader asks).
 const MAX_PREFETCHES: usize = MAX_MODULES;
@@ -96,7 +107,59 @@ impl ModuleHost {
     /// Hand the loader an entry's body so `import`ing its URL doesn't fetch
     /// it again.
     pub(crate) fn prefetch(&mut self, url: &str, body: String) {
-        self.prefetched.insert(url.to_string(), body);
+        self.prefetched.insert(url.to_string(), Ok(body));
+    }
+
+    pub(crate) fn set_wake(&mut self, wake: WakeSlot) {
+        self.wake = wake;
+    }
+
+    /// Whether the module `source`, which goes by `name`, can run with nothing
+    /// to wait for: all it imports, and what that imports, is in. Starts the
+    /// downloads of what isn't. (Static imports; an `import()` is asked for
+    /// when it runs.)
+    pub(crate) fn is_graph_in(&mut self, name: &str, source: &str) -> bool {
+        self.prefetch_imports(name, source);
+        loop {
+            let over: Vec<(String, Fetched)> = self
+                .inflight
+                .iter()
+                .filter_map(|(url, download)| match download.try_recv() {
+                    Ok(fetched) => Some((url.clone(), fetched)),
+                    Err(mpsc::TryRecvError::Empty) => None,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        Some((url.clone(), Err(worker_gone())))
+                    }
+                })
+                .collect();
+            if over.is_empty() {
+                break;
+            }
+            for (url, fetched) in over {
+                self.inflight.remove(&url);
+                if let Ok(source) = &fetched {
+                    self.prefetch_imports(&url, source);
+                }
+                self.prefetched.insert(url, fetched);
+            }
+        }
+        let mut seen = HashSet::new();
+        let mut next = vec![name];
+        while let Some(name) = next.pop() {
+            if self.inflight.contains_key(name) {
+                return false;
+            }
+            if seen.insert(name) {
+                next.extend(
+                    self.imports
+                        .get(name)
+                        .into_iter()
+                        .flatten()
+                        .map(String::as_str),
+                );
+            }
+        }
+        true
     }
 
     /// Start downloading, on workers, the static imports `source` names
@@ -108,14 +171,28 @@ impl ModuleHost {
     /// loader. A wrong guess (an `import` inside a string) costs one
     /// download nobody uses.
     fn prefetch_imports(&mut self, importer: &str, source: &str) {
-        let Ok(base) = url::Url::parse(importer) else {
+        if self.imports.contains_key(importer) {
             return;
-        };
+        }
+        let mut imports = Vec::new();
+        if let Ok(base) = url::Url::parse(importer) {
+            self.prefetch_from(importer, &base, source, &mut imports);
+        }
+        self.imports.insert(importer.to_string(), imports);
+    }
+
+    fn prefetch_from(
+        &mut self,
+        importer: &str,
+        base: &url::Url,
+        source: &str,
+        imports: &mut Vec<String>,
+    ) {
         for specifier in static_import_specifiers(source) {
             if self.seen.len() >= MAX_PREFETCHES {
                 return;
             }
-            let as_url = url_like(&specifier, Some(&base));
+            let as_url = url_like(&specifier, Some(base));
             let normalized = as_url
                 .as_ref()
                 .map_or_else(|| specifier.clone(), |u| u.to_string());
@@ -127,18 +204,21 @@ impl ModuleHost {
                 },
                 Err(_) => continue,
             };
-            if !(url.starts_with("http://") || url.starts_with("https://"))
-                || self.prefetched.contains_key(&url)
-                || !self.seen.insert(url.clone())
-            {
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                continue;
+            }
+            imports.push(url.clone());
+            if self.prefetched.contains_key(&url) || !self.seen.insert(url.clone()) {
                 continue;
             }
             let Ok(parsed) = net::Url::parse(&url) else {
                 continue;
             };
             let (sender, receiver) = mpsc::channel();
+            let wake = self.wake.clone();
             crate::async_runtime::handle().spawn_blocking(move || {
                 let _ = sender.send(net::load_module_script(&parsed));
+                wake.ring();
             });
             self.inflight.insert(url, receiver);
         }
@@ -403,30 +483,24 @@ impl Loader for HostLoader {
             host.loaded += 1;
             host.seen.insert(name.to_string());
             match host.prefetched.remove(name) {
-                Some(body) => Ok(body),
+                Some(fetched) => Ok(fetched),
                 None => Err(host.inflight.remove(name)),
             }
         };
-        let body = match prefetched {
+        let fetched = match prefetched {
+            Ok(fetched) => fetched,
+            Err(Some(download)) => download.recv().unwrap_or_else(|_| Err(worker_gone())),
+            Err(None) => net::Url::parse(name).and_then(|url| net::load_module_script(&url)),
+        };
+        let body = match fetched {
             Ok(body) => body,
-            Err(download) => {
-                let fetched = match download {
-                    Some(download) => download.recv().unwrap_or_else(|_| {
-                        Err(net::NetworkError::Io("download worker went away".into()))
-                    }),
-                    None => net::Url::parse(name).and_then(|url| net::load_module_script(&url)),
-                };
-                match fetched {
-                    Ok(body) => body,
-                    Err(err) => {
-                        page_log!("[module] {shown}: {err:?}");
-                        super::insertion::note_timeout(&self.console, &shown, &err);
-                        return Err(Exception::throw_type(
-                            ctx,
-                            &format!("{FETCH_FAILED} {shown}"),
-                        ));
-                    }
-                }
+            Err(err) => {
+                page_log!("[module] {shown}: {err:?}");
+                super::insertion::note_timeout(&self.console, &shown, &err);
+                return Err(Exception::throw_type(
+                    ctx,
+                    &format!("{FETCH_FAILED} {shown}"),
+                ));
             }
         };
         self.host.borrow_mut().prefetch_imports(name, &body);
@@ -447,6 +521,9 @@ fn static_import_specifiers(source: &str) -> Vec<String> {
     let is_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
     let mut found = Vec::new();
     let mut at = 0;
+    // Where the last scan ended, and where the text before that ended but for
+    // spaces: a keyword in between comes to the same place.
+    let (mut i, mut end) = (0, 0);
     while let Some(offset) = source[at..].find("port") {
         let keyword_end = at + offset + 4;
         at = keyword_end;
@@ -462,23 +539,19 @@ fn static_import_specifiers(source: &str) -> Vec<String> {
         if start > 0 && (is_name(bytes[start - 1]) || bytes[start - 1] == b'.') {
             continue;
         }
-        let mut i = keyword_end;
-        let quote = loop {
-            let Some(&b) = bytes.get(i) else {
-                break None;
-            };
-            if b == b'"' || b == b'\'' {
-                break Some(b);
+        if i < keyword_end {
+            i = keyword_end;
+            while bytes.get(i).is_some_and(|&b| {
+                is_name(b) || b.is_ascii_whitespace() || matches!(b, b'{' | b'}' | b',' | b'*')
+            }) {
+                i += 1;
             }
-            if !(is_name(b) || b.is_ascii_whitespace() || matches!(b, b'{' | b'}' | b',' | b'*')) {
-                break None;
-            }
-            i += 1;
-        };
-        let Some(quote) = quote else {
+            end = keyword_end + source[keyword_end..i].trim_end().len();
+        }
+        let Some(&quote) = bytes.get(i).filter(|&&b| b == b'"' || b == b'\'') else {
             continue;
         };
-        let clause = source[keyword_end..i].trim();
+        let clause = &source[keyword_end..end.max(keyword_end)];
         let from = clause.ends_with("from")
             && (clause.len() == 4 || !is_name(clause.as_bytes()[clause.len() - 5]));
         if !(from || (clause.is_empty() && !export)) {
@@ -604,5 +677,16 @@ mod tests {
                 "https://cdn.example/g.js"
             ]
         );
+    }
+
+    #[test]
+    fn the_import_scan_looks_at_a_long_text_once() {
+        // (A script with a long text of words in it took seconds.)
+        let source = format!("`{}` ; import x from './x.js'", "import ".repeat(100_000));
+        let started = std::time::Instant::now();
+        assert_eq!(static_import_specifiers(&source), ["./x.js"]);
+        assert!(started.elapsed().as_secs() < 2, "{:?}", started.elapsed());
+        let source = "import a import b from './b.js'; import import './c.js'";
+        assert_eq!(static_import_specifiers(source), ["./b.js", "./c.js"]);
     }
 }

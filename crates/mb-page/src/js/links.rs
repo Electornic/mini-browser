@@ -24,6 +24,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
+use super::insertion::Body;
 use crate::dom::{Document, NodeId, NodeType};
 
 /// Link fetches a page's scripts may start per document (compat round 5
@@ -41,11 +42,11 @@ pub(crate) struct LinkSheet {
 }
 
 /// A dynamic link fetch waiting for its task.
-pub(crate) struct LinkTask {
-    pub(crate) node: NodeId,
-    pub(crate) url: String,
+pub(super) struct LinkTask {
+    pub(super) node: NodeId,
+    pub(super) url: String,
     /// `None` = the fetch failed: `error`.
-    pub(crate) css: Option<String>,
+    pub(super) css: Body,
 }
 
 #[derive(Default)]
@@ -107,12 +108,24 @@ impl LinkSheets {
         std::mem::take(&mut self.document_links)
     }
 
-    pub(crate) fn push_task(&mut self, task: LinkTask) {
+    /// A link has one fetch: a later one (its `href` changed) takes the place
+    /// of the one before, whichever comes first.
+    pub(super) fn push_task(&mut self, task: LinkTask) {
+        self.tasks.retain(|before| before.node != task.node);
         self.tasks.push_back(task);
     }
 
-    pub(crate) fn take_tasks(&mut self) -> Vec<LinkTask> {
-        self.tasks.drain(..).collect()
+    /// The fetches so far, or, not to wait for any, those that are in.
+    pub(super) fn take_tasks(&mut self, waits: bool) -> Vec<LinkTask> {
+        let mut ready = Vec::new();
+        for mut task in std::mem::take(&mut self.tasks) {
+            if waits || task.css.arrived() {
+                ready.push(task);
+            } else {
+                self.tasks.push_back(task);
+            }
+        }
+        ready
     }
 
     pub(crate) fn has_tasks(&self) -> bool {

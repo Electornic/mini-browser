@@ -629,6 +629,8 @@ fn navigated(port: u16, path: &str) -> BrowserState {
         status_color: mb_page::palette::Tone::Muted,
         content_language: loaded.content_language,
         opener_policy: Default::default(),
+        favicon: None,
+        due: Default::default(),
     });
     browser
 }
@@ -1799,6 +1801,8 @@ fn navigate_window(browser: &mut BrowserState, port: u16, path: &str) {
         status_color: mb_page::palette::Tone::Muted,
         content_language: loaded.content_language,
         opener_policy: Default::default(),
+        favicon: None,
+        due: Default::default(),
     });
 }
 
@@ -1938,6 +1942,103 @@ fn a_module_graph_downloads_its_static_imports_ahead() {
 }
 
 #[test]
+fn a_window_does_not_stand_still_for_what_a_module_imports() {
+    // (It did, for each module that a slow server had, up to 30 s.)
+    let (port, _, release) = serve_gated(
+        &[
+            ("/a.js", JS, "import './b.js'; log.push('a');"),
+            ("/b.js", JS, "import './slow.js'; log.push('b');"),
+            ("/slow.js", JS, "log.push('slow');"),
+            ("/quick.js", JS, "log.push('quick');"),
+            ("/after.js", JS, "log.push('after');"),
+            (
+                "/page.html",
+                HTML,
+                "<html><body><script>var log = [];\
+                 document.addEventListener('DOMContentLoaded', function () { log.push('dcl'); });\
+                 window.addEventListener('load', function () { log.push('load'); });</script>\
+                 <script type=module src=/a.js></script>\
+                 <script type=module async src=/quick.js></script>\
+                 <script defer src=/after.js></script></body></html>",
+            ),
+        ],
+        "/slow.js",
+    );
+    let mut browser = window_navigated(port, "/page.html");
+    for _ in 0..20 {
+        frame(&mut browser);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(log_of(&mut browser), "\"quick\"");
+    assert!(browser.is_loading());
+    release.send(()).unwrap();
+    frames_until(&mut browser, |b| log_of(b).contains("load"));
+    assert_eq!(log_of(&mut browser), "\"quick slow b a after dcl load\"");
+    assert!(!browser.is_loading());
+}
+
+#[test]
+fn a_window_does_not_stand_still_for_an_inserted_module() {
+    let (port, seen, release) = serve_gated(
+        &[
+            ("/a.js", JS, "import './slow.js'; log.push('a');"),
+            ("/slow.js", JS, "log.push('slow');"),
+            (
+                "/page.html",
+                HTML,
+                "<html><body><script>var log = [];\
+                 var s = document.createElement('script'); s.type = 'module'; s.src = '/a.js';\
+                 s.onload = function () { log.push('onload'); };\
+                 document.body.appendChild(s);</script></body></html>",
+            ),
+        ],
+        "/slow.js",
+    );
+    let mut browser = window_navigated(port, "/page.html");
+    frames_until(&mut browser, |_| fetches(&seen, "/slow.js") == 1);
+    frame(&mut browser);
+    assert_eq!(log_of(&mut browser), "\"\"");
+    release.send(()).unwrap();
+    frames_until(&mut browser, |b| log_of(b).contains("onload"));
+    assert_eq!(log_of(&mut browser), "\"slow a onload\"");
+}
+
+#[test]
+fn a_window_does_not_stand_still_for_an_inserted_sheet() {
+    let (port, seen, release) = serve_gated(
+        &[
+            ("/slow.css", CSS, "p { width: 10px }"),
+            ("/new.css", CSS, "p { width: 20px }"),
+            (
+                "/page.html",
+                HTML,
+                "<html><body><p>x</p><script>var log = [];\
+                 window.addEventListener('load', function () { log.push('load'); });\
+                 var l = document.createElement('link'); l.rel = 'stylesheet';\
+                 l.onload = function () { log.push('sheet:' + l.sheet.href.slice(-8)); };\
+                 l.href = '/slow.css'; document.head.appendChild(l);</script></body></html>",
+            ),
+        ],
+        "/slow.css",
+    );
+    let mut browser = window_navigated(port, "/page.html");
+    frames_until(&mut browser, |_| fetches(&seen, "/slow.css") == 1);
+    frame(&mut browser);
+    assert_eq!(log_of(&mut browser), "\"\"");
+    // Another sheet for it, which comes first, is the one it has.
+    run(&mut browser, "l.href = '/new.css'; ''");
+    frames_until(&mut browser, |b| log_of(b).contains("load"));
+    release.send(()).unwrap();
+    for _ in 0..20 {
+        frame(&mut browser);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(log_of(&mut browser), "\"sheet:/new.css load\"");
+    let width = "document.querySelector('p').offsetWidth";
+    assert_eq!(run(&mut browser, width), "20");
+}
+
+#[test]
 fn a_window_lands_before_its_images_and_folds_them_in_later() {
     let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><rect width='10' height='10' fill='red'/></svg>";
     let (port, _, release) = serve_gated(
@@ -1984,6 +2085,59 @@ fn a_window_lands_before_its_images_and_folds_them_in_later() {
             .images
             .contains_key(&format!("http://127.0.0.1:{port}/i.svg"))
     );
+}
+
+/// A page that is left before its pictures came asks for them when it is back.
+/// It has its icon and its own status line again, too.
+#[test]
+fn a_page_that_was_left_early_is_whole_when_it_is_back() {
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><rect width='10' height='10' fill='red'/></svg>";
+    let link = "<a href=/b.html style='position:fixed;left:0;top:0;width:200px;height:200px'>b</a>";
+    let page = format!(
+        "<html><head><link rel=icon href=/icon.svg>\
+         <link rel=stylesheet href=/a.css></head><body>{link}</body></html>"
+    );
+    let (port, seen, release) = serve_gated(
+        &[
+            ("/icon.svg", "image/svg+xml", svg),
+            ("/bg.svg", "image/svg+xml", svg),
+            ("/a.css", CSS, "body { background-image: url(/bg.svg) }"),
+            ("/a.html", HTML, &page),
+            ("/b.html", HTML, "<html><body>b</body></html>"),
+        ],
+        "/bg.svg",
+    );
+    let start = format!("http://127.0.0.1:{port}/a.html");
+    let mut browser = mb_page::state::initial_state_with(Some(start), true);
+    frames_until(&mut browser, |b| b.favicon.is_some());
+    let status = browser.status_text.clone();
+    let at = Some((100.0, mb_page::chrome::CHROME_HEIGHT + 100.0));
+    for (pressed, held) in [(true, true), (false, false)] {
+        let input = mb_page::input::WindowInput {
+            mouse_position: at,
+            left_mouse_pressed: pressed,
+            left_mouse_held: held,
+            ..Default::default()
+        };
+        browser.display_list(800, 600, &input);
+    }
+    frames_until(&mut browser, |b| {
+        b.address_input.ends_with("/b.html") && !b.is_loading()
+    });
+    assert!(browser.favicon.is_none());
+    let back = mb_page::input::WindowInput {
+        back_pressed: true,
+        ..Default::default()
+    };
+    browser.display_list(800, 600, &back);
+    assert!(browser.address_input.ends_with("/a.html"));
+    assert_eq!(browser.status_text, status);
+    assert!(browser.favicon.is_some());
+    release.send(()).unwrap();
+    frames_until(&mut browser, |b| !b.has_deferred_loads());
+    let picture = format!("http://127.0.0.1:{port}/bg.svg");
+    assert!(browser.images.contains_key(&picture));
+    assert_eq!(fetches(&seen, "/bg.svg"), 2);
 }
 
 // ---- compat round 7 4c: fetch / XHR off the main thread ------------------------

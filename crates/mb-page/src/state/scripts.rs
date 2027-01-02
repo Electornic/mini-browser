@@ -1,4 +1,25 @@
 use super::*;
+use std::collections::VecDeque;
+
+/// What is left of a document's scripts once it is parsed.
+#[derive(Debug, Default)]
+pub(super) struct AfterParse {
+    /// In no order.
+    async_scripts: Vec<ScriptSource>,
+    /// In order, before `DOMContentLoaded`. `None`: that has fired.
+    deferred: Option<VecDeque<ScriptSource>>,
+    /// As `BrowserState::insert_written` has them.
+    events: HashMap<NodeId, bool>,
+    /// A visit to record once they ran: the title may be theirs.
+    pub(super) visited: bool,
+}
+
+impl AfterParse {
+    /// One waits for the modules it imports.
+    pub(super) fn is_waiting(&self) -> bool {
+        self.deferred.is_some() || !self.async_scripts.is_empty()
+    }
+}
 
 impl BrowserState {
     // Walks the parsed document in tree order and runs every `<script>` tag
@@ -14,6 +35,7 @@ impl BrowserState {
             return;
         }
         self.load_event_pending = false;
+        self.after_parse = AfterParse::default();
         self.js.set_wait_for_downloads(!self.progressive_load);
         profile::time_block("js::run_scripts", || self.run_scripts_inner());
     }
@@ -125,25 +147,75 @@ impl BrowserState {
         // script made the element.
         self.indicate_fragment();
         self.set_ready_state("interactive");
-        for script in async_scripts.into_iter().chain(deferred) {
-            self.run_parsed_script(script, &events);
+        self.after_parse = AfterParse {
+            async_scripts,
+            deferred: Some(deferred.into()),
+            events,
+            visited: false,
+        };
+        self.run_after_parse();
+    }
+
+    /// The scripts that run once the document is parsed, then
+    /// `DOMContentLoaded` and, when nothing else holds it, `load`. A window
+    /// doesn't stand still for the modules that one imports: those not in yet
+    /// run from a later frame ([`Self::finish_load_when_ready`]), and with one
+    /// of the deferred all that comes after it.
+    fn run_after_parse(&mut self) {
+        let waits = !self.progressive_load;
+        let mut scripts = std::mem::take(&mut self.after_parse);
+        let all = std::mem::take(&mut scripts.async_scripts);
+        for script in all {
+            if waits || self.is_script_in(&script) {
+                self.run_parsed_script(script, &scripts.events);
+            } else {
+                scripts.async_scripts.push(script);
+            }
         }
-        // `DOMContentLoaded` fires on document (and bubbles to window),
-        // `load` on window.
-        self.js
-            .dispatch_global_event("document", "DOMContentLoaded");
-        // `<img>` `load` / `error` from here on (`js/images.rs`): after
-        // the listeners the document's scripts added, before the window's
-        // `load`.
-        self.js.open_image_events();
+        if let Some(deferred) = &mut scripts.deferred {
+            // (All of them start their downloads.)
+            let ready = deferred.iter().map(|script| self.is_script_in(script));
+            let ready: Vec<bool> = ready.collect();
+            for ready in ready {
+                if !(waits || ready) {
+                    break;
+                }
+                if let Some(script) = deferred.pop_front() {
+                    self.run_parsed_script(script, &scripts.events);
+                }
+            }
+            if deferred.is_empty() {
+                scripts.deferred = None;
+                // `DOMContentLoaded` fires on document (and bubbles to
+                // window), `load` on window.
+                self.js
+                    .dispatch_global_event("document", "DOMContentLoaded");
+                // `<img>` `load` / `error` from here on (`js/images.rs`):
+                // after the listeners the document's scripts added, before
+                // the window's `load`.
+                self.js.open_image_events();
+            }
+        }
+        self.after_parse = scripts;
         // Scripts a page inserted still downloading (the shell — compat
         // round 7 4b): `load` waits for them, as in HTML, but the page
         // paints meanwhile; a frame finishes the load once they ran.
-        if self.progressive_load && self.js.has_dynamic_script_tasks() {
+        if self.progressive_load && (self.after_parse.is_waiting() || self.js.holds_load()) {
             self.load_event_pending = true;
             return;
         }
         self.finish_load();
+    }
+
+    /// Whether `script` has nothing more to wait for.
+    fn is_script_in(&self, script: &ScriptSource) -> bool {
+        let (url, source) = (&script.url, &script.source);
+        match script.kind {
+            ScriptKind::ModuleExternal { fetched: true } | ScriptKind::ModuleInline => {
+                self.js.is_module_in(url, source)
+            }
+            _ => true,
+        }
     }
 
     /// Put what `script` wrote (`document.write` — 10th survey A6) right
@@ -339,10 +411,17 @@ impl BrowserState {
         }
     }
 
-    /// A frame's part of the load (compat round 7 4b): `load` once the
-    /// dynamic scripts that held it are done.
+    /// A frame's part of the load (compat round 7 4b): the document's scripts
+    /// whose modules came, and `load` once those and the inserted scripts that
+    /// held it are done.
     pub(super) fn finish_load_when_ready(&mut self) {
-        if self.load_event_pending && !self.js.has_dynamic_script_tasks() {
+        if self.after_parse.is_waiting() {
+            self.run_after_parse();
+            self.js.drain_pending_jobs();
+            if !self.after_parse.is_waiting() && std::mem::take(&mut self.after_parse.visited) {
+                self.record_visit();
+            }
+        } else if self.load_event_pending && !self.js.holds_load() {
             self.finish_load();
             self.js.drain_pending_jobs();
         }
@@ -460,6 +539,7 @@ impl BrowserState {
 // at the script tag itself so a `<script>` is captured exactly once.
 /// One document `<script>` to run: its text, the label errors are located
 /// by, and the element (`document.currentScript`).
+#[derive(Debug)]
 pub(super) struct ScriptSource {
     pub(super) source: String,
     pub(super) url: String,

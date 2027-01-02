@@ -212,7 +212,7 @@ impl JsRuntime {
     }
 
     /// Until when to wait for what is out, where the host waits at all.
-    fn waits_until(&self) -> Option<Instant> {
+    pub(super) fn waits_until(&self) -> Option<Instant> {
         let waits = self.wait_for_downloads.get();
         waits.then(|| self.patience.until()).flatten()
     }
@@ -286,9 +286,17 @@ impl JsRuntime {
         let mut tasks = self.dynamic_scripts.borrow_mut().take_tasks();
         if self.waits_until().is_none() {
             // The shell (compat round 7 4b): run the ones whose bodies are
-            // here, in order, up to the first still downloading; that one
-            // and the rest wait for a later frame.
-            if let Some(first) = tasks.iter_mut().position(|t| !t.body.arrived()) {
+            // here, and all that a module imports, in order, up to the first
+            // still downloading; that one and the rest wait for a later frame.
+            let modules = &self.modules;
+            let is_in = |task: &mut insertion::ScriptTask| {
+                if !task.body.arrived() || !task.module {
+                    return task.body.arrived();
+                }
+                let source = task.body.text().unwrap_or_default();
+                modules.borrow_mut().is_graph_in(&task.label, source)
+            };
+            if let Some(first) = tasks.iter_mut().position(|task| !is_in(task)) {
                 let later = tasks.split_off(first);
                 self.dynamic_scripts.borrow_mut().requeue_front(later);
             }
@@ -297,8 +305,8 @@ impl JsRuntime {
             return false;
         }
         for mut task in tasks {
-            let body = std::mem::replace(&mut task.body, insertion::ScriptBody::Ready(None))
-                .wait(&self.console);
+            let body =
+                std::mem::replace(&mut task.body, insertion::Body::Ready(None)).wait(&self.console);
             if task.module {
                 // Module scripts (3d): `error` when the graph didn't load
                 // (inline or external), else `load` for an external one.

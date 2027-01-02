@@ -469,6 +469,7 @@ impl JsRuntime {
         )));
         computed.borrow_mut().set_link_sheets(link_sheets.clone());
         let module_host = modules::SharedModuleHost::default();
+        module_host.borrow_mut().set_wake(wake.clone());
         runtime.set_loader(
             modules::HostResolver {
                 host: module_host.clone(),
@@ -959,16 +960,22 @@ impl JsRuntime {
     }
 
     /// What the page's scripts asked for is still out: `fetch` / XHR,
-    /// inserted scripts, images.
+    /// inserted scripts and sheets, images.
     pub fn has_downloads(&self) -> bool {
         self.requests.borrow().has_inflight()
             || self.dynamic_scripts.borrow().has_tasks()
+            || self.link_sheets.borrow().has_tasks()
             || self.has_image_downloads()
     }
 
-    /// Dynamic scripts queued to run (fetched or still downloading).
-    pub fn has_dynamic_script_tasks(&self) -> bool {
-        self.dynamic_scripts.borrow().has_tasks()
+    /// Inserted scripts or sheets that the window's `load` waits for.
+    pub fn holds_load(&self) -> bool {
+        self.dynamic_scripts.borrow().has_tasks() || self.link_sheets.borrow().has_tasks()
+    }
+
+    /// [`modules::ModuleHost::is_graph_in`].
+    pub(crate) fn is_module_in(&self, name: &str, source: &str) -> bool {
+        self.modules.borrow_mut().is_graph_in(name, source)
     }
 
     pub fn has_pending_work(&self) -> bool {

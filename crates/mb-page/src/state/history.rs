@@ -12,17 +12,44 @@ use crate::navigation::{error_document, is_error_document};
 use super::policy::{GatedAction, GatedKind, PolicyDecision, PolicyEvent, loggable};
 use super::{BrowserState, HistoryEntry, MovedBy};
 
+/// How many pages back, and as many forward, a tab remembers (as Chrome).
+const MAX_PAGES: usize = 50;
+
+/// How many of the nearest of those keep their decoded pictures, by far the
+/// most of what a page holds. The others fetch theirs again.
+const WITH_PICTURES: usize = 5;
+
+impl HistoryEntry {
+    fn let_go_of_pictures(&mut self) {
+        let due = &mut self.due.images;
+        self.images.retain(|key, image| {
+            // (One that came from nowhere on the net stays.)
+            let fetched = *key == image.url.to_string();
+            if fetched {
+                due.push(image.url.clone());
+            }
+            !fetched
+        });
+    }
+}
+
+/// `entry` is the nearest page of `pages` now.
+pub(super) fn remember(pages: &mut Vec<HistoryEntry>, entry: HistoryEntry) {
+    pages.push(entry);
+    pages.drain(..pages.len().saturating_sub(MAX_PAGES));
+    let without = pages.len().saturating_sub(WITH_PICTURES);
+    for entry in &mut pages[..without] {
+        entry.let_go_of_pictures();
+    }
+}
+
 impl BrowserState {
     pub fn snapshot(&self) -> HistoryEntry {
         // History snapshots include the decoded image cache and pre-fetched
-        // script bodies so back/forward feels immediate — no re-fetching.
-        // The address is the page's own: the bar has what was typed or pressed
-        // to leave it by now. An error page has no URL and goes by the one that
-        // failed; the start page has none at all.
-        let url = self.current_url.as_ref().map(|url| url.to_string());
-        let address = url.or_else(|| self.failed_address.clone());
+        // script bodies so back/forward feels immediate — no re-fetching
+        // (but for the pictures of a page that is far back: `remember`).
         HistoryEntry {
-            address_input: address.unwrap_or_default(),
+            address_input: self.own_address(),
             document_html: self.document_html.clone(),
             stylesheet: self.base_stylesheet.clone(),
             link_sheets: self.link_sheets.clone(),
@@ -32,10 +59,21 @@ impl BrowserState {
             external_scripts: self.external_scripts.clone(),
             content_language: self.content_language.clone(),
             current_url: self.current_url.clone(),
-            status_text: self.status_text.clone(),
-            status_color: self.status_color,
+            status_text: self.page_status.0.clone(),
+            status_color: self.page_status.1,
             opener_policy: self.opener_policy,
+            favicon: self.favicon.clone(),
+            due: self.still_due(),
         }
+    }
+
+    /// The page's own address: the bar has what was typed or pressed to leave
+    /// it by now. An error page has no URL and goes by the one that failed; the
+    /// start page has none at all.
+    pub(super) fn own_address(&self) -> String {
+        let url = self.current_url.as_ref().map(|url| url.to_string());
+        url.or_else(|| self.failed_address.clone())
+            .unwrap_or_default()
     }
 
     pub(super) fn restore_entry(&mut self, entry: HistoryEntry) {
@@ -60,6 +98,7 @@ impl BrowserState {
         // The images too: the new document's `<img>` requests settle
         // against them while its scripts run (`js/images.rs`).
         self.images = entry.images;
+        self.expected_images = entry.due.images.iter().map(|u| u.to_string()).collect();
         // And the fonts: what a script reads of the first layout, or draws
         // on a canvas, is already in them.
         self.font_data = entry.font_data;
@@ -67,6 +106,7 @@ impl BrowserState {
         self.font_set = None;
         self.sync_fonts();
         // (Before its scripts: they may have something newer to say.)
+        self.page_status = (entry.status_text.clone(), entry.status_color);
         self.status_text = entry.status_text;
         self.status_color = entry.status_color;
         self.install_document_with_links(
@@ -77,10 +117,14 @@ impl BrowserState {
         );
         self.scroll_offset = 0.0;
         self.address_bar_selected = false;
+        self.favicon = entry.favicon;
+        // (Compat round 7 4b.)
+        self.start_deferred_loads(entry.due);
     }
 
     pub fn commit_navigation(&mut self, entry: HistoryEntry) {
-        self.back_stack.push(self.snapshot());
+        let left = self.snapshot();
+        remember(&mut self.back_stack, left);
         self.forward_stack.clear();
         self.restore_entry(entry);
     }
@@ -102,7 +146,8 @@ impl BrowserState {
             self.came_by_hand = false;
             self.came_unsaid = false;
             self.note_moved();
-            self.forward_stack.push(self.snapshot());
+            let left = self.snapshot();
+            remember(&mut self.forward_stack, left);
             self.restore_entry(previous);
             self.take_address_bar();
         }
@@ -122,7 +167,8 @@ impl BrowserState {
             self.came_by_hand = false;
             self.came_unsaid = false;
             self.note_moved();
-            self.back_stack.push(self.snapshot());
+            let left = self.snapshot();
+            remember(&mut self.back_stack, left);
             self.restore_entry(next);
             self.take_address_bar();
         }
@@ -234,6 +280,8 @@ impl BrowserState {
             content_language: None,
             link_sheets: HashMap::new(),
             opener_policy: Default::default(),
+            favicon: None,
+            due: Default::default(),
         }
     }
 }
