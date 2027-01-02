@@ -4143,6 +4143,10 @@ fn an_inline_style_is_changed_one_declaration_at_a_time() {
         s.color = 'red; margin: 1px'; out.push(s.cssText);
         s.cssText = 'margin-top: 5px; font-family: A/**/B'; s.margin = 'nonsense'; out.push(s.cssText);
         s.cssText = 'border-collapse: collapse; border-top-color: red'; s.border = '0'; out.push(s.cssText);
+        // A custom property has its own case, and may be empty.
+        s.cssText = '--No:/**/; --Yes: 3px; width: var(--No, 10px); height: var(--Yes)';
+        var is = getComputedStyle(document.getElementById('p')), all = () => [is.width === '10px', is.height].join(), was = all();
+        s.color = 'red'; out.push(s.cssText, was === all(), was);
         out.join('|')";
     assert_eq!(
         run(&mut b, source),
@@ -4150,7 +4154,8 @@ fn an_inline_style_is_changed_one_declaration_at_a_time() {
          background: url(data:image/png;base64,AA==); color: red; margin: 0px|\
          background: url(data:image/png;base64,AA==); color: red; margin: 1px|\
          margin: 2px; color: red; margin-top: 9px|margin: 2px; color: blue; margin-top: 9px|\
-         color: blue|color: blue|margin-top: 5px; font-family: A/**/B|border-collapse: collapse; border: 0\""
+         color: blue|color: blue|margin-top: 5px; font-family: A/**/B|border-collapse: collapse; border: 0|\
+         --No: ; --Yes: 3px; width: var(--No, 10px); height: var(--Yes); color: red|true|false,3px\""
     );
 }
 

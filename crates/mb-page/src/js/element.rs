@@ -1496,14 +1496,24 @@ fn parse_style_decls(s: &str) -> Vec<(String, String)> {
                 return None;
             }
             let (k, v) = chunk.split_once(':')?;
-            let k = k.trim().to_ascii_lowercase();
+            let k = property_name(k.trim());
             let v = v.trim().to_string();
-            if k.is_empty() || v.is_empty() {
+            // (A custom property may be empty: `var()` tells it from none.)
+            if k.is_empty() || v.is_empty() && !k.starts_with("--") {
                 return None;
             }
             Some((k, v))
         })
         .collect()
+}
+
+/// The name of a property in one case, but for a custom one's: that is as it
+/// is written.
+fn property_name(name: &str) -> String {
+    match name.starts_with("--") {
+        true => name.to_string(),
+        false => name.to_ascii_lowercase(),
+    }
 }
 
 fn serialize_style_decls(decls: &[(String, String)]) -> String {
@@ -1515,7 +1525,7 @@ fn serialize_style_decls(decls: &[(String, String)]) -> String {
 }
 
 fn style_get(style_attr: &str, prop: &str) -> String {
-    let prop = prop.to_ascii_lowercase();
+    let prop = property_name(prop);
     parse_style_decls(style_attr)
         .into_iter()
         .find(|(k, _)| *k == prop)
@@ -1528,7 +1538,7 @@ fn style_get(style_attr: &str, prop: &str) -> String {
 // as no later declaration is for the same property: a shorthand and what it
 // is short for are. Those that `prop` is all of go with it.
 fn style_set(style_attr: &str, prop: &str, value: &str) -> String {
-    let prop = prop.to_ascii_lowercase();
+    let prop = property_name(prop);
     let value = value.trim();
     let mut decls = parse_style_decls(style_attr);
     // (One value and no more declarations after it.)

@@ -77,7 +77,7 @@
 - 페이지 함수가 던진 것은 삼키지 말고 `__mb_report_error` 로 콘솔에 남긴다. 콘솔에 넣는 글은 `shown()` 을 지난다: `String(Object.create(null))` 은 예외다. 한 줄은 1만 바이트까지(`console.rs` `cut`).
 - 요청에 싣는 것은 글로 바꾸기 전의 것이다: `Request` 는 `text()` 가 읽을 글과 보낼 바이트(`sent`)를 따로 든다. 온 몸이 글과 다르면(UTF-8 이 아니거나 BOM 으로 시작) 바이트도 같이 온다(`response_tuple` 의 마지막, 한 글자에 한 바이트) — XHR 의 `arraybuffer`·`blob` 과 `Response.body` 가 쓴다.
 - `new Response(스트림)` 은 끝까지 읽어 글이 된다. 스트림을 **보내는** 것과 그런 응답의 `clone()` 은 안 되고 `TypeError` 다.
-- `style` 의 글은 `;` 로 그냥 자르지 말고 `css::declaration_texts` 로 나눈다(`url(data:…;base64,…)`). 축약 속성과 그 세부 속성은 뒤에 쓴 것이 이기므로, 값을 바꿀 때 뒤에 겹치는 것이 있으면 맨 뒤로 옮긴다(`css::longhands_of`). 축약에 틀린 값을 주면 아무것도 안 바꾼다(`css::is_shorthand_value`). 남은 것: 축약만 있을 때 세부를 읽거나 지우는 것은 안 된다(`margin: 1px` 에서 `style.marginTop` 은 `""`).
+- `style` 의 글은 `;` 로 그냥 자르지 말고 `css::declaration_texts` 로 나눈다(`url(data:…;base64,…)`). 축약 속성과 그 세부 속성은 뒤에 쓴 것이 이기므로, 값을 바꿀 때 뒤에 겹치는 것이 있으면 맨 뒤로 옮긴다(`css::longhands_of`). 축약에 틀린 값을 주면 아무것도 안 바꾼다(`css::is_shorthand_value`). 사용자 속성(`--이름`)은 이름의 대소문자를 지키고 값이 비어도 남긴다. 남은 것: 축약만 있을 때 세부를 읽거나 지우는 것은 안 된다(`margin: 1px` 에서 `style.marginTop` 은 `""`).
 
 ### 스크립트 에러 위치
 - 페이지 스크립트는 `EvalOptions::filename` 에 **라벨**을 달고 평가된다: 외부 = 원래 `src` 속성 값, 인라인 = `{쿼리 뺀 문서 URL}#inline-{n}`(0부터, 문서 순서). 에러 줄은 `js/error_location.rs` 한 곳에서 만든다 — `{message} (near "callee") at {url}:{line}:{col}`(URL 은 쿼리·프래그먼트 제거, `#inline-n` 만 유지). 최상위 에러는 `execute_with_url` 의 `ScriptError` → `install_document` 가 콘솔 버퍼에 `Uncaught in script: …`, 리스너·타이머·rAF 는 `__mb_report_error` 가 `err.stack` 을 Rust 로 넘겨 같은 함수를 탄다. 새 에러 경로를 만들면 이 둘 중 하나로 — `String(err)` 만 남기지 말 것.
