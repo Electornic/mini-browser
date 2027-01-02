@@ -112,12 +112,19 @@ fn field_text(layout_root: &layout::LayoutBox, node: NodeId) -> Option<FieldText
     let NodeType::Element(elem) = &styled.node_type else {
         return None;
     };
-    let value = render::field_display_value(elem).unwrap_or_default();
+    let is_textarea = elem.tag_name == "textarea";
+    let value = render::field_display_value(elem).unwrap_or_else(|| {
+        // (Nothing typed yet: the text it came with.)
+        let texts = styled.children.iter().filter_map(|c| match &c.node_type {
+            NodeType::Text(text) if is_textarea => Some(text.as_str()),
+            _ => None,
+        });
+        texts.collect()
+    });
     let font_size = match styled.value("font-size") {
         Some(css::Value::Length(v, css::Unit::Px)) => *v,
         _ => 16.0,
     };
-    let is_textarea = elem.tag_name == "textarea";
     Some(FieldText {
         value,
         font_size,

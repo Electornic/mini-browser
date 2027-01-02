@@ -578,16 +578,7 @@ fn missing_value(document: &Document, id: NodeId, e: &crate::dom::ElementData) -
             "hidden" | "submit" | "image" | "reset" | "button" | "range" | "color" => false,
             _ => value().is_empty(),
         },
-        "textarea" => match e.attributes.get("value") {
-            Some(v) => v.is_empty(),
-            None => document.get(id).is_none_or(|n| {
-                n.children
-                    .iter()
-                    .filter_map(|c| document.text(*c))
-                    .all(str::is_empty)
-            }),
-        },
-        "select" => crate::state::selected_option_value(document, id).is_none_or(|v| v.is_empty()),
+        "textarea" | "select" => document.control_value(id).is_empty(),
         _ => false,
     }
 }

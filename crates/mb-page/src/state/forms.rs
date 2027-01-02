@@ -83,19 +83,12 @@ fn walk_form_subtree(
                     }
                 }
             }
-            "textarea" => {
-                let value = elem.attributes.get("value").cloned().unwrap_or_else(|| {
-                    // Untouched <textarea>: its text content is the value.
-                    node.children
-                        .iter()
-                        .filter_map(|c| document.text(*c))
-                        .collect::<String>()
-                });
-                out.push((name.clone(), value));
-            }
+            "textarea" => out.push((name.clone(), document.control_value(node_id))),
             "select" => {
-                if let Some(value) = selected_option_value(document, node_id) {
-                    out.push((name.clone(), value));
+                for option in document.chosen_options(node_id) {
+                    if !document.is_disabled(option) {
+                        out.push((name.clone(), document.control_value(option)));
+                    }
                 }
             }
             _ => {}
@@ -104,50 +97,6 @@ fn walk_form_subtree(
     for child in &node.children {
         walk_form_subtree(document, *child, submitter, out);
     }
-}
-
-/// The `<option>` a `<select>` submits: the one marked `selected`, else
-/// the first. Its `value` attribute, falling back to its text.
-pub(crate) fn selected_option_value(document: &dom::Document, select_id: NodeId) -> Option<String> {
-    fn options(document: &dom::Document, id: NodeId, out: &mut Vec<NodeId>) {
-        let Some(node) = document.get(id) else {
-            return;
-        };
-        for &child in &node.children {
-            if document
-                .element_data(child)
-                .is_some_and(|e| e.tag_name == "option")
-            {
-                out.push(child);
-            }
-            options(document, child, out);
-        }
-    }
-    let mut found = Vec::new();
-    options(document, select_id, &mut found);
-    let chosen = found
-        .iter()
-        .copied()
-        .find(|&id| {
-            document
-                .element_data(id)
-                .is_some_and(|e| e.attributes.contains_key("selected"))
-        })
-        .or_else(|| found.first().copied())?;
-    let elem = document.element_data(chosen)?;
-    Some(elem.attributes.get("value").cloned().unwrap_or_else(|| {
-        document
-            .get(chosen)
-            .map(|n| {
-                n.children
-                    .iter()
-                    .filter_map(|c| document.text(*c))
-                    .collect::<String>()
-                    .trim()
-                    .to_string()
-            })
-            .unwrap_or_default()
-    }))
 }
 
 // Percent-encode a single form field per `application/x-www-form-urlencoded`

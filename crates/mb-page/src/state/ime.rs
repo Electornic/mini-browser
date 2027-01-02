@@ -362,11 +362,7 @@ impl BrowserState {
     }
 
     fn value_of(&self, id: NodeId) -> String {
-        self.parsed_document
-            .borrow()
-            .element_data(id)
-            .and_then(|e| e.attributes.get("value").cloned())
-            .unwrap_or_default()
+        self.parsed_document.borrow().control_value(id)
     }
 
     fn start_composition(&mut self, id: NodeId) {
@@ -386,10 +382,10 @@ impl BrowserState {
         };
         let mut document = self.parsed_document.borrow_mut();
         let before = document.revision();
+        let mut value = document.control_value(id);
         let Some(element) = document.element_data_mut(id) else {
             return;
         };
-        let mut value = element.attributes.get("value").cloned().unwrap_or_default();
         let keep = value.len().saturating_sub(composition.text.len());
         if value.is_char_boundary(keep) {
             value.truncate(keep);

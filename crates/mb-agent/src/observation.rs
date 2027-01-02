@@ -605,20 +605,7 @@ fn element_value(
             })
         }
         Role::Combobox if index.tag(id) == Some("select") => {
-            let options: Vec<NodeId> = index
-                .order
-                .iter()
-                .copied()
-                .filter(|&n| {
-                    index.tag(n) == Some("option")
-                        && index.ancestor_with_tag(n, "select") == Some(id)
-                })
-                .collect();
-            let chosen = options
-                .iter()
-                .copied()
-                .find(|&n| index.has_attr(n, "selected"))
-                .or_else(|| options.first().copied())?;
+            let chosen = *index.document.chosen_options(id).first()?;
             Some(ElementValue::Text(index.text_content(chosen, &|_| false)))
         }
         _ => None,
