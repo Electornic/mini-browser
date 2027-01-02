@@ -2,6 +2,30 @@
 (function () {
     // Request bodies (round 7 2c): the extractor fetch shares (`fetch_boot.js`).
     var bodySlot = globalThis.__mb_body_slot;
+    var report = globalThis.__mb_report_error;
+    var parseJson = JSON.parse;
+    // (As they were before the page's scripts: one may put its own in place.)
+    var apply = Reflect.apply, parser = new DOMParser();
+    var parseFromString = DOMParser.prototype.parseFromString;
+    var toLowerCase = String.prototype.toLowerCase, trim = String.prototype.trim;
+    var indexOf = String.prototype.indexOf, substring = String.prototype.substring;
+    var exec = RegExp.prototype.exec, XML_TYPE = /^$|^(text|application)\/xml$|^[^/]+\/[^/]+\+xml$/;
+    var TYPES = { '': 1, text: 1, json: 1, arraybuffer: 1, blob: 1, document: 1 };
+    function invalidState(message) {
+        var err = new Error('InvalidStateError: ' + message);
+        err.name = 'InvalidStateError';
+        return err;
+    }
+    // What came as a document, if its type is one's (no type is XML's).
+    function asDocument(text, type) {
+        var end = apply(indexOf, type, [';']);
+        if (end >= 0) type = apply(substring, type, [0, end]);
+        type = apply(toLowerCase, apply(trim, type, []), []);
+        if (type === 'text/html') return apply(parseFromString, parser, [text, type]);
+        if (apply(exec, XML_TYPE, [type]) === null) return null;
+        var made = apply(parseFromString, parser, [text, 'text/xml']);
+        return made.documentElement ? made : null;
+    }
     var UNSENT = 0;
     var OPENED = 1;
     var HEADERS_RECEIVED = 2;
@@ -13,8 +37,6 @@
             readyState: UNSENT,
             status: 0,
             statusText: '',
-            responseText: '',
-            response: '',
             responseURL: '',
             UNSENT: UNSENT,
             OPENED: OPENED,
@@ -43,16 +65,60 @@
             get: function () { return credentials; },
             set: function (v) {
                 if ((self.readyState !== UNSENT && self.readyState !== OPENED) || sending) {
-                    var err = new Error(
-                        "InvalidStateError: Failed to set 'withCredentials' on 'XMLHttpRequest': "
+                    throw invalidState(
+                        "Failed to set 'withCredentials' on 'XMLHttpRequest': "
                         + 'the value may only be set if the object\'s state is UNSENT or OPENED.'
                     );
-                    err.name = 'InvalidStateError';
-                    throw err;
                 }
                 credentials = !!v;
             },
             configurable: true, enumerable: true,
+        });
+
+        // What came: its text, its bytes (one char per byte) when they are
+        // not the text's, and what `response` made of it for `responseType`.
+        var responseType = '', text = '', bytes = null, made;
+        function came(itsText, itsBytes) {
+            text = itsText;
+            bytes = itsBytes;
+            made = undefined;
+        }
+        function typed() {
+            if (self.readyState !== DONE || self.status === 0) return null;
+            if (made !== undefined) return made;
+            if (responseType === 'json') {
+                try { made = parseJson(text); } catch (e) { made = null; }
+            } else if (responseType === 'arraybuffer') {
+                made = bodySlot.bytes(text, bytes).buffer;
+            } else if (responseType === 'blob') {
+                made = bodySlot.blob(bodySlot.bytes(text, bytes), headerOf('content-type') || '');
+            } else {
+                made = asDocument(text, headerOf('content-type') || '');
+            }
+            return made;
+        }
+        function accessor(name, get, set) {
+            Object.defineProperty(self, name, { get: get, set: set, configurable: true, enumerable: true });
+        }
+        accessor('responseType', function () { return responseType; }, function (v) {
+            v = String(v);
+            if (TYPES[v] !== 1) return;
+            if (self.readyState === LOADING || self.readyState === DONE) {
+                throw invalidState("Failed to set 'responseType' on 'XMLHttpRequest': "
+                    + 'The response type cannot be set if the object\'s state is LOADING or DONE.');
+            }
+            responseType = v;
+        });
+        accessor('responseText', function () {
+            if (responseType !== '' && responseType !== 'text') {
+                throw invalidState("Failed to read the 'responseText' property from 'XMLHttpRequest': "
+                    + "The value is only accessible if the object's 'responseType' is '' or 'text' (was '"
+                    + responseType + "').");
+            }
+            return text;
+        });
+        accessor('response', function () {
+            return responseType === '' || responseType === 'text' ? text : typed();
         });
 
         function fireEvent(type) {
@@ -61,13 +127,13 @@
             // addEventListener registrations.
             var prop = 'on' + type;
             if (typeof self[prop] === 'function') {
-                try { self[prop].call(self, event); } catch (e) { /* swallow */ }
+                try { apply(self[prop], self, [event]); } catch (e) { report('XMLHttpRequest ' + type, e); }
             }
             var arr = listeners[type];
             if (!arr) return;
             var snapshot = arr.slice();
             for (var i = 0; i < snapshot.length; i++) {
-                try { snapshot[i].call(self, event); } catch (e) { /* swallow */ }
+                try { apply(snapshot[i], self, [event]); } catch (e) { report('XMLHttpRequest ' + type, e); }
             }
         }
 
@@ -86,6 +152,7 @@
             // calls on the same instance are legal, with later open()
             // winning.
             requestHeaders = [];
+            came('', null);
             self.readyState = OPENED;
         };
 
@@ -153,8 +220,7 @@
             if (status === 0 && responseURL === '') {
                 self.status = 0;
                 self.statusText = '';
-                self.responseText = '';
-                self.response = '';
+                came('', null);
                 self.responseURL = '';
                 responseHeaders = [];
                 setStateAndFire(DONE);
@@ -163,8 +229,7 @@
             }
             self.status = status;
             self.statusText = statusText;
-            self.responseText = responseText;
-            self.response = responseText;
+            came(responseText, t[6] === undefined ? null : t[6]);
             self.responseURL = responseURL;
             responseHeaders = headers;
             setStateAndFire(HEADERS_RECEIVED);
@@ -185,15 +250,16 @@
             self.readyState = UNSENT;
         };
 
-        self.getResponseHeader = function (name) {
-            var needle = String(name).toLowerCase();
+        function headerOf(name) {
+            var needle = apply(toLowerCase, name, []);
             for (var i = 0; i < responseHeaders.length; i += 2) {
-                if (responseHeaders[i].toLowerCase() === needle) {
+                if (apply(toLowerCase, responseHeaders[i], []) === needle) {
                     return responseHeaders[i + 1];
                 }
             }
             return null;
-        };
+        }
+        self.getResponseHeader = function (name) { return headerOf(String(name)); };
 
         self.getAllResponseHeaders = function () {
             var buf = '';

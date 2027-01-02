@@ -15,7 +15,7 @@ use super::util::Text;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use rquickjs::{Ctx, Result, convert::List, prelude::Func};
+use rquickjs::{Ctx, Result, TypedArray, convert::List, prelude::Func};
 
 use crate::css::media::{MediaContext, MediaQueryList};
 
@@ -60,8 +60,20 @@ fn split_top_level_commas(text: &str) -> Vec<&str> {
     out
 }
 
-pub(super) fn register_platform(
-    ctx: &Ctx<'_>,
+/// UTF-8 `bytes` as text; none if they are not and that is `fatal`.
+fn text_of(bytes: &[u8], fatal: bool, keeps_mark: bool) -> Option<String> {
+    let bytes = match bytes.strip_prefix(b"\xef\xbb\xbf") {
+        Some(rest) if !keeps_mark => rest,
+        _ => bytes,
+    };
+    match fatal {
+        true => std::str::from_utf8(bytes).ok().map(str::to_string),
+        false => Some(String::from_utf8_lossy(bytes).into_owned()),
+    }
+}
+
+pub(super) fn register_platform<'js>(
+    ctx: &Ctx<'js>,
     viewport: SharedViewport,
     layout_scroll: Rc<Cell<f32>>,
 ) -> Result<()> {
@@ -85,6 +97,17 @@ pub(super) fn register_platform(
     globals.set(
         "__mb_layout_scroll",
         Func::from(move || -> f64 { layout_scroll.get() as f64 }),
+    )?;
+    globals.set(
+        "__mb_text_of",
+        Func::from(
+            |bytes: TypedArray<'js, u8>, fatal: bool, keeps_mark: bool| {
+                // SAFETY: no script runs while the view is held: `text_of` copies
+                // the bytes out and calls nothing of the engine's.
+                let view = unsafe { bytes.as_bytes() };
+                text_of(view.unwrap_or_default(), fatal, keeps_mark)
+            },
+        ),
     )?;
     ctx.eval::<(), _>(PLATFORM_BOOT)?;
     // `reportError`, `document.fonts`, `getSelection` (compat round 7 3h).

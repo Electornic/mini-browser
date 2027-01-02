@@ -2,9 +2,18 @@
 (function () {
     var join = function (args) {
         var parts = [];
-        for (var i = 0; i < args.length; i++) parts.push(String(args[i]));
+        for (var i = 0; i < args.length; i++) parts.push(shown(args[i]));
         return parts.join(' ');
     };
+    // Some things can't be made a string (`Object.create(null)`), and a log
+    // line never throws.
+    var StringCtor = String, tagOf = Object.prototype.toString;
+    function shown(value) {
+        try { return StringCtor(value); } catch (e) {}
+        try { return Reflect.apply(tagOf, value, []); } catch (e) { return '[object]'; }
+    }
+    // (`console_timers_boot.js` takes it.)
+    globalThis.__mb_shown = shown;
     var sinks = {
         log: globalThis.__mb_console_log,
         warn: globalThis.__mb_console_warn,
@@ -23,7 +32,7 @@
     // after the timers (`register_console_timers`).
     var counts = new Map(), mapGet = Map.prototype.get, mapSet = Map.prototype.set;
     var apply = Reflect.apply, slice = Array.prototype.slice;
-    function label(value) { return value === undefined ? 'default' : String(value); }
+    function label(value) { return value === undefined ? 'default' : shown(value); }
     function group(name) {
         return function () { sinks.log(arguments.length ? join(arguments) : name); };
     }
@@ -56,7 +65,7 @@
     Object.defineProperty(globalThis, '__mb_report_error', {
         value: function (where, err) {
             var message = 'exception', stack = '';
-            try { message = String(err); } catch (e) {}
+            message = shown(err);
             try { if (err && typeof err.stack === 'string') stack = err.stack; } catch (e) {}
             reportNative('' + where, message, stack);
         },

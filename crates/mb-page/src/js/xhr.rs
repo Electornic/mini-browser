@@ -20,11 +20,10 @@ use std::rc::Rc;
 
 use rquickjs::{
     Ctx, Exception, Result,
-    convert::List,
     prelude::{Func, Opt},
 };
 
-use super::requests::{ResponseTuple, pair_up, response_tuple};
+use super::requests::{ResponseTuple, no_response, pair_up, response_tuple};
 use crate::net;
 
 pub(super) fn register_xhr(ctx: &Ctx<'_>, location_url: Rc<RefCell<String>>) -> Result<()> {
@@ -53,14 +52,7 @@ pub(super) fn register_xhr(ctx: &Ctx<'_>, location_url: Rc<RefCell<String>>) -> 
                     &super::util::body_bytes(&body, binary.0.unwrap_or(false)),
                 ) {
                     Ok(result) => Ok(response_tuple(result)),
-                    Err(_) => Ok(List((
-                        false,
-                        0u16,
-                        String::new(),
-                        String::new(),
-                        String::new(),
-                        Vec::new(),
-                    ))),
+                    Err(_) => Ok(no_response()),
                 }
             },
         ),

@@ -4124,3 +4124,232 @@ fn a_row_of_a_table_is_around_its_cells_and_shows_a_new_background() {
     );
     assert_eq!(red(&mut browser), 0);
 }
+
+// ---- 전수 점검 5번 묶음: 스크립트 기능 -----------------------------------
+
+#[test]
+fn an_inline_style_is_changed_one_declaration_at_a_time() {
+    let mut b = page(
+        "<html><body><p id=p style=\"background: url(data:image/png;base64,AA==); margin-top: 5px\">",
+    );
+    let source = "var s = document.getElementById('p').style, out = [];
+        s.color = 'red'; out.push(s.cssText);
+        // Short for another: the last one wins, and takes what it is all of.
+        s.margin = '0px'; out.push(s.cssText);
+        s.marginTop = '3px'; s.margin = '1px'; out.push(s.cssText);
+        s.cssText = 'margin-top: 1px; margin: 2px; color: red'; s.marginTop = '9px'; out.push(s.cssText);
+        s.color = 'blue'; out.push(s.cssText);
+        s.margin = ''; out.push(s.cssText);
+        s.color = 'red; margin: 1px'; out.push(s.cssText);
+        s.cssText = 'margin-top: 5px; font-family: A/**/B'; s.margin = 'nonsense'; out.push(s.cssText);
+        s.cssText = 'border-collapse: collapse; border-top-color: red'; s.border = '0'; out.push(s.cssText);
+        // A custom property has its own case, and may be empty.
+        s.cssText = '--No:/**/; --Yes: 3px; width: var(--No, 10px); height: var(--Yes)';
+        var is = getComputedStyle(document.getElementById('p')), all = () => [is.width === '10px', is.height].join(), was = all();
+        s.color = 'red'; out.push(s.cssText, was === all(), was);
+        // What is surely no value of a shorthand changes nothing; what the
+        // engine doesn't know may be one.
+        s.cssText = 'margin-top: 3px;'; s.margin = 5; s.margin = 'var(x)'; out.push(s.cssText);
+        s.cssText = 'text-decoration: none'; s.textDecoration = 'underline dotted red'; out.push(s.cssText);
+        // A value is closed as it is set, and is one.
+        s.cssText = ''; s.transform = 'translate(10px'; s.color = 'red'; s.color = ';width: 1px'; s.color = 'blue;'; out.push(s.cssText);
+        s.cssText = 'margin: 0; margin-inline: 5px'; s.margin = '9px'; out.push(s.cssText);
+        // The names of one property are one.
+        s.cssText = ''; s.webkitTransform = s.transform = 'scale(2)'; s.webkitTransform += ' scale(3)'; out.push(s.cssText, s.transform);
+        // Where the engine can't tell, what was there stays below.
+        s.cssText = 'background-color: red; margin-top: 1px';
+        s.background = '#undefined'; s.background = '#undefined2'; s.margin = s.background = undefined; out.push(s.cssText, is.backgroundColor);
+        // What an attribute leaves open is closed once.
+        document.getElementById('p').setAttribute('style', 'background-image: url(a.png');
+        s.left = '1px'; s.left = '2px'; out.push(s.cssText, s.left);
+        out.join('|')";
+    assert_eq!(
+        run(&mut b, source),
+        "\"background: url(data:image/png;base64,AA==); margin-top: 5px; color: red|\
+         background: url(data:image/png;base64,AA==); color: red; margin: 0px|\
+         background: url(data:image/png;base64,AA==); color: red; margin: 1px|\
+         margin: 2px; color: red; margin-top: 9px|margin: 2px; color: blue; margin-top: 9px|\
+         color: blue|color: blue|margin-top: 5px; font-family: A/**/B|border-collapse: collapse; border: 0|\
+         --No: ; --Yes: 3px; width: var(--No, 10px); height: var(--Yes); color: red|true|false,3px|\
+         margin-top: 3px|text-decoration: underline dotted red|transform: translate(10px); color: red|margin: 9px|\
+         transform: scale(2) scale(3)|scale(2) scale(3)|\
+         background-color: red; margin-top: 1px; background: #undefined2|rgb(255, 0, 0)|\
+         background-image: url(a.png); left: 2px|2px\""
+    );
+}
+
+#[test]
+fn a_log_line_never_throws_and_is_only_so_long() {
+    let mut b = page("<html><body>");
+    let source = "var bad = { toString() { throw 1; } }, n = Object.create(null);
+        console.log(n, bad, Symbol('s')); console.count(n); console.error('x'.repeat(50000)); console.time(n); console.timeEnd(n);
+        setTimeout(() => { throw n; }, 0); 'on'";
+    assert_eq!(run(&mut b, source), "\"on\"");
+    b.display_list(800, 600, &input::WindowInput::default());
+    let lines: Vec<String> =
+        b.js.take_console_messages()
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+    assert_eq!(lines[0], "[object Object] [object Object] Symbol(s)");
+    assert_eq!(lines[1], "[object Object]: 1");
+    assert!(lines[2].len() < 10_100 && lines[2].ends_with("(40000 more bytes)"));
+    assert!(lines[3].contains("[object Object]"), "{}", lines[3]);
+}
+
+#[test]
+fn a_file_reader_reads_a_blob() {
+    let mut b = page(
+        "<html><body><script>
+           var out = [], blob = new Blob(['\u{feff}가나'], { type: 'text/x' });
+           function read(how, ...more) { return new Promise(done => {
+             var r = new FileReader(), seen = [r.readyState];
+             r.onload = e => seen.push(e.target === r, r.readyState);
+             r.addEventListener('loadend', e => { done(seen.concat(e.loaded).join(' ')); out.push(r.result); });
+             r[how](blob, ...more); seen.push(r.readyState, r.result); }); }
+           Promise.all([read('readAsText'), read('readAsText', 'utf-8'), read('readAsDataURL'), read('readAsArrayBuffer'), read('readAsBinaryString')])
+             .then(all => { out.push(new Set(all).size, all[0]); });
+           // (Stopped before it began, and not a Blob.)
+           var none = new FileReader(), told = [];
+           none.onabort = none.onload = none.onloadend = e => told.push(e.type);
+           none.readAsText(blob); none.abort(); none.abort();
+           try { none.readAsText('x'); } catch (e) { told.push(e.name); }
+         </script>",
+    );
+    for _ in 0..3 {
+        b.js.drain_pending_jobs();
+    }
+    assert_eq!(
+        run(
+            &mut b,
+            "out[3] = [...new Uint8Array(out[3])].join(' '); out[4] = out[4].length; out.concat(told, none.error.name).join('|')"
+        ),
+        "\"가나|가나|data:text/x;base64,77u/6rCA64KY|239 187 191 234 176 128 235 130 152|9|1|0 1  true 2 9|abort|loadend|TypeError|AbortError\""
+    );
+}
+
+#[test]
+fn a_request_object_sends_its_bytes_as_they_are() {
+    let (port, server) = record_requests(2);
+    let b = page(&format!(
+        "<html><body><script>
+           var bytes = new Uint8Array([0, 255, 128, 10]);
+           var r = new Request('http://127.0.0.1:{port}/log', {{ method: 'POST', body: new Blob([bytes], {{ type: 'x/a' }}) }});
+           fetch(r.clone()); fetch(new Request(r, {{ headers: {{ 'X-Second': '1' }} }}), {{}});
+         </script>"
+    ));
+    for request in server.join().unwrap() {
+        assert_eq!(split_request(&request).1, [0, 255, 128, 10]);
+    }
+    drop(b);
+}
+
+#[test]
+fn a_page_s_own_stream_is_the_body_of_a_response() {
+    let mut b = page(
+        "<html><body><script>var out = [], n = 0;
+           var said = '{\"a\":\"가\"}', bytes = new TextEncoder().encode(said);
+           var source = () => new ReadableStream({ pull(c) {
+             // A character in two halves.
+             if (n++ % 2) { c.enqueue(bytes.slice(7)); c.close(); } else c.enqueue(bytes.slice(0, 7)); } });
+           var r = new Response(source());
+           r.text().then(t => { out.push(t === said, r.bodyUsed);
+             return new Response(source()).json(); }).then(j => { out.push(j.a);
+             return new Response(new ReadableStream({ start(c) { c.enqueue('text'); } })).text();
+           }).catch(e => { out.push(e.name); });
+           var s = new ReadableStream({ start(c) { c.enqueue(bytes); } }), two = [new Response(s), new Response(s)], reader = s.getReader();
+           reader.read(); reader.releaseLock(); out.push(two[0].bodyUsed, two[1].bodyUsed);
+           // (What only looks like bytes fails; it doesn't wait forever.)
+           var fake = 'waits';
+           new Response(new ReadableStream({ start(c) { c.enqueue(Object.create(Uint8Array.prototype)); } })).text().catch(e => { fake = e.name; });
+           // (Nor does what the page did to promises since.)
+           var late = new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('ok')); c.close(); } }));
+           var was = Object.getOwnPropertyDescriptor(Promise.prototype, 'constructor');
+           Object.defineProperty(Promise.prototype, 'constructor', { get() { throw 1; }, configurable: true });
+           try { var text = late.text(); } finally { Object.defineProperty(Promise.prototype, 'constructor', was); }
+           text.then(t => { late = t + text.hasOwnProperty('constructor'); });
+           var taken = source(); taken.getReader();
+           try { new Response(taken); out.push('no'); } catch (e) { out.push(e.name); }
+           // How pages find out that no stream can be sent.
+           var duplex = false, asked = new Request('', { body: new ReadableStream(), method: 'POST', get duplex() { duplex = true; return 'half'; } });
+           out.push(duplex && !asked.headers.has('Content-Type'));
+           var unsent = [];
+           for (var f of [() => fetch(asked.clone()), () => fetch(asked), () => fetch('/', { method: 'POST', body: source() })])
+             f().catch(e => unsent.push(e.name));
+         </script>",
+    );
+    b.js.drain_pending_jobs();
+    assert_eq!(
+        run(&mut b, "out.push(late, fake, ...unsent), out.join()"),
+        "\"true,true,TypeError,false,true,true,가,TypeError,okfalse,TypeError,TypeError,TypeError,TypeError\""
+    );
+}
+
+#[test]
+fn an_xhr_answers_in_the_type_it_was_asked_for() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut asked = [0; 2048];
+            let read = std::io::Read::read(&mut stream, &mut asked).unwrap();
+            let body: &[u8] = match &asked[..read.min(6)] {
+                b"GET /b" => &[0, 255, 65, 10],
+                b"GET /j" => "{\"v\":\"한\"}".as_bytes(),
+                b"GET /m" => "\u{feff}{\"v\":1}".as_bytes(),
+                _ => b"<p>not json</p>",
+            };
+            let kind = match &asked[..read.min(6)] {
+                b"GET /h" => "Text/HTML; charset=utf-8",
+                b"GET /x" => "image/svg+xml",
+                _ => "x/y",
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            std::io::Write::write_all(&mut stream, &[head.as_bytes(), body].concat()).unwrap();
+        }
+    });
+    let mut b = page(&format!(
+        "<html><body><script>
+           var all = [], first = r => r.body.getReader().read().then(x => {{ all.push([...x.value].slice(0, 4).join(' ')); }});
+           for (var path of ['m', 'b', 'j']) fetch('http://127.0.0.1:{port}/' + path).then(r => {{ first(r.clone()); return first(r); }});
+           first(new Response(new Uint8Array([255, 0])));
+         </script>"
+    ));
+    // The stream gives the bytes that came.
+    assert_eq!(
+        run(&mut b, "all.sort().join()"),
+        "\"0 255 65 10,0 255 65 10,123 34 118 34,123 34 118 34,239 187 191 123,239 187 191 123,255 0\""
+    );
+    let source = format!(
+        "var get = (path, type) => {{ var x = new XMLHttpRequest(); x.open('GET', 'http://127.0.0.1:{port}/' + path, false);
+           x.responseType = type; x.responseType = 'nonsense'; x.send(); return x; }};
+         var out = [], x = get('j', 'json');
+         out.push(x.response.v, x.response === x.response, x.responseType);
+         try {{ x.responseText; }} catch (e) {{ out.push(e.name); }}
+         try {{ x.responseType = ''; }} catch (e) {{ out.push(e.name); }}
+         out.push(get('p', 'json').response, get('p', 'text').response, get('p', '').responseText.length);
+         x = get('b', 'arraybuffer').response; out.push(x instanceof ArrayBuffer, [...new Uint8Array(x)].join(' '));
+         out.push([...new Uint8Array(get('j', 'arraybuffer').response)].length);
+         x = get('b', 'blob').response; out.push(x instanceof Blob, x.size, x.type);
+         out.push(get('m', 'json').response.v, get('m', '').responseText.length, get('m', 'arraybuffer').response.byteLength);
+         // (What the page puts in their place is none of its business.)
+         DOMParser.prototype.parseFromString = String.prototype.trim = RegExp.prototype.exec = () => {{ throw 1; }};
+         x = get('h', 'document'); x.getResponseHeader = () => 'x/y'; out.push(x.response !== null);
+         out.push(get('h', 'document').response.querySelector('p').textContent, get('p', 'document').response,
+                  get('x', 'document').response.documentElement.textContent);
+         x = new XMLHttpRequest(); x.onload = () => {{ throw new Error('mine'); }};
+         x.addEventListener('load', () => out.push('still')); x.open('GET', 'http://127.0.0.1:{port}/j', false); x.send();
+         out.join('|')"
+    );
+    assert_eq!(
+        run(&mut b, &source),
+        "\"한|true|json|InvalidStateError|InvalidStateError||<p>not json</p>|15|\
+         true|0 255 65 10|11|true|4|x/y|1|7|10|true|not json||not json|still\""
+    );
+    let lines = b.js.take_console_messages();
+    assert!(lines[0].text.contains("mine"), "{:?}", lines);
+}

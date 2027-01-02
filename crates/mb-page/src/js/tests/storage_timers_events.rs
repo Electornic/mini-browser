@@ -314,3 +314,23 @@ fn duplicate_listener_registration_dedups_per_spec() {
     rt.dispatch_event(nid, "click");
     assert_eq!(rt.execute("fired").unwrap(), "1");
 }
+
+#[test]
+fn late_timers_run_by_when_they_were_due() {
+    let (mut js, clock) = rt_clock("<p>");
+    js.execute(
+        "var out = [], late = (...a) => out.push(a.join());
+         setTimeout(late, 30, 'c'); setTimeout(late, 10, 'a', 1); setTimeout(late, 30, 'd');
+         // (In whole milliseconds.)
+         setTimeout(late, 20.9, 'b'); setTimeout(late, 20.1, 'b2');
+         setTimeout(function () { out.push(this === window); }, 40);
+         var n = setInterval(function (x) { out.push(this === window, x); clearInterval(n); }, 50, 'i');
+         requestAnimationFrame(function () { out.push(this === window); });",
+    )
+    .unwrap();
+    clock.advance(100);
+    js.drain_pending_jobs();
+    js.run_animation_frame_callbacks();
+    let out = js.execute("out.join('|')").unwrap();
+    assert_eq!(out, "\"a,1|b|b2|c|d|true|true|i|true\"");
+}

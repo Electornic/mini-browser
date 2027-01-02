@@ -453,6 +453,105 @@
         value: sendBeacon, writable: true, configurable: true, enumerable: true,
     });
 
+    // What came, for XMLHttpRequest's `responseType`: the bytes of a text, or
+    // those of a byte string.
+    bodySlot.blob = function (bytes, type) { return makeBlob(bytes, normalizeType(type)); };
+    var bytesOf = g.__mb_bytes_of;
+    delete g.__mb_bytes_of;
+    bodySlot.bytes = function (text, byteText) {
+        return byteText === null ? bytesOf(text, false) : bytesOf(byteText, true);
+    };
+
+    // ---- FileReader -------------------------------------------------------
+    // How code older than `blob.text()` reads a Blob. Where there is an XHR
+    // with a `responseType` but no FileReader, whatwg-fetch takes every
+    // answer as an ArrayBuffer and makes a character of each of its bytes.
+    var fileReaders = new WeakMapCtor();  // reader → { state, result, error, run }
+    var targetProto = g.EventTarget.prototype, EventCtor = g.Event;
+    var listen = targetProto.addEventListener, dispatch = targetProto.dispatchEvent;
+    var TextDecoderCtor = TextDecoder, toBase64 = g.btoa;
+    var READER_EVENTS = ['loadstart', 'progress', 'load', 'abort', 'error', 'loadend'];
+    function readerOf(r, what) {
+        var st = apply(weakGet, fileReaders, [r]);
+        if (!st) throw new TypeErrorCtor("Failed to execute '" + what + "' on 'FileReader': Illegal invocation");
+        return st;
+    }
+    function callHandler(event) {
+        var handler = this['on' + event.type];
+        if (typeof handler === 'function') apply(handler, this, [event]);
+    }
+    function FileReader() {
+        newOnly(this, FileReader, 'FileReader');
+        apply(weakSet, fileReaders, [this, { state: 0, result: null, error: null, run: 0 }]);
+        for (var i = 0; i < READER_EVENTS.length; i++) {
+            this['on' + READER_EVENTS[i]] = null;
+            apply(listen, this, [READER_EVENTS[i], callHandler]);
+        }
+    }
+    FileReader.prototype = create(targetProto);
+    defineProperty(FileReader.prototype, 'constructor', { value: FileReader, writable: true, configurable: true });
+    var readerProto = FileReader.prototype;
+    function tell(reader, type, size) {
+        var event = new EventCtor(type);
+        event.lengthComputable = true;
+        event.loaded = event.total = size;
+        apply(dispatch, reader, [event]);
+    }
+    function reads(name, make) {
+        readerProto[name] = function (blob, more) {
+            var reader = this, st = readerOf(this, name);
+            if (!isBlob(blob)) {
+                throw new TypeErrorCtor("Failed to execute '" + name + "' on 'FileReader': parameter 1 is not of type 'Blob'.");
+            }
+            if (st.state === 1) throw domError('InvalidStateError', 'The object is already busy reading Blobs.');
+            var from = blobState(blob, name), run = ++st.run;
+            st.state = 1;
+            st.result = st.error = null;
+            apply(setTimeoutFn, g, [function () {
+                if (st.run !== run) return;
+                tell(reader, 'loadstart', 0);
+                if (st.run !== run) return;
+                var size = from.bytes.length;
+                st.result = make(from, more);
+                if (size) tell(reader, 'progress', size);
+                if (st.run !== run) return;
+                st.state = 2;
+                tell(reader, 'load', size);
+                if (st.state === 2) tell(reader, 'loadend', size);
+            }, 0]);
+        };
+    }
+    reads('readAsArrayBuffer', function (from) { return apply(u8Slice, from.bytes, []).buffer; });
+    reads('readAsBinaryString', function (from) { return byteString(from.bytes); });
+    reads('readAsText', function (from, encoding) {
+        var as = decoder;
+        try { if (encoding !== undefined) as = new TextDecoderCtor(StringCtor(encoding)); } catch (e) {}
+        return apply(decode, as, [from.bytes]);
+    });
+    reads('readAsDataURL', function (from) {
+        return 'data:' + (from.type || 'application/octet-stream') + ';base64,' +
+            apply(toBase64, g, [byteString(from.bytes)]);
+    });
+    readerProto.abort = function () {
+        var st = readerOf(this, 'abort');
+        st.result = null;
+        if (st.state !== 1) return;
+        st.state = 2;
+        st.run++;
+        st.error = domError('AbortError', 'An ongoing operation was aborted.');
+        tell(this, 'abort', 0);
+        if (st.state === 2) tell(this, 'loadend', 0);
+    };
+    getter(readerProto, 'readyState', function () { return readerOf(this, 'readyState').state; });
+    getter(readerProto, 'result', function () { return readerOf(this, 'result').result; });
+    getter(readerProto, 'error', function () { return readerOf(this, 'error').error; });
+    [['EMPTY', 0], ['LOADING', 1], ['DONE', 2]].forEach(function (one) {
+        defineProperty(FileReader, one[0], { value: one[1], enumerable: true });
+        defineProperty(readerProto, one[0], { value: one[1], enumerable: true });
+    });
+    tag(readerProto, 'FileReader');
+    g.FileReader = FileReader;
+
     bodySlot.extract = function (body) {
         if (body !== null && typeof body === 'object' && apply(weakHas, prepared, [body])) {
             return apply(weakGet, prepared, [body]);

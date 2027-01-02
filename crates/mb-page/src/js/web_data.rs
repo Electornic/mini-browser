@@ -12,8 +12,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use rquickjs::{Ctx, Result, convert::List, prelude::Func};
+use rquickjs::{Ctx, Result, TypedArray, convert::List, prelude::Func};
 
+use super::util::Text;
 use crate::dom::{Document, NodeId};
 
 /// `new FormData(form, submitter)`'s checks and entries: (0 ok · 1 `form`
@@ -47,7 +48,7 @@ fn form_data_set(document: &Document, form: u32, submitter: i32) -> (u32, Vec<St
     (0, pairs.into_iter().flat_map(|(n, v)| [n, v]).collect())
 }
 
-pub(super) fn register_web_data(ctx: &Ctx<'_>, dom: Rc<RefCell<Document>>) -> Result<()> {
+pub(super) fn register_web_data<'js>(ctx: &Ctx<'js>, dom: Rc<RefCell<Document>>) -> Result<()> {
     ctx.globals().set(
         "__mb_form_data_set",
         Func::from(
@@ -55,6 +56,17 @@ pub(super) fn register_web_data(ctx: &Ctx<'_>, dom: Rc<RefCell<Document>>) -> Re
                 List(form_data_set(&dom.borrow(), form, submitter))
             },
         ),
+    )?;
+    // A text's bytes, or those of a byte string (a char for each).
+    ctx.globals().set(
+        "__mb_bytes_of",
+        Func::from(|ctx: Ctx<'js>, Text(text): Text, is_bytes: bool| {
+            let bytes: Vec<u8> = match is_bytes {
+                true => text.chars().map(|ch| ch as u8).collect(),
+                false => text.into_bytes(),
+            };
+            TypedArray::new(ctx, bytes)
+        }),
     )?;
     ctx.eval::<(), _>(WEB_DATA_BOOT)?;
     Ok(())

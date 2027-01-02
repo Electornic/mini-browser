@@ -26,26 +26,29 @@
             return [false, new TypeErrorCtor("Failed to execute '" + method + "' on 'Response': body stream already read")];
         }
         b.used = true;
-        return [true, b.text];
+        return [true, b];
     }
+    // `text()` and `json()` of a response or a request.
+    function read(res, method, use) {
+        var t = take(res, method);
+        if (!t[0]) return apply(promiseReject, PromiseCtor, [t[1]]);
+        // (A page's own stream is read to its end first.)
+        if (t[1].source) return slot.readAll(t[1].source, use);
+        try { return apply(promiseResolve, PromiseCtor, [use(t[1].text)]); }
+        catch (err) { return apply(promiseReject, PromiseCtor, [err]); }
+    }
+    function asItIs(text) { return text; }
     var responseProto = {
-        text: function () {
-            var t = take(this, 'text');
-            return t[0] ? apply(promiseResolve, PromiseCtor, [t[1]])
-                        : apply(promiseReject, PromiseCtor, [t[1]]);
-        },
-        json: function () {
-            var t = take(this, 'json');
-            if (!t[0]) return apply(promiseReject, PromiseCtor, [t[1]]);
-            try { return apply(promiseResolve, PromiseCtor, [parseJson(t[1])]); }
-            catch (err) { return apply(promiseReject, PromiseCtor, [err]); }
-        },
+        text: function () { return read(this, 'text', asItIs); },
+        json: function () { return read(this, 'json', parseJson); },
     };
     Object.defineProperty(responseProto, 'bodyUsed', {
         get: function () { return bodyOf(this).used; },
         configurable: true,
     });
-    globalThis.__mb_response_body = { proto: responseProto, of: bodyOf };
+    // (`streams_boot.js` fills in the rest.)
+    var slot = { proto: responseProto, of: bodyOf, isStream: function () { return false; } };
+    globalThis.__mb_response_body = slot;
 
     // `Headers` (compat round 6 2d gave responses read-only headers —
     // velog's Next router reads `res.headers.get('content-type')`; round 7
@@ -225,8 +228,9 @@
     // into bytes.
     var bodySlot = { extract: function (body) { return [String(body), false, 'text/plain;charset=UTF-8']; } };
     globalThis.__mb_body_slot = bodySlot;
+    slot.bytes = function (text, bytes) { return bodySlot.bytes(text, bytes); };
 
-    function makeResponse(ok, status, statusText, url, body, headers) {
+    function makeResponse(ok, status, statusText, url, body, headers, bytes) {
         var res = Object.create(responseProto);
         res.ok = ok;
         res.status = status;
@@ -235,7 +239,7 @@
         res.headers = makeHeaders(headers || []);
         res.type = 'basic';
         res.redirected = false;
-        apply(weakSet, bodies, [res, { text: body, used: false, stream: null, isLocked: null,
+        apply(weakSet, bodies, [res, { text: body, bytes: bytes, used: false, stream: null, isLocked: null,
                                        status: status }]);
         return res;
     }
@@ -262,9 +266,9 @@
     // with no `Request` the loader threw and the code view never asked for
     // its commit cells). `fetch` responses are `Response`s (one prototype).
     // Bodies are text: a binary payload (Blob, buffer) reads back as its
-    // UTF-8 decoding. No `arrayBuffer()` / `blob()` / `formData()` yet, and
-    // a constructed body has no `body` stream (`streams.rs` gives one to
-    // fetch responses only).
+    // UTF-8 decoding, though a `Request` sends it as it was (`sent`) and the
+    // stream of a `Response` gives its bytes (`bytes`, a char for each). No
+    // `arrayBuffer()` / `blob()` / `formData()` yet.
     var objectCreate = Object.create, defineProp = Object.defineProperty;
     var StringCtor = String, RangeErrorCtor = RangeError;
     var strToUpper = String.prototype.toUpperCase;
@@ -280,12 +284,14 @@
     function bytesToText(payload) {
         try { return decodeURIComponent(escape(payload)); } catch (err) { return payload; }
     }
-    // [text, content type | null] of a BodyInit; null body → null.
+    // [text, content type | null, what `extract` gave] of a BodyInit; null
+    // body → null.
     function extractBody(body) {
         if (body == null) return null;
         var e = bodySlot.extract(body);
-        return [e[1] ? bytesToText(e[0]) : e[0], e[2]];
+        return [e[1] ? bytesToText(e[0]) : e[0], e[2], e];
     }
+    function streamError() { return new TypeErrorCtor('A request cannot send a ReadableStream here'); }
     function freshHeaders(init) {
         return init === undefined ? new Headers() : new Headers(init);
     }
@@ -293,17 +299,8 @@
         if (type !== null && !headers.has('content-type')) headers.set('content-type', type);
     }
     function bodyReaders(proto, what) {
-        proto.text = function () {
-            var t = take(this, 'text');
-            return t[0] ? apply(promiseResolve, PromiseCtor, [t[1]])
-                        : apply(promiseReject, PromiseCtor, [t[1]]);
-        };
-        proto.json = function () {
-            var t = take(this, 'json');
-            if (!t[0]) return apply(promiseReject, PromiseCtor, [t[1]]);
-            try { return apply(promiseResolve, PromiseCtor, [parseJson(t[1])]); }
-            catch (err) { return apply(promiseReject, PromiseCtor, [err]); }
-        };
+        proto.text = function () { return read(this, 'text', asItIs); };
+        proto.json = function () { return read(this, 'json', parseJson); };
         defineProp(proto, 'bodyUsed', {
             get: function () { return bodyOf(this).used; }, configurable: true,
         });
@@ -325,7 +322,8 @@
                 ') is outside the range [200, 599].');
         }
         var headers = freshHeaders(init.headers);
-        var b = extractBody(body);
+        var source = slot.isStream(body) ? body : null;
+        var b = source ? ['', null] : extractBody(body);
         if (b !== null && (status === 204 || status === 205 || status === 304)) {
             throw new TypeErrorCtor("Failed to construct 'Response': Response with null body status cannot have body");
         }
@@ -337,8 +335,11 @@
         this.headers = headers;
         this.type = 'default';
         this.redirected = false;
-        apply(weakSet, bodies, [this, { text: b === null ? '' : b[0], used: false, stream: null,
-                                        isLocked: null, status: status }]);
+        var state = { text: b === null ? '' : b[0], bytes: b !== null && b[2] && b[2][1] ? b[2][0] : null,
+                      used: false, stream: source, isLocked: null,
+                      status: status, source: source };
+        if (source) slot.adopt(source, state);
+        apply(weakSet, bodies, [this, state]);
     }
     Response.prototype = responseProto;
     defineProp(responseProto, 'constructor', { value: Response, writable: true, configurable: true });
@@ -346,6 +347,7 @@
     responseProto.clone = function () {
         var b = bodyOf(this);
         if (b.used) throw new TypeErrorCtor("Failed to execute 'clone' on 'Response': Response body is already used");
+        if (b.source) throw new TypeErrorCtor("Failed to execute 'clone' on 'Response': a body that is a page's ReadableStream cannot be cloned here");
         var copy = objectCreate(responseProto);
         copy.ok = this.ok; copy.status = this.status; copy.statusText = this.statusText;
         copy.url = this.url; copy.type = this.type; copy.redirected = this.redirected;
@@ -358,7 +360,7 @@
             apply(weakSet, states, [h, { list: list, immutable: hs.immutable }]);
             copy.headers = h;
         }
-        apply(weakSet, bodies, [copy, { text: b.text, used: false, stream: null, isLocked: null,
+        apply(weakSet, bodies, [copy, { text: b.text, bytes: b.bytes, used: false, stream: null, isLocked: null,
                                         status: b.status }]);
         return copy;
     };
@@ -404,6 +406,8 @@
             method: from ? from.method : 'GET',
             headers: null,
             body: from ? from.body : null,
+            sent: from ? from.sent : null,
+            stream: from ? from.stream : false,
             signal: init.signal !== undefined ? init.signal : from ? from.signal : null,
             credentials: StringCtor(init.credentials || (from ? from.credentials : 'same-origin')),
             mode: StringCtor(init.mode || (from ? from.mode : 'cors')),
@@ -425,6 +429,10 @@
         if (init.body !== undefined) {
             var b = extractBody(init.body);
             st.body = b === null ? null : b[0];
+            st.sent = b === null ? null : b[2];
+            // (Made as in a browser that sends no streams, whose text it is:
+            // pages look at its type to find out. Only sending it fails.)
+            st.stream = slot.isStream(init.body);
             if (b !== null) setDefaultType(st.headers, b[1]);
         }
         if (st.body !== null && (st.method === 'GET' || st.method === 'HEAD')) {
@@ -465,9 +473,8 @@
     globalThis.Request = Request;
 
     globalThis.fetch = function (url, init) {
-        var method = 'GET';
-        var headers_flat = [];
-        var body = '', binary = false, contentType = null;
+        // What a `Request` sends: as it was, not as text reads it.
+        var sent = null;
         // `fetch(request, init)`: the request's parts, `init` over them.
         if (url instanceof Request && apply(weakHas, requests, [url])) {
             var req;
@@ -477,6 +484,8 @@
             init = { method: rs.method, headers: rs.headers, signal: rs.signal,
                      body: rs.body === null ? undefined : rs.body };
             url = rs.url;
+            sent = rs.sent;
+            if (rs.stream) return Promise.reject(streamError());
         }
         var method = 'GET';
         var headers_flat = [];
@@ -496,7 +505,8 @@
                     for (var i = 0; i < l.length; i++) apply(arrPush, headers_flat, [l[i][0], l[i][1]]);
                 }
                 if (init.body != null) {
-                    var e = bodySlot.extract(init.body);
+                    if (slot.isStream(init.body)) throw streamError();
+                    var e = sent || bodySlot.extract(init.body);
                     body = e[0]; binary = e[1]; contentType = e[2];
                 }
             } catch (err) {
@@ -524,7 +534,7 @@
                     if (settled) return;
                     settled = true;
                     if (error) reject(new TypeErrorCtor('fetch: network error: ' + error));
-                    else resolve(makeResponse(t[0], t[1], t[2], t[3], t[4], t[5]));
+                    else resolve(makeResponse(t[0], t[1], t[2], t[3], t[4], t[5], t[6]));
                 });
             if (signal != null && typeof signal.addEventListener === 'function') {
                 signal.addEventListener('abort', function () {

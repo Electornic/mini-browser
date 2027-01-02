@@ -924,7 +924,9 @@ pub(super) fn register_element_hooks(
                     .element_data_mut(NodeId::from_raw(id))
                     .ok_or_else(|| stale_node(&ctx))?;
                 let current = elem.attributes.get("style").cloned().unwrap_or_default();
-                let updated = style_set(&current, &prop, &value);
+                let Some(updated) = style_set(&current, &prop, &value) else {
+                    return Ok(());
+                };
                 let old = elem.attributes.insert("style".into(), updated.clone());
                 touch_if_changed(
                     &mut document,
@@ -1488,21 +1490,32 @@ fn walk_descendant_matches(
 // Parse an inline `style` attribute into ordered (property, value) pairs.
 // Property names are lowercased; empty / malformed chunks are dropped.
 fn parse_style_decls(s: &str) -> Vec<(String, String)> {
-    s.split(';')
+    css::declaration_texts(s)
+        .into_iter()
         .filter_map(|chunk| {
             let chunk = chunk.trim();
             if chunk.is_empty() {
                 return None;
             }
             let (k, v) = chunk.split_once(':')?;
-            let k = k.trim().to_ascii_lowercase();
+            let k = property_name(k.trim());
             let v = v.trim().to_string();
-            if k.is_empty() || v.is_empty() {
+            // (A custom property may be empty: `var()` tells it from none.)
+            if k.is_empty() || v.is_empty() && !k.starts_with("--") {
                 return None;
             }
             Some((k, v))
         })
         .collect()
+}
+
+/// The one name of a property, whichever of its aliases in whatever case it
+/// was written as. A custom one's is as it is written.
+fn property_name(name: &str) -> String {
+    if name.starts_with("--") {
+        return name.to_string();
+    }
+    css::properties::unprefixed(&name.to_ascii_lowercase()).to_string()
 }
 
 fn serialize_style_decls(decls: &[(String, String)]) -> String {
@@ -1514,7 +1527,7 @@ fn serialize_style_decls(decls: &[(String, String)]) -> String {
 }
 
 fn style_get(style_attr: &str, prop: &str) -> String {
-    let prop = prop.to_ascii_lowercase();
+    let prop = property_name(prop);
     parse_style_decls(style_attr)
         .into_iter()
         .find(|(k, _)| *k == prop)
@@ -1523,19 +1536,37 @@ fn style_get(style_attr: &str, prop: &str) -> String {
 }
 
 // Upsert `prop` = `value`, or delete it when `value` is empty, then
-// reserialize. Insertion order is preserved for stable round-trips.
-fn style_set(style_attr: &str, prop: &str, value: &str) -> String {
-    let prop = prop.to_ascii_lowercase();
-    let value = value.trim();
+// reserialize. Insertion order is preserved for stable round-trips, as long
+// as no later declaration is for the same property: a shorthand and what it
+// is short for are. Those that `prop` is all of go with it. None if nothing
+// changes: `value` is more than one declaration's, or is none that the
+// shorthand takes. Where the engine can't tell, what was there stays below
+// it, as a browser that refuses it has it.
+fn style_set(style_attr: &str, prop: &str, value: &str) -> Option<String> {
+    let prop = property_name(prop);
+    let removes = value.trim().is_empty();
+    let value = css::one_value(value)?;
+    let replaces = match css::is_shorthand_value(&prop, &value) {
+        _ if removes => true,
+        Some(false) => return None,
+        fits => fits.is_some(),
+    };
     let mut decls = parse_style_decls(style_attr);
-    if value.is_empty() {
-        decls.retain(|(k, _)| *k != prop);
-    } else if let Some(slot) = decls.iter_mut().find(|(k, _)| *k == prop) {
-        slot.1 = value.to_string();
-    } else {
-        decls.push((prop, value.to_string()));
+    let at = decls.iter().position(|(k, _)| *k == prop);
+    let is_last = |at: &usize| {
+        let mut later = decls.iter().skip(at + 1);
+        !later.any(|(k, _)| css::sets_some_of(&prop, k))
+    };
+    match at.filter(is_last) {
+        Some(at) if !removes => decls[at].1 = value,
+        _ => {
+            decls.retain(|(k, _)| *k != prop && !(replaces && css::sets_all_of(&prop, k)));
+            if !removes {
+                decls.push((prop, value));
+            }
+        }
     }
-    serialize_style_decls(&decls)
+    Some(serialize_style_decls(&decls))
 }
 
 /// `id`'s children as HTML — a `<template>`'s are its content's (HTML

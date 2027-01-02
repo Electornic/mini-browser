@@ -31,6 +31,22 @@ pub struct ConsoleMessage {
 /// buffer without bound between two agent observations.
 const MAX_BUFFERED: usize = 200;
 
+/// The same for the length of one: a page that logs all it has doesn't fill
+/// the memory with it, or what the agent reads.
+const MAX_TEXT: usize = 10_000;
+
+/// `text`, cut to [`MAX_TEXT`] with a note of what is gone (for which there
+/// is room, so that one cut already stays as it is).
+fn cut(mut text: String) -> String {
+    if text.len() > MAX_TEXT + 100 {
+        let end = text.floor_char_boundary(MAX_TEXT);
+        let gone = text.len() - end;
+        text.truncate(end);
+        text.push_str(&format!("… ({gone} more bytes)"));
+    }
+    text
+}
+
 pub(super) type ConsoleBuffer = Rc<RefCell<Vec<ConsoleMessage>>>;
 
 /// Script label (`EvalOptions::filename`) → source text; see `JsRuntime::sources`.
@@ -41,12 +57,16 @@ pub(super) fn push(buffer: &ConsoleBuffer, level: &'static str, text: String) {
     if buf.len() >= MAX_BUFFERED {
         buf.remove(0);
     }
-    buf.push(ConsoleMessage { level, text });
+    buf.push(ConsoleMessage {
+        level,
+        text: cut(text),
+    });
 }
 
 fn sink(buffer: &ConsoleBuffer, level: &'static str) -> impl Fn(Text) + 'static {
     let buffer = buffer.clone();
     move |Text(s): Text| {
+        let s = cut(s);
         page_log!("[console.{level}] {s}");
         push(&buffer, level, s);
     }
@@ -68,7 +88,7 @@ fn error_reporter(
                 sources.get(url).map(|s| &**s)
             })
         };
-        let text = format!("Uncaught in {place}: {line}");
+        let text = cut(format!("Uncaught in {place}: {line}"));
         page_log!("[console.error] {text}");
         // Round 6 P2: a failed inline dynamic script is reported by its JS
         // caller after its run ended; everything else while it runs (a
