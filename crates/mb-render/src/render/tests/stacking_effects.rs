@@ -503,5 +503,12 @@ fn a_row_that_is_moved_or_see_through_takes_its_cells_along() {
         text("position: relative; top: 50% } table { height: 100px"),
         (x, y + 50.0, a)
     );
+    // (As wide as it got: its columns need more than it says.)
+    let wider = "} table { width: 100px; border-spacing: 0 } td { min-width: 200px; padding: 0 ";
+    let (x, y, _) = text(wider);
+    assert_eq!(
+        text(&format!("position: relative; left: 50% {wider}")),
+        (x + 100.0, y, a)
+    );
     assert!(text("opacity: 0.5").2 < a);
 }
