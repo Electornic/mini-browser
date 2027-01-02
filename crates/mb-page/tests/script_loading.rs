@@ -1978,6 +1978,28 @@ fn a_window_does_not_stand_still_for_what_a_module_imports() {
 }
 
 #[test]
+fn a_module_does_not_wait_for_an_import_in_a_comment() {
+    let (port, seen, _release) = serve_gated(
+        &[
+            ("/b.js", JS, "log.push('b');"),
+            (
+                "/page.html",
+                HTML,
+                "<html><body><script>var log = [];\
+                 document.addEventListener('DOMContentLoaded', function () { log.push('dcl'); });\
+                 </script><script type=module>import './b.js'; // import './slow.js'\n\
+                 log.push(\"import './slow.js'\".length);</script></body></html>",
+            ),
+        ],
+        "/slow.js",
+    );
+    let mut browser = window_navigated(port, "/page.html");
+    frames_until(&mut browser, |b| log_of(b).contains("dcl"));
+    assert_eq!(log_of(&mut browser), "\"b 18 dcl\"");
+    assert_eq!(fetches(&seen, "/b.js"), 1);
+}
+
+#[test]
 fn a_window_does_not_stand_still_for_an_inserted_module() {
     let (port, seen, release) = serve_gated(
         &[
@@ -2036,6 +2058,38 @@ fn a_window_does_not_stand_still_for_an_inserted_sheet() {
     assert_eq!(log_of(&mut browser), "\"sheet:/new.css load\"");
     let width = "document.querySelector('p').offsetWidth";
     assert_eq!(run(&mut browser, width), "20");
+}
+
+#[test]
+fn a_link_that_goes_back_to_its_sheet_keeps_it() {
+    // (The one it asked for in between came later and took its place.)
+    for back in ["l.href = '/a.css'; ''", "l.removeAttribute('href'); ''"] {
+        let (port, seen, release) = serve_gated(
+            &[
+                ("/a.css", CSS, "p { width: 10px }"),
+                ("/slow.css", CSS, "p { width: 20px }"),
+                (
+                    "/page.html",
+                    HTML,
+                    "<html><head><link id=l rel=stylesheet href=/a.css></head>\
+                     <body><p>x</p><script>var l = document.getElementById('l');</script>\
+                     </body></html>",
+                ),
+            ],
+            "/slow.css",
+        );
+        let mut browser = window_navigated(port, "/page.html");
+        run(&mut browser, "l.href = '/slow.css'; ''");
+        frames_until(&mut browser, |_| fetches(&seen, "/slow.css") == 1);
+        run(&mut browser, back);
+        release.send(()).unwrap();
+        for _ in 0..20 {
+            frame(&mut browser);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let width = "document.querySelector('p').offsetWidth";
+        assert_ne!(run(&mut browser, width), "20", "{back}");
+    }
 }
 
 #[test]

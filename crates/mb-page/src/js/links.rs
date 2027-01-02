@@ -44,9 +44,23 @@ pub(crate) struct LinkSheet {
 /// A dynamic link fetch waiting for its task.
 pub(super) struct LinkTask {
     pub(super) node: NodeId,
+    /// The `href` it is for.
+    pub(super) href: String,
     pub(super) url: String,
     /// `None` = the fetch failed: `error`.
     pub(super) css: Body,
+}
+
+impl LinkTask {
+    /// Whether its link still has the `href` it is for (it may have gone
+    /// back to the one before, or have none now).
+    pub(super) fn is_wanted(&self, document: &Document) -> bool {
+        let attributes = document.element_data(self.node).map(|it| &it.attributes);
+        attributes.is_some_and(|it| {
+            is_stylesheet_rel(it.get("rel"))
+                && it.get("href").is_some_and(|href| href.trim() == self.href)
+        })
+    }
 }
 
 #[derive(Default)]
@@ -113,6 +127,11 @@ impl LinkSheets {
     pub(super) fn push_task(&mut self, task: LinkTask) {
         self.tasks.retain(|before| before.node != task.node);
         self.tasks.push_back(task);
+    }
+
+    /// Forget the fetches their link no longer wants.
+    pub(super) fn forget_unwanted(&mut self, document: &Document) {
+        self.tasks.retain(|task| task.is_wanted(document));
     }
 
     /// The fetches so far, or, not to wait for any, those that are in.

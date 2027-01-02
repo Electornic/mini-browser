@@ -486,9 +486,12 @@ fn prepare_link(env: &Env, id: NodeId) -> i32 {
         Ok(url) => Body::fetch(url, "[css]", net::load_css, env.wake.clone()),
         Err(_) => Body::Ready(None),
     };
-    env.links
-        .borrow_mut()
-        .push_task(LinkTask { node: id, url, css });
+    env.links.borrow_mut().push_task(LinkTask {
+        node: id,
+        href,
+        url,
+        css,
+    });
     STARTED
 }
 

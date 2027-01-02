@@ -85,7 +85,8 @@ pub(crate) struct ModuleHost {
     inflight: HashMap<String, Download>,
     /// URLs loaded or started already (no second prefetch).
     seen: HashSet<String>,
-    /// The http(s) modules each one read so far imports (static imports).
+    /// The http(s) modules each one read so far imports (static imports):
+    /// what its run waits for.
     imports: HashMap<String, Vec<String>>,
     /// Rung for each download that is over.
     wake: WakeSlot,
@@ -188,7 +189,7 @@ impl ModuleHost {
         source: &str,
         imports: &mut Vec<String>,
     ) {
-        for specifier in static_import_specifiers(source) {
+        for (specifier, is_sure) in static_import_specifiers(source) {
             if self.seen.len() >= MAX_PREFETCHES {
                 return;
             }
@@ -207,7 +208,9 @@ impl ModuleHost {
             if !(url.starts_with("http://") || url.starts_with("https://")) {
                 continue;
             }
-            imports.push(url.clone());
+            if is_sure {
+                imports.push(url.clone());
+            }
             if self.prefetched.contains_key(&url) || !self.seen.insert(url.clone()) {
                 continue;
             }
@@ -515,8 +518,9 @@ impl Loader for HostLoader {
 /// and `export … from "x"` statements, found by a light scan (no parse):
 /// the keyword, then only import-clause characters (names, `{ } , *`,
 /// spaces) up to a quote, with `from` right before it (or nothing, for a
-/// bare `import "x"`). `import(` and `import.meta` are not imports.
-fn static_import_specifiers(source: &str) -> Vec<String> {
+/// bare `import "x"`). `import(` and `import.meta` are not imports. `false`
+/// beside one that stands in a comment or a text (see [`in_code`]).
+fn static_import_specifiers(source: &str) -> Vec<(String, bool)> {
     let bytes = source.as_bytes();
     let is_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
     let mut found = Vec::new();
@@ -562,14 +566,127 @@ fn static_import_specifiers(source: &str) -> Vec<String> {
         };
         let specifier = &source[i + 1..i + 1 + len];
         if !specifier.is_empty() && !specifier.contains('\n') {
-            found.push(specifier.to_string());
+            found.push((specifier.to_string(), start));
         }
         at = i + 1 + len;
         if found.len() >= 256 {
             break;
         }
     }
-    found
+    let starts: Vec<usize> = found.iter().map(|(_, start)| *start).collect();
+    let sure = in_code(bytes, &starts);
+    let specifiers = found.into_iter().map(|(specifier, _)| specifier);
+    specifiers.zip(sure).collect()
+}
+
+/// Which of `places` (ascending) of a script's text are code, and not in a
+/// comment, a string, a template or a regular expression. Whether a `/`
+/// starts one of those last is told from what comes before it, which is a
+/// guess after a `)` or a `}`.
+fn in_code(bytes: &[u8], places: &[usize]) -> Vec<bool> {
+    // The end of a text that starts at `at`, past its `quote`.
+    let skip = |mut at: usize, quote: u8, one_line: bool| {
+        let mut in_class = false;
+        while let Some(&b) = bytes.get(at) {
+            at += 1;
+            match b {
+                b'\\' => at += 1,
+                b'\n' if one_line => break,
+                b'[' if quote == b'/' => in_class = true,
+                b']' => in_class = false,
+                _ if b == quote && !in_class => break,
+                b'$' if quote == b'`' && bytes.get(at) == Some(&b'{') => break,
+                _ => {}
+            }
+        }
+        at
+    };
+    // Past a template's text, or past the `${` in it (`false`).
+    let template = |at: usize, braces: &mut Vec<bool>| {
+        let end = skip(at, b'`', false);
+        let is_hole = bytes.get(end) == Some(&b'{') && bytes[end - 1] == b'$';
+        braces.extend(is_hole.then_some(true));
+        (end + usize::from(is_hole), !is_hole)
+    };
+    let is_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80;
+    let mut answers = Vec::with_capacity(places.len());
+    // Each open `{`: whether it is a template's `${`.
+    let mut braces: Vec<bool> = Vec::new();
+    // Whether a value ended last, so that a `/` divides it.
+    let mut after_value = false;
+    let mut at = 0;
+    while answers.len() < places.len() {
+        let Some(&b) = bytes.get(at) else {
+            answers.resize(places.len(), false);
+            break;
+        };
+        // Code from here on, as far as `at` gets by the end of this turn
+        // for a word; a text only starts here.
+        let start = at;
+        at += 1;
+        let is_word = is_name(b);
+        match b {
+            b'/' if bytes.get(at) == Some(&b'/') => {
+                while bytes.get(at).is_some_and(|&b| b != b'\n') {
+                    at += 1;
+                }
+            }
+            b'/' if bytes.get(at) == Some(&b'*') => {
+                at += 1;
+                while at < bytes.len() && !bytes[at..].starts_with(b"*/") {
+                    at += 1;
+                }
+                at += 2;
+            }
+            b'/' if !after_value => {
+                at = skip(at, b'/', true);
+                after_value = true;
+            }
+            b'"' | b'\'' => {
+                at = skip(at, b, true);
+                after_value = true;
+            }
+            b'`' => {
+                (at, after_value) = template(at, &mut braces);
+            }
+            b'{' => {
+                braces.push(false);
+                after_value = false;
+            }
+            b'}' if braces.pop() == Some(true) => {
+                (at, after_value) = template(at, &mut braces);
+            }
+            b')' | b']' => after_value = true,
+            _ if is_word => {
+                while bytes.get(at).is_some_and(|&b| is_name(b)) {
+                    at += 1;
+                }
+                after_value = !matches!(
+                    &bytes[start..at],
+                    b"return"
+                        | b"typeof"
+                        | b"case"
+                        | b"in"
+                        | b"of"
+                        | b"delete"
+                        | b"void"
+                        | b"new"
+                        | b"do"
+                        | b"else"
+                        | b"throw"
+                        | b"await"
+                        | b"yield"
+                        | b"instanceof"
+                );
+            }
+            _ if b.is_ascii_whitespace() => {}
+            _ => after_value = false,
+        }
+        while places.get(answers.len()).is_some_and(|&place| place < at) {
+            answers.push(is_word && places[answers.len()] == start);
+        }
+    }
+    answers
 }
 
 /// Compile `source` as the module `name` with `import.meta.url` =
@@ -658,6 +775,33 @@ unsafe extern "C" fn compile_pending(
 mod tests {
     use super::static_import_specifiers;
 
+    /// The ones a run waits for.
+    fn sure(source: &str) -> Vec<String> {
+        let found = static_import_specifiers(source);
+        let sure = found.into_iter().filter(|(_, is_sure)| *is_sure);
+        sure.map(|(specifier, _)| specifier).collect()
+    }
+
+    #[test]
+    fn an_import_in_a_comment_or_a_text_is_a_guess() {
+        let source = r#"
+            // import './comment.js'
+            /* import './block.js'; */
+            import './a.js'; // it's
+            const text = "import './text.js'", other = 'it\'s import "./other.js"';
+            const long = `import './template.js' ${ f({ a: `import './inner.js'` }) } import './rest.js'`;
+            const half = w / 2; const re = /['"`/]import '.\/re.js'/g.test(x) / 2;
+            if (x) return /'/;
+            export * from './b.js';
+        "#;
+        assert_eq!(sure(source), ["./a.js", "./b.js"]);
+        // (Each may still be fetched ahead.)
+        assert!(static_import_specifiers(source).len() > 5);
+        for cut in 0..source.len() {
+            static_import_specifiers(&source[..cut]);
+        }
+    }
+
     #[test]
     fn the_import_scan_finds_static_imports_only() {
         let source = "import a from './a.js';import{b as c,d}from\"./b.js\";import'./side.js';\
@@ -666,7 +810,7 @@ mod tests {
                       x.import('./prop.js'); export const s = './not.js'; reimport('./no.js');\
                       const from = 1; import g, { h } from 'https://cdn.example/g.js';";
         assert_eq!(
-            static_import_specifiers(source),
+            sure(source),
             [
                 "./a.js",
                 "./b.js",
@@ -684,9 +828,9 @@ mod tests {
         // (A script with a long text of words in it took seconds.)
         let source = format!("`{}` ; import x from './x.js'", "import ".repeat(100_000));
         let started = std::time::Instant::now();
-        assert_eq!(static_import_specifiers(&source), ["./x.js"]);
+        assert_eq!(sure(&source), ["./x.js"]);
         assert!(started.elapsed().as_secs() < 2, "{:?}", started.elapsed());
         let source = "import a import b from './b.js'; import import './c.js'";
-        assert_eq!(static_import_specifiers(source), ["./b.js", "./c.js"]);
+        assert_eq!(sure(source), ["./b.js", "./c.js"]);
     }
 }

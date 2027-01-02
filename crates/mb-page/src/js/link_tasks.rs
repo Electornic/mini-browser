@@ -8,11 +8,18 @@ impl JsRuntime {
     /// [`Self::drain_pending_jobs`] loop, never from inside a JS call.
     pub(super) fn run_link_tasks(&mut self) -> bool {
         let waits = self.waits_until().is_some();
-        let tasks = self.link_sheets.borrow_mut().take_tasks(waits);
+        let mut link_sheets = self.link_sheets.borrow_mut();
+        link_sheets.forget_unwanted(&self.dom.borrow());
+        let tasks = link_sheets.take_tasks(waits);
+        drop(link_sheets);
         if tasks.is_empty() {
             return false;
         }
         for task in tasks {
+            // (The `load` of one before may have changed it.)
+            if !task.is_wanted(&self.dom.borrow()) {
+                continue;
+            }
             let css = task.css.wait(&self.console);
             let ok = css.is_some();
             if let Some(css) = css {
