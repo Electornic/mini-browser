@@ -1330,6 +1330,31 @@ fn random_frames_under_arguments_with_combinators_match_a_whole_pass() {
 }
 
 #[test]
+fn the_root_font_size_substitutes_custom_properties_only_to_read_one() {
+    // (A design system's hundreds on `:root`. #119 had every pass substitute
+    // them all once more for the one number, a pass for one node too.)
+    let tokens: String = (0..300)
+        .map(|i| format!("--t{i}: calc({i}px + var(--base, 1px));"))
+        .collect();
+    for (size, for_it) in [
+        ("", 0),
+        ("font-size: 62.5%", 0),
+        ("font-size: var(--t7)", 300),
+    ] {
+        let css = format!(":root {{ {tokens} {size} }} .on {{ width: 2rem; height: var(--t9) }}");
+        let mut page = Page::new("<html><body><p id=\"p\">x</p></body></html>", &css);
+        page.class("p", "on");
+        let before = crate::style::variables::SUBSTITUTED.with(|n| n.get());
+        let outcome = page.frame();
+        assert!(outcome.is_partial(), "{size}: {outcome:?}");
+        let substituted = crate::style::variables::SUBSTITUTED.with(|n| n.get()) - before;
+        // The partial pass, then the whole one `frame` checks it against —
+        // which does style the root.
+        assert_eq!(substituted, for_it + (for_it + 300), "{size}");
+    }
+}
+
+#[test]
 fn what_a_partial_pass_keeps_is_shared_with_the_last_one() {
     let mut page = Page::new(
         "<html><body><div id=a><p>x</p></div><div id=b><p>y</p></div></body></html>",

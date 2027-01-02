@@ -31,7 +31,7 @@
 ### `calc()` 와 뷰포트 단위 (호환성 3차 5a)
 - 수학 함수는 `css/calc.rs` 가 `Value::Calc(Box<Calc>)` 로 파싱한다 — 선형 부분은 `CalcSum`(단위마다 계수, `*`·`/` 는 파싱 때 접힘), `min`/`max` 만 노드(`clamp` = `max(a, min(b, c))`). 단위 하나면 `Length`, 단위 없으면 `Number`. 무효(길이×길이·0 나누기·숫자+길이·비유한·`+`/`-` 공백 없음·중첩 32 초과)는 선언 버림. `Calc` 는 값 종류가 `Length` 인 속성에서만 받는다 — 새 단축 파서는 `parse_length_or_number`/`peek_starts_length` 를 쓰면 calc 가 따라온다. 길이를 px 로만 읽는 파서(그림자 `parse_length_token`)는 뷰포트 단위·calc 를 받지 말 것.
 - 뷰포트 단위(`Unit::Vw/Vh/Vmin/Vmax`, `d/s/l`·`vi/vb` 철자는 `calc::length_unit` 한 곳)와 calc 의 em/rem/vw/vh 는 **스타일 패스**가 px 로 접는다(`Cascade::viewport`). 스타일 뒤 `Calc` 는 `%` 가 있을 때만 남는다(`px + %`) — `font-size`·`line-height` 는 완전히 px(`%`·em = 부모 / 자기 글꼴). 레이아웃은 `length_like(노드, 이름)`(`Px`/`Percent`/`Calc`, `resolve(기준)`·`has_percent`)로 읽는다 — **"폭이 있나" 를 `matches!(…, Value::Length(..))` 로 판정하지 말 것**(calc 를 auto 로 읽는다).
-- **루트 제 `font-size` 의 `rem` 은 처음 값(16px)이다.** 나머지 모든 `rem` 은 그것이 계산된 값이다. `PassSetup::run` 은 루트의 `font-size` 와 `--*` 만 남겨 `computed_values` 로 구한다 — 따로 셈하면 `var()` 를 못 풀고 `1.25rem` 이 두 번 곱해진다(2027-01-02 전수 점검 D5).
+- **루트 제 `font-size` 의 `rem` 은 처음 값(16px)이다.** 나머지 모든 `rem` 은 그것이 계산된 값이다. `PassSetup::run` 은 루트의 `font-size` 와 `--*` 만 남겨 `computed_values` 로 구한다 — 따로 셈하면 `var()` 를 못 풀고 `1.25rem` 이 두 번 곱해진다(2027-01-02 전수 점검 D5). 이 셈은 **노드 하나만 다시 맞추는 패스도 매번** 지나므로 `--*` 는 글자 크기에 `var()` 가 있을 때만 푼다(그때는 모두 — 필요한 것만 골라 풀면 순환이 있을 때 루트의 진짜 스타일과 값이 갈린다). 늘 풀던 것이 `:root` 에 변수가 많은 사이트에서 프레임마다 0.5~1 ms 였다.
 - taffy 브릿지는 `Dimension::calc` 를 만들지 않는다(`TaffyTree` 는 0 으로 푼다 — 5s). 상자 속성에 `Calc` 가 있는 노드와 **그런 자식을 가진 노드**는 고유가 아니다(`has_calc_box_property`) — 레거시가 맞는 기준으로 푼다.
 
 ### 그리드 트랙 목록 (호환성 3차 5b)
