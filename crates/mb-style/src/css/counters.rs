@@ -184,7 +184,10 @@ pub(super) fn parse_list_style_shorthand<'i>(
                 }
                 input.reset(&state);
                 let value = super::parse::parse_value(input)?;
-                if !matches!(value, Value::ImageUrl(_) | Value::Gradient(_)) {
+                if !matches!(
+                    value,
+                    Value::ImageUrl(_) | Value::Gradient(_) | Value::Relative(_)
+                ) {
                     return Err(invalid(pos));
                 }
                 image = Some(value);

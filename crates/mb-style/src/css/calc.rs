@@ -96,6 +96,20 @@ impl CalcSum {
         }
     }
 
+    /// No part that an element's font or the viewport decides.
+    pub(super) fn is_plain(&self) -> bool {
+        let Self {
+            em,
+            rem,
+            vw,
+            vh,
+            vmin,
+            vmax,
+            ..
+        } = *self;
+        [em, rem, vw, vh, vmin, vmax].iter().all(|v| *v == 0.0)
+    }
+
     fn is_finite(&self) -> bool {
         self.fields().iter().all(|v| v.is_finite())
     }

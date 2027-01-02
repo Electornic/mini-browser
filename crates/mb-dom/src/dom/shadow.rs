@@ -64,6 +64,11 @@ impl Document {
         !self.shadow_roots.is_empty()
     }
 
+    /// Every shadow root of the document, in no order.
+    pub fn shadow_root_ids(&self) -> impl Iterator<Item = NodeId> {
+        self.shadow_roots.values().map(|shadow| shadow.root)
+    }
+
     /// The parent across a shadow boundary: the DOM parent, else — for a
     /// shadow root — its host (DOM "shadow-including" ancestry). What
     /// connectedness, depth and `lang` inheritance follow.

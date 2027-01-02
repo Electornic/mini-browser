@@ -6,12 +6,11 @@
 
 use cssparser::{Parser as CssParser, Token};
 
+use super::calc::Calc;
 use super::error::{convert_basic_error_at, token_error};
-use super::parse::{parse_color_value, parse_length_or_number};
-use super::{
-    ColorStop, Gradient, GradientCenter, GradientDirection, GradientKind, ParseError, StopPosition,
-    Unit, Value,
-};
+use super::parse::parse_length_or_number;
+use super::relative::{Relative, StopParts, parse_color_part, parse_length_part};
+use super::{GradientCenter, GradientDirection, GradientKind, ParseError, Unit, Value};
 
 pub(super) fn parse_linear_gradient<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseError> {
     input.skip_whitespace();
@@ -26,10 +25,7 @@ pub(super) fn parse_linear_gradient<'i>(input: &mut CssParser<'i>) -> Result<Val
         GradientDirection::ToBottom
     };
     let stops = parse_gradient_stops(input, "linear-gradient")?;
-    Ok(Value::Gradient(Gradient {
-        kind: GradientKind::Linear(direction),
-        stops,
-    }))
+    Ok(Relative::Gradient(GradientKind::Linear(direction), stops).into_value())
 }
 
 /// `<angle> | to <side> [<side>]`.
@@ -100,10 +96,7 @@ pub(super) fn parse_radial_gradient<'i>(input: &mut CssParser<'i>) -> Result<Val
         Err(_) => GradientCenter::CENTER,
     };
     let stops = parse_gradient_stops(input, "radial-gradient")?;
-    Ok(Value::Gradient(Gradient {
-        kind: GradientKind::Radial { at },
-        stops,
-    }))
+    Ok(Relative::Gradient(GradientKind::Radial { at }, stops).into_value())
 }
 
 /// `[<shape> || <size>]? [at <position>]?` before the first comma — at
@@ -221,7 +214,7 @@ fn parse_center<'i>(input: &mut CssParser<'i>) -> Result<GradientCenter, ParseEr
 fn parse_gradient_stops<'i>(
     input: &mut CssParser<'i>,
     label: &str,
-) -> Result<Vec<ColorStop>, ParseError> {
+) -> Result<Vec<StopParts>, ParseError> {
     let mut stops = Vec::new();
     loop {
         input.skip_whitespace();
@@ -266,21 +259,13 @@ fn parse_gradient_stops<'i>(
 }
 
 /// A colour and up to two positions (`red 10% 20%` = two stops).
-fn parse_color_stop<'i>(input: &mut CssParser<'i>) -> Result<Vec<ColorStop>, ParseError> {
-    let color = match parse_color_value(input)? {
-        Value::Color(color) => color,
-        other => {
-            return Err(ParseError::new(
-                input.position().byte_index(),
-                format!("expected a color in gradient stop, got {other:?}"),
-            ));
-        }
-    };
+fn parse_color_stop<'i>(input: &mut CssParser<'i>) -> Result<Vec<StopParts>, ParseError> {
+    let color = parse_color_part(input)?;
     let mut stops = Vec::with_capacity(2);
     for _ in 0..2 {
         input.skip_whitespace();
         match input.try_parse(parse_stop_position) {
-            Ok(position) => stops.push(ColorStop {
+            Ok(position) => stops.push(StopParts {
                 color,
                 position: Some(position),
             }),
@@ -288,7 +273,7 @@ fn parse_color_stop<'i>(input: &mut CssParser<'i>) -> Result<Vec<ColorStop>, Par
         }
     }
     if stops.is_empty() {
-        stops.push(ColorStop {
+        stops.push(StopParts {
             color,
             position: None,
         });
@@ -296,13 +281,7 @@ fn parse_color_stop<'i>(input: &mut CssParser<'i>) -> Result<Vec<ColorStop>, Par
     Ok(stops)
 }
 
-/// A percentage, a length or `0` (a calc keeps only a plain length).
-fn parse_stop_position<'i>(input: &mut CssParser<'i>) -> Result<StopPosition, ParseError> {
-    let pos = input.position().byte_index();
-    match parse_length_or_number(input)? {
-        Value::Length(v, Unit::Percent) if v.is_finite() => Ok(StopPosition::Fraction(v / 100.0)),
-        Value::Length(v, Unit::Px) if v.is_finite() => Ok(StopPosition::Px(v)),
-        Value::Number(0.0) => Ok(StopPosition::Px(0.0)),
-        _ => Err(ParseError::new(pos, "gradient: bad stop position")),
-    }
+/// A percentage, a length or `0`.
+fn parse_stop_position<'i>(input: &mut CssParser<'i>) -> Result<Calc, ParseError> {
+    parse_length_part(input, true)
 }

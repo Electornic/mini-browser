@@ -19,7 +19,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 
 use crate::css::{Color, Unit, Value};
-use crate::dom::{Document, NodeId, NodeType};
+use crate::dom::{Document, ElementData, NodeId, NodeType};
 
 use super::{PropertyMap, StyledNode};
 
@@ -67,6 +67,26 @@ const PAINT_PROPERTIES: &[&str] = &[
     "stroke-width",
     "visibility",
 ];
+
+/// The internal value that names the [`PAINT_PROPERTIES`] an element has both
+/// as an attribute and from the page's CSS (`fill="red"` and `path { fill:
+/// blue }`): the CSS wins, whatever its parent's value.
+const DECLARED_PAINT: &str = "-internal-declared-paint";
+
+/// [`DECLARED_PAINT`] of `element`, whose own values are `cascaded`.
+pub(super) fn declared_paint(
+    element: &ElementData,
+    cascaded: &PropertyMap,
+) -> Option<(String, Value)> {
+    // (By its attributes: nearly every element has one or two, none of these.)
+    let names: Vec<&str> = element
+        .attributes
+        .keys()
+        .map(String::as_str)
+        .filter(|name| PAINT_PROPERTIES.contains(name) && cascaded.contains_key(name))
+        .collect();
+    (!names.is_empty()).then(|| (DECLARED_PAINT.to_string(), Value::Keyword(names.join(" "))))
+}
 
 /// Elements left out: scripts and styles (the cascade already applied the
 /// page's sheets, `<style>` inside the `<svg>` included), HTML islands and
@@ -184,6 +204,7 @@ pub(super) fn serialize(
         push_declaration(&mut style, name, value);
     }
     if !style.is_empty() {
+        writer.wants(&style);
         writer.attribute("style", &style);
     }
     let head = std::mem::take(&mut writer.out);
@@ -244,9 +265,16 @@ impl Writer {
                 }
                 let values = &node.specified_values;
                 let mut style = original_style.map(str::to_string).unwrap_or_default();
+                let declared = match values.get(DECLARED_PAINT) {
+                    Some(Value::Keyword(names)) => names.as_str(),
+                    _ => "",
+                };
                 for &name in PAINT_PROPERTIES {
+                    // As the parent's, unless the attribute of that name would
+                    // win over what the page's CSS says.
                     if let Some(value) = values.get(name)
-                        && parent.get(name) != Some(value)
+                        && (parent.get(name) != Some(value)
+                            || declared.split(' ').any(|own| own == name))
                     {
                         push_declaration(&mut style, name, value);
                     }
@@ -261,6 +289,7 @@ impl Writer {
                     push_declaration(&mut style, "display", &Value::Keyword("none".into()));
                 }
                 if !style.is_empty() {
+                    self.wants(&style);
                     self.attribute("style", &style);
                 }
                 if node.children.is_empty() {
@@ -306,12 +335,19 @@ impl Writer {
             self.attribute("xlink:href", value);
             return;
         }
-        if REFERENCING.contains(&name)
-            && let Some(id) = url_reference(value)
-        {
-            self.wanted.push(id.to_string());
+        if REFERENCING.contains(&name) {
+            self.wants(value);
         }
         self.attribute(name, value);
+    }
+
+    /// The elements that `css`, a value or a whole `style`, references.
+    fn wants(&mut self, css: &str) {
+        for (at, _) in css.match_indices("url(") {
+            if let Some(id) = url_reference(&css[at..]) {
+                self.wanted.push(id.to_string());
+            }
+        }
     }
 
     /// Outside elements the document references, copied raw into a
@@ -365,6 +401,7 @@ impl Writer {
                     self.element_attribute(tag, name, value, &mut style);
                 }
                 if let Some(style) = style {
+                    self.wants(style);
                     self.attribute("style", style);
                 }
                 self.out.push('>');

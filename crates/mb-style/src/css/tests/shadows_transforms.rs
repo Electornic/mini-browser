@@ -27,7 +27,7 @@ fn parses_box_shadow_full_form() {
 
 #[test]
 fn parses_box_shadow_minimal_form_uses_defaults() {
-    let stylesheet = parse(".a { box-shadow: 5px 10px; }").unwrap();
+    let stylesheet = parse(".a { box-shadow: 5px 10px #000; }").unwrap();
     let shadow = match &stylesheet.rules[0].declarations[0].value {
         Value::BoxShadow(shadow) => *shadow,
         other => panic!("expected BoxShadow, got {other:?}"),
@@ -64,7 +64,7 @@ fn parses_box_shadow_with_negative_offsets() {
 fn parses_text_shadow_full_form() {
     let stylesheet = parse(".a { text-shadow: 2px 3px 4px red; }").unwrap();
     let shadow = match &stylesheet.rules[0].declarations[0].value {
-        Value::TextShadow(shadow) => *shadow,
+        Value::TextShadow(shadows) => shadows[0],
         other => panic!("expected TextShadow, got {other:?}"),
     };
     assert_eq!(
@@ -85,9 +85,9 @@ fn parses_text_shadow_full_form() {
 
 #[test]
 fn parses_text_shadow_minimal_form_uses_defaults() {
-    let stylesheet = parse(".a { text-shadow: 2px 3px; }").unwrap();
+    let stylesheet = parse(".a { text-shadow: 2px 3px black; }").unwrap();
     let shadow = match &stylesheet.rules[0].declarations[0].value {
-        Value::TextShadow(shadow) => *shadow,
+        Value::TextShadow(shadows) => shadows[0],
         other => panic!("expected TextShadow, got {other:?}"),
     };
     assert_eq!(shadow.offset_x, 2.0);
@@ -258,7 +258,7 @@ fn parses_linear_gradient_with_explicit_stop_positions() {
     assert_eq!(
         positions,
         vec![
-            Some(super::super::StopPosition::Fraction(0.0)),
+            Some(super::super::StopPosition::Px(0.0)),
             Some(super::super::StopPosition::Fraction(0.5)),
             Some(super::super::StopPosition::Fraction(1.0))
         ]

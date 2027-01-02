@@ -1,18 +1,20 @@
 // `box-shadow` and `text-shadow` value parsers. Grammar:
 //
-//     box-shadow:  <offset-x> <offset-y> [blur [spread]]? [<color>]?
-//     text-shadow: <offset-x> <offset-y> [blur]?            [<color>]?
+//     box-shadow:  <offset-x> <offset-y> [blur [spread]]? && <color>? && inset?
+//     text-shadow: <offset-x> <offset-y> [blur]?          && <color>?
 //
-// The MVP only supports the single-shadow form (no comma-separated stack)
-// and ignores the `inset` keyword on box-shadow; both are enough for the
-// pages the renderer targets today. A missing color falls back to opaque
-// black, matching how the painter resolves `currentColor`.
+// A missing colour is the element's own.
 
 use cssparser::{Delimiter, Parser as CssParser};
 
+use super::calc::{Calc, CalcSum};
 use super::error::{convert_basic_error_at, convert_error};
-use super::parse::{parse_color_value, parse_length_token, peek_starts_length};
-use super::{BoxShadow, Color, ParseError, TextShadow, Value};
+use super::parse::peek_starts_length;
+use super::relative::{Relative, ShadowParts, parse_color_part, parse_length_part};
+use super::{ParseError, Value};
+
+/// The most shadows of a text that are painted: each is the text again.
+const MAX_TEXT_SHADOWS: usize = 32;
 
 /// `box-shadow`: a comma list of layers, each `inset? && <x> <y> [blur
 /// [spread]]? && <color>?` (colour before or after the lengths). Every
@@ -20,45 +22,71 @@ use super::{BoxShadow, Color, ParseError, TextShadow, Value};
 /// shadow is modelled) — an all-inset list paints nothing (`none`), rather
 /// than drawing an inset shadow outside the box (step 1b).
 pub(super) fn parse_box_shadow_value<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseError> {
-    if input
-        .try_parse(|i| {
-            i.expect_ident_matching("none")?;
-            i.expect_exhausted()
-        })
-        .is_ok()
-    {
+    let layers = parse_layers(input, true)?;
+    let first_outset = layers.into_iter().find(|(inset, _)| !inset);
+    Ok(
+        first_outset.map_or(Value::Keyword("none".into()), |(_, shadow)| {
+            Relative::BoxShadow(shadow).into_value()
+        }),
+    )
+}
+
+/// `text-shadow`: the same without `inset` and a spread, every layer kept.
+pub(super) fn parse_text_shadow_value<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseError> {
+    let mut layers = parse_layers(input, false)?;
+    layers.truncate(MAX_TEXT_SHADOWS);
+    if layers.is_empty() {
         return Ok(Value::Keyword("none".into()));
     }
-    let mut first_outset: Option<BoxShadow> = None;
+    let layers = layers.into_iter().map(|(_, shadow)| shadow).collect();
+    Ok(Relative::TextShadow(layers).into_value())
+}
+
+/// The layers of either, each with whether it is `inset`; none for `none`.
+fn parse_layers<'i>(
+    input: &mut CssParser<'i>,
+    of_a_box: bool,
+) -> Result<Vec<(bool, ShadowParts)>, ParseError> {
+    let none = input.try_parse(|i| {
+        i.expect_ident_matching("none")?;
+        i.expect_exhausted()
+    });
+    let mut layers = Vec::new();
+    if none.is_ok() {
+        return Ok(layers);
+    }
     loop {
-        let (inset, shadow) = input
-            .parse_until_before(Delimiter::Comma, |layer| {
-                parse_box_shadow_layer(layer).map_err(cssparser::ParseError::custom)
-            })
-            .map_err(convert_error)?;
-        if !inset && first_outset.is_none() {
-            first_outset = Some(shadow);
-        }
+        layers.push(
+            input
+                .parse_until_before(Delimiter::Comma, |layer| {
+                    parse_layer(layer, of_a_box).map_err(cssparser::ParseError::custom)
+                })
+                .map_err(convert_error)?,
+        );
         if input.is_exhausted() {
-            break;
+            return Ok(layers);
         }
         input
             .expect_comma()
             .map_err(|e| convert_basic_error_at(input.position().byte_index(), e))?;
     }
-    Ok(first_outset.map_or(Value::Keyword("none".into()), Value::BoxShadow))
 }
 
-fn parse_box_shadow_layer<'i>(input: &mut CssParser<'i>) -> Result<(bool, BoxShadow), ParseError> {
+fn parse_layer<'i>(
+    input: &mut CssParser<'i>,
+    of_a_box: bool,
+) -> Result<(bool, ShadowParts), ParseError> {
+    let most = if of_a_box { 4 } else { 3 };
     let mut inset = false;
-    let mut color: Option<Color> = None;
-    let mut lengths: Vec<f32> = Vec::new();
+    let mut color = None;
+    let mut lengths: Vec<Calc> = Vec::new();
     loop {
         input.skip_whitespace();
         if input.is_exhausted() {
             break;
         }
-        if !inset
+        if of_a_box
+            && !inset
             && input
                 .try_parse(|i| i.expect_ident_matching("inset"))
                 .is_ok()
@@ -67,106 +95,33 @@ fn parse_box_shadow_layer<'i>(input: &mut CssParser<'i>) -> Result<(bool, BoxSha
             continue;
         }
         if lengths.is_empty() && peek_starts_length(input) {
-            while lengths.len() < 4 && peek_starts_length(input) {
-                lengths.push(parse_length_token(input)?);
+            while lengths.len() < most && peek_starts_length(input) {
+                lengths.push(parse_length_part(input, false)?);
                 input.skip_whitespace();
             }
             continue;
         }
-        if color.is_none() {
-            match parse_color_value(input)? {
-                Value::Color(c) => {
-                    color = Some(c);
-                    continue;
-                }
-                other => {
-                    return Err(ParseError::new(
-                        input.position().byte_index(),
-                        format!("expected color in box-shadow, got {other:?}"),
-                    ));
-                }
-            }
-        }
-        return Err(ParseError::new(
-            input.position().byte_index(),
-            "box-shadow: unexpected value",
-        ));
-    }
-    let [offset_x, offset_y, blur, spread] = match lengths.as_slice() {
-        [x, y] => [*x, *y, 0.0, 0.0],
-        [x, y, b] => [*x, *y, *b, 0.0],
-        [x, y, b, s] => [*x, *y, *b, *s],
-        _ => {
+        if color.is_some() {
             return Err(ParseError::new(
                 input.position().byte_index(),
-                "box-shadow: needs 2–4 lengths",
+                "shadow: unexpected value",
             ));
         }
-    };
-    Ok((
-        inset,
-        BoxShadow {
-            offset_x,
-            offset_y,
-            blur_radius: blur.max(0.0),
-            spread_radius: spread,
-            color: color.unwrap_or(Color {
-                r: 0,
-                g: 0,
-                b: 0,
-                a: 255,
-            }),
-        },
-    ))
-}
-
-pub(super) fn parse_text_shadow_value<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseError> {
-    // `none` (step 5r — it was dropped, so it never cleared a shadow).
-    if input
-        .try_parse(|i| {
-            i.expect_ident_matching("none")?;
-            i.expect_exhausted()
-        })
-        .is_ok()
-    {
-        return Ok(Value::Keyword("none".into()));
+        color = Some(parse_color_part(input)?);
     }
-    let offset_x = parse_length_token(input)?;
-    input.skip_whitespace();
-    let offset_y = parse_length_token(input)?;
-    input.skip_whitespace();
-
-    let blur_radius = if peek_starts_length(input) {
-        let value = parse_length_token(input)?.max(0.0);
-        input.skip_whitespace();
-        value
-    } else {
-        0.0
+    if lengths.len() < 2 {
+        return Err(ParseError::new(
+            input.position().byte_index(),
+            "shadow: needs at least 2 lengths",
+        ));
+    }
+    let mut lengths = lengths.into_iter();
+    let shadow = ShadowParts {
+        lengths: [(); 4].map(|()| {
+            let zero = || Calc::Sum(CalcSum::default());
+            lengths.next().unwrap_or_else(zero)
+        }),
+        color: color.flatten(),
     };
-
-    let color = if input.is_exhausted() {
-        Color {
-            r: 0,
-            g: 0,
-            b: 0,
-            a: 255,
-        }
-    } else {
-        match parse_color_value(input)? {
-            Value::Color(color) => color,
-            other => {
-                return Err(ParseError::new(
-                    input.position().byte_index(),
-                    format!("expected color in text-shadow, got {other:?}"),
-                ));
-            }
-        }
-    };
-
-    Ok(Value::TextShadow(TextShadow {
-        offset_x,
-        offset_y,
-        blur_radius,
-        color,
-    }))
+    Ok((inset, shadow))
 }

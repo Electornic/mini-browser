@@ -131,7 +131,8 @@ pub(super) fn default_values(document: &Document, node_id: NodeId) -> PropertyMa
             values.insert("font-size".into(), Value::Keyword("smaller".into()));
             values.insert("vertical-align".into(), Value::Keyword("sub".into()));
         }
-        "a" => {
+        // `:link`: an `<a>` with no `href` is no link.
+        "a" if element.attributes.contains_key("href") => {
             values.insert(
                 "color".into(),
                 Value::Color(crate::css::Color {

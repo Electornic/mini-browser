@@ -11,6 +11,7 @@ mod variables;
 
 pub use effects::{PropertyEffect, is_inherited, property_effect};
 pub use restyle::{KeptStyle, Restyle, restyle_tree, style_tree_kept, target_move_restyles};
+pub use shadow::shadow_sheets_read_control_value;
 pub use svg::InlineSvg;
 
 use cascade::{
@@ -27,7 +28,7 @@ use std::{
 
 use crate::{
     css::{
-        Stylesheet, TrackBreadth, TrackList, TrackSize, Unit, Value,
+        Color, Stylesheet, TrackBreadth, TrackList, TrackSize, Unit, Value,
         calc::{Calc, Units},
         media::{self, MediaContext},
     },
@@ -828,13 +829,19 @@ fn open_node<'c>(
     let (specified_values, custom, kept) = match own {
         Own::Match => {
             cascade.viewport.start_node(node_id);
+            let cascaded = specified_values(document, node_id, cascade, state);
+            let declared_paint = match &node_data.node_type {
+                NodeType::Element(element) => svg::declared_paint(element, &cascaded),
+                _ => None,
+            };
             let (mut specified_values, custom) = computed_values(
-                specified_values(document, node_id, cascade, state),
+                cascaded,
                 parent_values,
                 parent_custom,
                 root_font_size,
                 cascade,
             );
+            specified_values.extend(declared_paint);
             // `inert` (step 1a): from the attribute or the parent, nothing else.
             specified_values.remove(INERT_FLAG);
             let own_inert = matches!(&node_data.node_type,
@@ -1175,12 +1182,19 @@ fn computed_values(
     // element's own font — `%` included — so no `Calc` leaves the style
     // pass here; a unitless calc was already a `Number` (a factor that
     // inherits as such).
-    if let Some(Value::Calc(calc)) = specified_values.get("line-height") {
-        let px = cascade
+    // A percentage too: what descendants inherit is the length, not the share
+    // of their own font size.
+    let line_height = match specified_values.get("line-height") {
+        Some(Value::Calc(calc)) => cascade
             .viewport
             .resolve(calc, own_font_size, root_font_size)
-            .eval(own_font_size);
-        specified_values.insert("line-height".into(), Value::Length(saturate(px), Unit::Px));
+            .eval(own_font_size),
+        Some(Value::Length(percent, Unit::Percent)) => percent / 100.0 * own_font_size,
+        _ => f32::NAN,
+    };
+    if !line_height.is_nan() {
+        let px = Value::Length(saturate(line_height), Unit::Px);
+        specified_values.insert("line-height".into(), px);
     }
 
     // Replace own font-size with the resolved Px value so descendants see the cascaded
@@ -1194,6 +1208,10 @@ fn computed_values(
     // for `max-width: 65ch` style reading-width sizing to land within ~5% of
     // the spec value, which is what 5.2 actually targets.
     specified_values.insert("font-size".into(), Value::Length(own_font_size, Unit::Px));
+    let own_color = match specified_values.get("color") {
+        Some(Value::Color(color)) => *color,
+        _ => Color::BLACK,
+    };
     let ch_unit = own_font_size * 0.5;
     // 1pt = 1/72in, CSS pins 1in = 96px → 4/3 px.
     const PT_TO_PX: f32 = 4.0 / 3.0;
@@ -1282,9 +1300,22 @@ fn computed_values(
                     *calc = viewport.resolve(calc, own_font_size, root_font_size);
                 }
             }
+            Value::Relative(relative) => {
+                *value = relative.resolve(own_color, &|calc| {
+                    cascade
+                        .viewport
+                        .resolve(calc, own_font_size, root_font_size)
+                });
+            }
             _ => {}
         }
         saturate_value(value);
+    }
+    // (`border: calc(1px - 1em) solid`.)
+    for side in ["border-top", "border-right", "border-bottom", "border-left"] {
+        if let Some(Value::Length(width, _)) = specified_values.get_mut(side) {
+            *width = width.max(0.0);
+        }
     }
 
     (specified_values, custom)

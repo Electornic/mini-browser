@@ -295,6 +295,20 @@ fn parse_scope(texts: Vec<String>) -> Rc<ParsedScope> {
     parsed
 }
 
+/// Whether a sheet of some shadow tree matches on what a field holds
+/// (`Selector::reads_control_value`).
+pub fn shadow_sheets_read_control_value(document: &Document) -> bool {
+    document.shadow_root_ids().any(|root| {
+        let texts = style_texts(document, root);
+        !texts.is_empty()
+            && parse_scope(texts)
+                .sheets
+                .iter()
+                .flat_map(|sheet| &sheet.rules)
+                .any(|rule| rule.selectors.reads_control_value())
+    })
+}
+
 impl Cascade<'_> {
     /// `root`'s sheets for this pass (`None` when it has no `<style>`),
     /// built once per pass and root.

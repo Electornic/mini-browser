@@ -375,8 +375,7 @@ fn calc_declarations_parse_where_lengths_go() {
 fn calc_is_dropped_where_no_length_goes() {
     let d = decls("color: calc(1px + 1%); display: min(1px, 1%); width: calc(1px * 2px)");
     assert!(d.is_empty(), "{d:?}");
-    // A shadow reads its lengths as px: viewport units stay invalid.
-    assert!(decls("box-shadow: 0 0 1vw red").is_empty());
+    assert!(decls("box-shadow: 0 0 1% red").is_empty());
 }
 
 #[test]

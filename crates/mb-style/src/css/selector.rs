@@ -376,6 +376,7 @@ fn reads_control_value(selector: &InnerSelector) -> bool {
                 list.slice().iter().any(reads_control_value)
             }
             Component::Has(relative) => relative.iter().any(|r| reads_control_value(&r.selector)),
+            Component::Slotted(inner) | Component::Host(Some(inner)) => reads_control_value(inner),
             _ => false,
         })
 }

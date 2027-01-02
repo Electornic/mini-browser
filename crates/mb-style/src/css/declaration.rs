@@ -161,6 +161,9 @@ fn parse_declaration_value<'i>(
             return single(parse_counter_changes(name, input)?);
         }
         "list-style" => return parse_list_style_shorthand(input),
+        "text-decoration" | "text-decoration-line" => {
+            return parse_text_decoration(name, input);
+        }
         "list-style-type" => return single(parse_list_style_type(input)?),
         "outline" => return parse_outline_shorthand(input),
         "background-image" => return single(parse_background_image_list(input)?),
@@ -289,6 +292,28 @@ fn parse_declaration_value<'i>(
         Some(properties::ValueKind::Color(_))
     ) {
         value = parse::system_color_value(value);
+    }
+    // Where a length goes, neither a bare number nor an unknown unit does
+    // (`width: 300`, `top: 2foo`): the declaration drops, so an earlier one
+    // stays. (`line-height` takes a number.)
+    let is_no_length = match &value {
+        Value::Number(_) => name != "line-height",
+        // (An unknown unit is a keyword by now: `2foo`, `-.5foo`.)
+        Value::Keyword(keyword) => keyword
+            .trim_start_matches(['-', '.'])
+            .starts_with(|c: char| c.is_ascii_digit()),
+        _ => false,
+    };
+    if is_no_length
+        && matches!(
+            properties::lookup(name),
+            Some(properties::ValueKind::Length(_))
+        )
+    {
+        return Err(ParseError::new(
+            input.position().byte_index(),
+            "not a length",
+        ));
     }
     // A math function is a length only where a length goes (step 5a):
     // `color: calc(1px)` drops, as in Chrome.
@@ -731,6 +756,10 @@ fn longhands_of(name: &str) -> Vec<String> {
         "gap" | "grid-gap" => ["row-gap", "column-gap"].map(String::from).to_vec(),
         "overflow" => ["overflow-x", "overflow-y"].map(String::from).to_vec(),
         "flex-flow" => ["flex-direction", "flex-wrap"].map(String::from).to_vec(),
+        // (One value under both names, which is what both declare.)
+        "text-decoration" | "text-decoration-line" => ["text-decoration", "text-decoration-line"]
+            .map(String::from)
+            .to_vec(),
         "list-style" => ["list-style-position", "list-style-image", "list-style-type"]
             .map(String::from)
             .to_vec(),

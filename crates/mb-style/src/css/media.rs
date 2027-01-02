@@ -549,20 +549,14 @@ pub fn media_bitset<'a>(
     ctx: &MediaContext,
 ) -> Vec<u64> {
     let mut bits = Vec::new();
-    let mut at = 0usize;
     for blocks in sheets {
-        for matched in evaluate_blocks(blocks, ctx) {
-            if at.is_multiple_of(64) {
-                bits.push(0);
-            }
-            if matched && let Some(word) = bits.last_mut() {
-                *word |= 1 << (at % 64);
-            }
-            at += 1;
+        // How many bits follow, so that two sheets' blocks can't trade places
+        // unnoticed. Each sheet's start in a word of their own.
+        bits.push(blocks.len() as u64);
+        for results in evaluate_blocks(blocks, ctx).chunks(64) {
+            let word = results.iter().enumerate();
+            bits.push(word.fold(0, |word, (i, matched)| word | u64::from(*matched) << i));
         }
-        // A sheet boundary also marks where the next sheet's bits start,
-        // so two sheets' blocks can't trade places unnoticed.
-        bits.push(at as u64);
     }
     bits
 }
@@ -989,10 +983,11 @@ pub fn scope_sheet<'a>(css: &'a str, media: Option<&str>) -> Cow<'a, str> {
     if media.is_empty() || media.eq_ignore_ascii_case("all") {
         return Cow::Borrowed(css);
     }
-    let safe: Vec<&str> = media
+    let safe: Vec<String> = media
         .split(',')
         .map(str::trim)
         .filter(|item| !item.contains(['{', '}', ';', '"', '\'', '\\']) && !item.contains("/*"))
+        .filter_map(closed)
         .collect();
     let prelude = if safe.is_empty() || safe.iter().all(|item| item.is_empty()) {
         "not all".to_string()
@@ -1006,6 +1001,22 @@ pub fn scope_sheet<'a>(css: &'a str, media: Option<&str>) -> Cow<'a, str> {
     push_without_stray_closers(css, &mut out);
     out.push_str("\n}\n");
     Cow::Owned(out)
+}
+
+/// `item` with what it leaves open closed, as the end of an attribute does
+/// (`(min-width: 600px`; an open `(` would swallow the wrapper's block).
+/// `None` when it closes what it never opened.
+fn closed(item: &str) -> Option<String> {
+    let mut open = Vec::new();
+    for c in item.chars() {
+        match c {
+            '(' => open.push(')'),
+            '[' => open.push(']'),
+            ')' | ']' if open.pop() != Some(c) => return None,
+            _ => {}
+        }
+    }
+    Some(item.chars().chain(open.into_iter().rev()).collect())
 }
 
 fn push_without_stray_closers(css: &str, out: &mut String) {
@@ -1282,5 +1293,34 @@ mod tests {
             sheet.rules.iter().all(|rule| rule.media.is_some()),
             "nothing escapes the wrapper: {sheet:?}"
         );
+    }
+
+    #[test]
+    fn the_bits_of_two_sheets_are_apart() {
+        use super::media_bitset;
+        // (The second sheet's bits were put into the count after the first's.)
+        let sheets = [
+            "@media (min-width: 1px) { a {} }",
+            "@media (min-height: 700px) { a {} }",
+        ]
+        .map(|css| crate::css::parse(css).unwrap());
+        let key = |height: f32| {
+            let blocks = sheets.iter().map(|sheet| sheet.media.as_slice());
+            media_bitset(blocks, &MediaContext::new(800.0, height))
+        };
+        assert_ne!(key(600.0), key(800.0));
+        assert_eq!(key(600.0), key(601.0));
+    }
+
+    #[test]
+    fn an_open_parenthesis_in_a_media_attribute_ends_with_it() {
+        use super::scope_sheet;
+        let scoped = scope_sheet("a { color: red }", Some("(min-width: 600px"));
+        assert!(
+            scoped.starts_with("@media (min-width: 600px) {"),
+            "{scoped}"
+        );
+        let scoped = scope_sheet("a { color: red }", Some("print), screen"));
+        assert!(scoped.starts_with("@media screen {"), "{scoped}");
     }
 }

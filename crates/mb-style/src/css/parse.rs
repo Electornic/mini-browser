@@ -575,23 +575,6 @@ pub(super) fn parse_length_or_number<'i>(input: &mut CssParser<'i>) -> Result<Va
     }
 }
 
-pub(super) fn parse_length_token<'i>(input: &mut CssParser<'i>) -> Result<f32, ParseError> {
-    match parse_length_or_number(input)? {
-        // Read as px (shadows): a viewport unit or a `Calc` would be wrong
-        // here, so they stay invalid as before step 5a.
-        Value::Length(_, Unit::Vw | Unit::Vh | Unit::Vmin | Unit::Vmax) => Err(ParseError::new(
-            input.position().byte_index(),
-            "viewport units are not read here",
-        )),
-        Value::Length(v, _) => Ok(v),
-        Value::Number(v) => Ok(v),
-        other => Err(ParseError::new(
-            input.position().byte_index(),
-            format!("expected a length token, got {other:?}"),
-        )),
-    }
-}
-
 /// `true` if the next token opens `calc()`/`min()`/`max()`/`clamp()`.
 pub(super) fn peek_math_function<'i>(input: &mut CssParser<'i>) -> bool {
     let saved = input.state();

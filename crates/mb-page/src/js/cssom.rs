@@ -153,51 +153,75 @@ pub(crate) fn style_text(document: &Document, id: NodeId) -> String {
 /// The top-level rules of a sheet's text, each as its source slice
 /// (trimmed): a `{…}` block with its prelude, or an at-statement up to its
 /// `;`. Comments between rules and stray `}` are dropped; a block left
-/// open at the end runs to the end (CSS closes it at EOF); a trailing
+/// open at the end runs to the end and is closed there, as CSS does at EOF: the
+/// rule after it must not end up inside. A trailing
 /// prelude with no block is not a rule.
 pub(crate) fn split_rules(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut start: Option<usize> = None;
-    let mut depth = 0usize;
+    // The closing token of each block that is open.
+    let mut open: Vec<char> = Vec::new();
+    // What ends the comment, string or escape that the text breaks off in.
+    let mut cut_off = String::new();
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
             b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i = text[i + 2..]
-                    .find("*/")
-                    .map_or(bytes.len(), |end| i + 2 + end + 2);
+                let end = text[i + 2..].find("*/");
+                if end.is_none() {
+                    cut_off.push_str("*/");
+                }
+                i = end.map_or(bytes.len(), |end| i + 2 + end + 2);
                 continue;
             }
             quote @ (b'"' | b'\'') => {
                 start.get_or_insert(i);
                 i += 1;
-                while i < bytes.len() && bytes[i] != quote {
+                // (A line's end ends a string that is not closed.)
+                while i < bytes.len() && bytes[i] != quote && bytes[i] != b'\n' {
                     if bytes[i] == b'\\' {
                         i += 1;
                     }
                     i += 1;
                 }
+                if i > bytes.len() {
+                    cut_off.push('\\');
+                }
+                if i >= bytes.len() {
+                    cut_off.push(char::from(quote));
+                }
             }
             b'\\' => {
                 start.get_or_insert(i);
                 i += 1;
+                if i == bytes.len() {
+                    cut_off.push('\\');
+                }
             }
             b'{' => {
                 start.get_or_insert(i);
-                depth += 1;
+                open.push('}');
             }
-            b'}' => {
-                if depth > 0 {
-                    depth -= 1;
-                    if depth == 0
-                        && let Some(s) = start.take()
-                    {
-                        out.push(text[s..=i].trim().to_string());
-                    }
+            bracket @ (b'(' | b'[') => {
+                start.get_or_insert(i);
+                open.push(if bracket == b'(' { ')' } else { ']' });
+            }
+            closer @ (b')' | b']' | b'}') => {
+                let closes = open.last() == Some(&char::from(closer));
+                if closes {
+                    open.pop();
+                }
+                if closer != b'}' {
+                    start.get_or_insert(i);
+                } else if closes
+                    && open.is_empty()
+                    && let Some(s) = start.take()
+                {
+                    out.push(text[s..=i].trim().to_string());
                 }
             }
-            b';' if depth == 0 => {
+            b';' if open.is_empty() => {
                 if let Some(s) = start.take() {
                     out.push(text[s..=i].trim().to_string());
                 }
@@ -209,10 +233,13 @@ pub(crate) fn split_rules(text: &str) -> Vec<String> {
         }
         i += 1;
     }
-    if depth > 0
+    if open.contains(&'}')
         && let Some(s) = start
     {
-        out.push(text[s..].trim().to_string());
+        let mut rule = text[s..].trim_start().to_string();
+        rule.push_str(&cut_off);
+        rule.extend(open.iter().rev());
+        out.push(rule);
     }
     out
 }
@@ -233,9 +260,21 @@ mod tests {
                 ".a{color:red}",
                 "@media (min-width:1px){.b{x:1}.c{y:2}}",
                 ".d[title=\"}{;\"]{content:'}'}",
-                "@font-face{src:url(x)",
+                "@font-face{src:url(x)}",
             ]
         );
+        // What breaks off ends where it does, so the rule after it is apart.
+        for (cut, whole) in [
+            ("a{b:c", "a{b:c}"),
+            ("@media x{a{b:calc(1px", "@media x{a{b:calc(1px)}}"),
+            ("a{b:'c", "a{b:'c'}"),
+            ("a{b:'c\\", "a{b:'c\\\\'}"),
+            ("a{b:c /* d", "a{b:c /* d*/}"),
+            ("a{b:c\\", "a{b:c\\\\}"),
+        ] {
+            assert_eq!(split_rules(cut), [whole]);
+            assert_eq!(split_rules(&format!("{whole} z{{}}")).len(), 2, "{whole}");
+        }
         assert!(split_rules("  /* only */ ").is_empty());
         assert!(split_rules(".a").is_empty());
         assert_eq!(split_rules(".a{}.b{}").len(), 2);

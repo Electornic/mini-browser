@@ -140,14 +140,18 @@ fn edge_offsets(parts: &[Part]) -> Option<(Value, Value)> {
             }
             Some(o) => sum_value(o),
         };
-        // `center` goes to whichever axis is still free.
-        let slot = if k.horizontal() || (k == Keyword::Center && x.is_none() && y.is_some()) {
-            &mut x
-        } else if k.vertical() || k == Keyword::Center {
-            &mut y
-        } else {
-            return None;
-        };
+        // `center` goes to the axis that the other side is not on, which may
+        // come after it (`center bottom 10px`).
+        let other = parts.iter().find_map(|part| match part {
+            Part::Keyword(k) if *k != Keyword::Center => Some(*k),
+            _ => None,
+        });
+        let slot =
+            if k.horizontal() || (k == Keyword::Center && other.is_some_and(Keyword::vertical)) {
+                &mut x
+            } else {
+                &mut y
+            };
         if slot.replace(value).is_some() {
             return None;
         }
@@ -178,7 +182,7 @@ fn parse_part<'i>(input: &mut CssParser<'i>) -> Result<Part, ParseError> {
 
 /// A length-percentage as a linear sum (a bare `0` is `0px`; a
 /// non-linear calc is not taken).
-fn length_sum(value: &Value) -> Option<CalcSum> {
+pub(super) fn length_sum(value: &Value) -> Option<CalcSum> {
     let mut sum = CalcSum::default();
     match value {
         Value::Number(n) if *n == 0.0 => {}

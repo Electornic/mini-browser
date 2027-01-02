@@ -405,15 +405,26 @@ fn property(
     if name.starts_with("--") || name.starts_with("-internal-") {
         return String::new();
     }
-    // Resolved value of the box size: the used content size.
+    // Resolved value of the box size: the used size of the box that
+    // `box-sizing` names.
     if (name == "width" || name == "height")
         && let Some(r) = rect
         && !matches!(values.get("display"), Some(Value::Keyword(k)) if k == "none")
     {
-        let used = if name == "width" {
-            r.client_width - edge(values, "padding-left") - edge(values, "padding-right")
+        let (inside, sides) = if name == "width" {
+            (r.client_width, ["left", "right"])
         } else {
-            r.client_height - edge(values, "padding-top") - edge(values, "padding-bottom")
+            (r.client_height, ["top", "bottom"])
+        };
+        let edges = |kind: &str| -> f32 {
+            let sides = sides.iter();
+            sides
+                .map(|side| edge(values, &format!("{kind}-{side}")))
+                .sum()
+        };
+        let used = match values.get("box-sizing") {
+            Some(Value::Keyword(k)) if k == "border-box" => inside + edges("border"),
+            _ => inside - edges("padding"),
         };
         return px(used.max(0.0));
     }
