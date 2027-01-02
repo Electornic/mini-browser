@@ -3852,8 +3852,9 @@ fn a_long_select_is_filled_read_and_emptied_option_by_option() {
         s.selectedIndex = n - 1; var v = [last, s.value, s.selectedIndex, s.length];
         s.options.length = 0; v.push(s.length, s.selectedIndex); v.join()";
     assert_eq!(run(&mut b, source), "\"o3999,3999,3999,4000,0,-1\"");
+    // (3 s alone and 5 beside other tests.)
     let took = start.elapsed();
-    assert!(took.as_secs() < 4, "{took:?}");
+    assert!(took.as_secs() < 12, "{took:?}");
 }
 
 /// A `<textarea>` holds the text it came with until something else is put
@@ -3893,6 +3894,199 @@ fn jquery_reads_and_sets_a_select() {
         ),
         "\"a,b,B,x+y,text,,-1,9\""
     );
+}
+
+// ---- 전수 점검 5번 묶음: 입력칸과 문서 구조 -----------------------------------
+
+#[test]
+fn a_form_sends_the_controls_that_name_it() {
+    let mut b = page(
+        "<html><body><input name=before form=f value=1>
+         <form id=f><input name=in value=2><input name=other form=g value=3>
+           <textarea name=t>4</textarea></form>
+         <select name=after form=f><option>5</select><button form=f name=go value=6>Go</button>
+         <form id=g></form>",
+    );
+    let entries = "(f, s) => [...new FormData(f, s)].map(e => e.join('=')).join()";
+    let all = format!(
+        "var all = {entries}, by = i => document.getElementById(i);
+         all(by('f')) + '|' + all(by('f'), document.querySelector('button')) + '|' + all(by('g'))"
+    );
+    assert_eq!(
+        run(&mut b, &all),
+        "\"before=1,in=2,t=4,after=5|before=1,in=2,t=4,after=5,go=6|other=3\""
+    );
+    // One that is in no document yet.
+    let apart = "var n = document.createElement('div');
+        n.innerHTML = '<form><p><input name=a value=1></p></form><input name=b value=2>';
+        all(n.firstChild)";
+    assert_eq!(run(&mut b, apart), "\"a=1\"");
+    // Radios go together by the form each is of, wherever it is.
+    let mut b = page(
+        "<html><body><form id=f><input type=radio id=lost name=x form=none checked></form>
+         <input type=radio id=named name=x form=f checked><input type=radio id=free name=x>",
+    );
+    let radios = "document.getElementById('free').click();
+        ['lost', 'named', 'free'].map(i => document.getElementById(i).checked).join()";
+    assert_eq!(run(&mut b, radios), "\"false,true,true\"");
+}
+
+#[test]
+fn scope_is_the_element_that_is_asked() {
+    let mut b =
+        page("<html><body><div id=a class=x><p>1</p><div class=x><p>2</p></div></div><p>3</p>");
+    let source = "var a = document.getElementById('a'), q = (n, s) => n.querySelectorAll(s).length;
+        [q(a, ':scope > p'), q(a, ':scope p'), q(a, ':scope'), a.matches(':scope'),
+         a.firstChild.closest(':scope > p') === null, a.querySelector(':scope > .x > p').textContent,
+         q(document, ':scope > body'),
+         document.querySelector(':scope').tagName].join()";
+    assert_eq!(run(&mut b, source), "\"1,2,0,true,true,2,1,HTML\"");
+}
+
+#[test]
+fn half_an_emoji_is_text_too() {
+    // (Text cut at a number of characters, in the middle of one.)
+    let mut b = page("<html><body><p id=p>x</p><input id=i>");
+    let source = "var p = document.getElementById('p'), i = document.getElementById('i');
+        var cut = 'a\\u{1F600}'.slice(0, 2), out = [];
+        p.textContent = cut; out.push(p.textContent);
+        p.firstChild.data = cut + 'b'; out.push(p.textContent);
+        p.append(cut, document.createTextNode(cut), document.createComment(cut));
+        out.push(p.textContent);
+        p.innerHTML = '<b>' + cut + '</b>'; out.push(p.textContent);
+        p.title = cut; out.push(p.title); p.setAttribute('data-a', cut); out.push(p.dataset.a);
+        i.value = cut; out.push(i.value); p.insertAdjacentHTML('beforeend', cut);
+        out.push(p.textContent);
+        out.push(CSS.supports('content', cut));
+        out.push(new URLSearchParams([['q', cut]]) == 'q=a%EF%BF%BD', new URL('/' + cut, 'http://a.test').pathname);
+        out.join().replaceAll('\\ufffd', '?')";
+    assert_eq!(
+        run(&mut b, source),
+        "\"a?,a?b,a?ba?a?,a?,a?,a?,a?,a?a?,false,true,/a%EF%BF%BD\""
+    );
+}
+
+fn type_into(browser: &mut BrowserState, id: &str, typed: &str, backspace: bool) -> String {
+    let id = element_by_id(browser, id);
+    browser.address_bar_focused = false;
+    browser.focused_node = Some(id);
+    let input = input::WindowInput {
+        typed: typed.into(),
+        backspace_pressed: backspace,
+        ..Default::default()
+    };
+    browser.display_list(800, 600, &input);
+    let document = browser.parsed_document.borrow();
+    document.control_value(id)
+}
+
+#[test]
+fn a_field_takes_no_more_than_it_says() {
+    let mut b = page(
+        "<html><body><script>var inputs = 0;
+           document.addEventListener('input', () => { inputs++; });</script>
+         <input id=ro readonly value=abc><textarea id=ta readonly>abc</textarea>
+         <input id=four maxlength=4 value=ab><input id=long maxlength=2 value=abcd>
+         <input id=odd maxlength=-1><input id=emoji maxlength=3>",
+    );
+    assert_eq!(type_into(&mut b, "ro", "x", true), "abc");
+    assert_eq!(type_into(&mut b, "ta", "x", true), "abc");
+    assert_eq!(run(&mut b, "inputs"), "0");
+    assert_eq!(type_into(&mut b, "four", "cdef", false), "abcd");
+    assert_eq!(run(&mut b, "inputs"), "2");
+    // One that a script made too long can only get shorter.
+    assert_eq!(type_into(&mut b, "long", "x", false), "abcd");
+    assert_eq!(type_into(&mut b, "long", "", true), "abc");
+    assert_eq!(type_into(&mut b, "odd", "abc", false), "abc");
+    // (Counted as scripts count: an emoji is two.)
+    assert_eq!(type_into(&mut b, "emoji", "😀😀", false), "😀");
+}
+
+#[test]
+fn keys_that_come_together_go_where_the_focus_goes() {
+    // A code of four digits in as many fields, pasted or typed faster than
+    // frames come.
+    let mut b = page(
+        "<html><body><input id=a maxlength=1><input id=b maxlength=1><input id=c maxlength=1>
+         <input id=d maxlength=1><script>
+         var all = [...document.querySelectorAll('input')];
+         all.forEach((field, n) => field.addEventListener('input', () => {
+           if (field.value && all[n + 1]) all[n + 1].focus();
+         }));</script>",
+    );
+    type_into(&mut b, "a", "1234", false);
+    assert_eq!(
+        run(&mut b, "all.map(f => f.value).join('|')"),
+        "\"1|2|3|4\""
+    );
+    assert_eq!(run(&mut b, "document.activeElement.id"), "\"d\"");
+}
+
+#[test]
+fn a_node_iterator_goes_on_past_what_was_taken_out() {
+    // (Sanitizers take out the node they are at, and the next ones were not
+    // looked at any more.)
+    let mut b = page(
+        "<html><body><div id=r><i>1</i><script type=x>2</script><u><b>3</b><s>4</s></u><p>5</p></div>",
+    );
+    let source = "var r = document.getElementById('r'), seen = [], n;
+        var it = document.createNodeIterator(r, NodeFilter.SHOW_ELEMENT);
+        while ((n = it.nextNode())) {
+          seen.push(n.tagName);
+          if (n.tagName === 'SCRIPT') n.remove();
+          // What was in it, after it (DOMPurify).
+          if (n.tagName === 'U') {
+            while (n.lastChild) n.parentNode.insertBefore(n.lastChild, n.nextSibling);
+            n.remove();
+          }
+        }
+        var back = []; while ((n = it.previousNode())) back.push(n.tagName);
+        r.innerHTML = '<a><b></b></a><i></i>'; it = document.createNodeIterator(r, 1);
+        it.nextNode(); it.nextNode(); it.nextNode(); r.firstChild.remove();
+        [seen.join(''), back.join(''), it.referenceNode.id, it.nextNode().tagName, r.innerHTML].join()";
+    assert_eq!(
+        run(&mut b, source),
+        "\"DIVISCRIPTUBSP,PSBIDIV,r,I,<i></i>\""
+    );
+    // Emptied, moved and replaced, and before the node that goes.
+    let places = "var p = n => it.referenceNode.nodeName + (it.pointerBeforeReferenceNode ? '<' : '>');
+        var start = (steps, back) => { r.innerHTML = '<a><b></b></a><i><u></u></i><s></s>';
+          it = document.createNodeIterator(r, 1);
+          for (n = 0; n < steps; n++) it.nextNode(); for (n = 0; n < back; n++) it.previousNode(); };
+        var out = [];
+        start(3, 0); r.textContent = ''; out.push(p());
+        start(5, 0); r.textContent = 'x'; out.push(p());
+        it = document.createNodeIterator(r, 5); it.nextNode(); it.nextNode();
+        r.innerHTML = '<a></a><b></b>'; for (n = 0; n < 2; n++) it.nextNode(); r.textContent = 'y';
+        out.push(p(), it.nextNode().data);
+        start(5, 0); r.insertBefore(r.children[1], r.firstChild); out.push(p(), it.nextNode().nodeName);
+        start(4, 0); r.replaceChild(document.createElement('q'), r.children[1]); out.push(p(), it.nextNode().nodeName);
+        start(3, 1); r.firstChild.firstChild.remove(); out.push(p());
+        start(6, 1); r.lastChild.remove(); out.push(p());
+        start(3, 0); it.root.remove(); out.push(p());
+        // Only the last few are followed.
+        var many = []; r.innerHTML = '<a></a><b></b>';
+        for (n = 0; n < 40; n++) { var one = document.createNodeIterator(r, 1); one.nextNode(); one.nextNode(); many.push(one); }
+        r.firstChild.remove(); out.push(many[39].nextNode().nodeName, many[0].referenceNode.nodeName);
+        out.join()";
+    assert_eq!(
+        run(&mut b, places),
+        "\"DIV>,DIV>,DIV>,y,B>,S,B>,Q,I<,U>,B>,B,A\""
+    );
+}
+
+#[test]
+fn the_text_of_a_long_range_is_read_once_through() {
+    let mut b = page("<html><body><div id=d>");
+    let started = std::time::Instant::now();
+    let source = "var d = document.getElementById('d'), n = 3000;
+        for (var i = 0; i < n; i++) { var p = document.createElement('p'); p.textContent = 'ab'; d.append(p); }
+        var r = document.createRange(); r.setStart(d.firstChild.firstChild, 1);
+        r.setEnd(d.lastChild.firstChild, 1); var t = r.toString();
+        [t.length, t.slice(0, 3)].join()";
+    assert_eq!(run(&mut b, source), "\"5998,bab\"");
+    let took = started.elapsed();
+    assert!(took.as_secs() < 5, "{took:?}");
 }
 
 #[test]

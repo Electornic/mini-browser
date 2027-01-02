@@ -7,6 +7,7 @@
 // Without tabs (a frame's document) a page has no window of its own here, and
 // `open` answers `null` as it always did.
 
+use super::util::Text;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -927,68 +928,70 @@ pub(super) fn register_windows(
     let push_g = push.clone();
     globals.set(
         "__mb_window_open",
-        Func::from(move |url: String, name: String, apart: bool| -> i64 {
-            let id = own_g.id.get();
-            if id == 0 {
-                return REFUSED;
-            }
-            let now = clock_g.now_ms();
-            let live = own_g.is_live(now);
-            let push = |action| push_g(&queue_g, action, live);
-            let (windows, name) = (own_g.windows.borrow(), name.as_str());
-            let found = windows.find(id, name);
-            if (names_this_page(name) && !name.is_empty()) || found == Some(id) {
-                if !url.is_empty() {
-                    push(WindowAction::Go { window: None, url });
+        Func::from(
+            move |Text(url): Text, Text(name): Text, apart: bool| -> i64 {
+                let id = own_g.id.get();
+                if id == 0 {
+                    return REFUSED;
                 }
-                return if apart { NOTHING } else { THIS_PAGE };
-            }
-            if own_g.has_frame(&dom.borrow(), name) {
-                if !url.is_empty() {
-                    let name = name.to_string();
-                    push(WindowAction::GoInFrame { name, url });
+                let now = clock_g.now_ms();
+                let live = own_g.is_live(now);
+                let push = |action| push_g(&queue_g, action, live);
+                let (windows, name) = (own_g.windows.borrow(), name.as_str());
+                let found = windows.find(id, name);
+                if (names_this_page(name) && !name.is_empty()) || found == Some(id) {
+                    if !url.is_empty() {
+                        push(WindowAction::Go { window: None, url });
+                    }
+                    return if apart { NOTHING } else { THIS_PAGE };
                 }
-                return if apart { NOTHING } else { A_FRAME };
-            }
-            // What the person opens in an agent's page and that keeps nothing of
-            // is a tab of theirs, if they have any: that is for the page to say.
-            let persons = apart && person_g.get() && windows.are_agents();
-            if let Some(found) = found {
-                if !url.is_empty() && persons && own_g.take_press(now) {
-                    let found = Some(found);
-                    push(WindowAction::OpenApart { url, found });
-                } else if !url.is_empty() {
-                    let window = Some(found);
-                    push(WindowAction::Go { window, url });
-                } else {
-                    push(WindowAction::Take(found));
+                if own_g.has_frame(&dom.borrow(), name) {
+                    if !url.is_empty() {
+                        let name = name.to_string();
+                        push(WindowAction::GoInFrame { name, url });
+                    }
+                    return if apart { NOTHING } else { A_FRAME };
+                }
+                // What the person opens in an agent's page and that keeps nothing of
+                // is a tab of theirs, if they have any: that is for the page to say.
+                let persons = apart && person_g.get() && windows.are_agents();
+                if let Some(found) = found {
+                    if !url.is_empty() && persons && own_g.take_press(now) {
+                        let found = Some(found);
+                        push(WindowAction::OpenApart { url, found });
+                    } else if !url.is_empty() {
+                        let window = Some(found);
+                        push(WindowAction::Go { window, url });
+                    } else {
+                        push(WindowAction::Take(found));
+                    }
+                    if apart {
+                        return NOTHING;
+                    }
+                    windows.reopen(id, found);
+                    return i64::from(found);
+                }
+                if queue_g.borrow().len() >= MAX_QUEUED {
+                    return REFUSED;
+                }
+                if windows.is_full() && !persons {
+                    push(WindowAction::Full);
+                    return REFUSED;
+                }
+                if !own_g.take_press(now) {
+                    push(WindowAction::Refused);
+                    return REFUSED;
                 }
                 if apart {
+                    push(WindowAction::OpenApart { url, found: None });
                     return NOTHING;
                 }
-                windows.reopen(id, found);
-                return i64::from(found);
-            }
-            if queue_g.borrow().len() >= MAX_QUEUED {
-                return REFUSED;
-            }
-            if windows.is_full() && !persons {
-                push(WindowAction::Full);
-                return REFUSED;
-            }
-            if !own_g.take_press(now) {
-                push(WindowAction::Refused);
-                return REFUSED;
-            }
-            if apart {
-                push(WindowAction::OpenApart { url, found: None });
-                return NOTHING;
-            }
-            let window = Promised::by_page(&windows, Some(id), name_for(name));
-            let answer = i64::from(window.id());
-            push(WindowAction::Open { window, url });
-            answer
-        }),
+                let window = Promised::by_page(&windows, Some(id), name_for(name));
+                let answer = i64::from(window.id());
+                push(WindowAction::Open { window, url });
+                answer
+            },
+        ),
     )?;
     register_own(ctx, &own, &person)?;
     let own_g = own.clone();
@@ -1004,7 +1007,7 @@ pub(super) fn register_windows(
     globals.set(
         "__mb_window_act",
         // (False: it may not.)
-        Func::from(move |id: u32, kind: u32, url: String| -> bool {
+        Func::from(move |id: u32, kind: u32, Text(url): Text| -> bool {
             let windows = own.windows.borrow();
             if !windows.is_open(id) || !windows.together(own.id.get(), id) {
                 return true;
@@ -1048,7 +1051,7 @@ fn register_own(ctx: &Ctx<'_>, own: &SharedOwnWindow, person: &Rc<Cell<bool>>) -
     let own_g = own.clone();
     globals.set(
         "__mb_window_rename",
-        Func::from(move |name: String| match own_g.id.get() {
+        Func::from(move |Text(name): Text| match own_g.id.get() {
             0 => *own_g.name.borrow_mut() = name,
             id => own_g.windows.borrow().rename(id, name),
         }),
@@ -1094,10 +1097,12 @@ fn register_own(ctx: &Ctx<'_>, own: &SharedOwnWindow, person: &Rc<Cell<bool>>) -
     let own_g = own.clone();
     globals.set(
         "__mb_window_post",
-        Func::from(move |to: u32, target: String, data: String| -> u32 {
-            let windows = own_g.windows.borrow();
-            windows.post(own_g.id.get(), to, target, data) as u32
-        }),
+        Func::from(
+            move |to: u32, Text(target): Text, Text(data): Text| -> u32 {
+                let windows = own_g.windows.borrow();
+                windows.post(own_g.id.get(), to, target, data) as u32
+            },
+        ),
     )
 }
 

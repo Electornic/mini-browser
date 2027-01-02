@@ -42,7 +42,8 @@ use crate::{
     layout, view,
 };
 
-use super::{BrowserState, is_text_field};
+use super::BrowserState;
+use super::editing::{has_type, is_editable, max_length};
 
 /// What the shell should do with the input method this frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -284,13 +285,7 @@ impl BrowserState {
         self.parsed_document
             .borrow()
             .element_data(id)
-            .is_some_and(|e| {
-                is_text_field(e)
-                    && !e
-                        .attributes
-                        .get("type")
-                        .is_some_and(|t| t.trim().eq_ignore_ascii_case("password"))
-            })
+            .is_some_and(|e| is_editable(e) && !has_type(e, "password"))
     }
 
     /// The frame's IME events into the focused page field `id` (see the
@@ -390,6 +385,15 @@ impl BrowserState {
         if value.is_char_boundary(keep) {
             value.truncate(keep);
         }
+        // What a field has no room for is not in it.
+        let mut room = max_length(element).unwrap_or(usize::MAX);
+        room = room.saturating_sub(value.encode_utf16().count());
+        let fits = text.char_indices().find(|(_, ch)| {
+            let left = room.checked_sub(ch.len_utf16());
+            room = left.unwrap_or(room);
+            left.is_none()
+        });
+        let text = &text[..fits.map_or(text.len(), |(at, _)| at)];
         value.push_str(text);
         let old = element.attributes.insert("value".into(), value);
         document.touch_attribute(id, "value", old.as_deref());

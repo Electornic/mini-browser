@@ -259,6 +259,20 @@ impl JsRuntime {
         std::mem::take(&mut *self.action_queue.borrow_mut())
     }
 
+    /// Of those, the focus moves alone. The rest stay for
+    /// [`Self::take_queued_actions`].
+    pub(crate) fn take_queued_focus(&self) -> Vec<ActivationAction> {
+        let moves = |item: &mut QueuedAction| {
+            matches!(
+                item.action,
+                ActivationAction::Focus(_) | ActivationAction::Blur(_)
+            )
+        };
+        let mut queue = self.action_queue.borrow_mut();
+        let taken = queue.extract_if(.., moves);
+        taken.map(|item| item.action).collect()
+    }
+
     /// Fire the pending `<details>` `toggle` events. Returns whether any
     /// were pending.
     pub(super) fn fire_details_toggles(&self) -> bool {

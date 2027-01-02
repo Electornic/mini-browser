@@ -274,27 +274,29 @@
 
     // Walk the nodes under the common ancestor in tree order. `visit(node,
     // contained)` returns true to skip the node's subtree.
+    //
+    // Only the first and the last child on the way hold a boundary (its key,
+    // from the common ancestor down); the ones between are all in the range.
     function walk(range, visit) {
         var s = slotOf(range);
         var top = range.commonAncestorContainer;
-        function inside(n) {
-            var p = parentOf(n);
-            if (p === null) return false;
-            var i = indexOf(n);
-            return comparePoints(p, i, s.sc, s.so) >= 0 && comparePoints(p, i + 1, s.ec, s.eo) <= 0;
-        }
-        function go(n) {
-            var list = kids(n);
-            for (var i = 0; i < list.length; i++) {
-                var child = list[i];
-                // Children entirely before the start or after the end.
-                if (comparePoints(n, i + 1, s.sc, s.so) <= 0) continue;
-                if (comparePoints(n, i, s.ec, s.eo) >= 0) break;
-                if (!visit(child, inside(child))) go(child);
+        if (isCharData(top)) { visit(top, false); return; }
+        function go(n, depth, start, end) {
+            var list = kids(n), last = list.length - 1;
+            var first = start ? start[depth] : 0;
+            var startsIn = start !== null && depth + 1 < start.length;
+            var endsIn = end !== null && depth + 1 < end.length;
+            if (end) {
+                var until = endsIn ? end[depth] : end[depth] - 1;
+                if (until < last) last = until;
+            }
+            for (var i = first; i <= last; i++) {
+                var from = startsIn && i === first ? start : null;
+                var to = endsIn && i === last ? end : null;
+                if (!visit(list[i], !from && !to)) go(list[i], depth + 1, from, to);
             }
         }
-        if (isCharData(top)) visit(top, false);
-        else go(top);
+        go(top, keyOf(top, 0).length - 1, keyOf(s.sc, s.so), keyOf(s.ec, s.eo));
     }
 
     install(proto, 'toString', function toString() {

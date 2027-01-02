@@ -95,14 +95,13 @@ impl<'a> selectors::Element for MatchingElement<'a> {
     type Impl = MiniBrowserSelectorImpl;
 
     fn opaque(&self) -> OpaqueElement {
-        // The selectors crate uses opaque pointer identity for `:scope` and
-        // similar features; we don't model those, but the trait still
-        // requires a stable, comparable token. Hashing `(doc as *const, id)`
-        // would be ideal but `OpaqueElement::new` takes any reference, so
-        // we feed it a stable per-id-per-document address by indexing
-        // into the document's nodes vec via the id's raw value as offset.
-        // Falling back to a static address keeps the API requirement met
-        // even when the slot has been tombstoned.
+        // The selectors crate goes by opaque pointer identity for `:scope`
+        // (what a script asks an element about) and similar features. Hashing
+        // `(doc as *const, id)` would be ideal but `OpaqueElement::new` takes
+        // any reference, so we feed it a stable per-id-per-document address
+        // by indexing into the document's nodes vec via the id's raw value as
+        // offset. Falling back to a static address keeps the API requirement
+        // met even when the slot has been tombstoned.
         match self.doc.get(self.id) {
             Some(node) => OpaqueElement::new(node),
             None => OpaqueElement::new(self.doc),
