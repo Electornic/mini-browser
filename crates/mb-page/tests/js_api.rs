@@ -4204,6 +4204,9 @@ fn a_page_s_own_stream_is_the_body_of_a_response() {
            }).catch(e => { out.push(e.name); });
            var s = new ReadableStream({ start(c) { c.enqueue(bytes); } }), two = [new Response(s), new Response(s)], reader = s.getReader();
            reader.read(); reader.releaseLock(); out.push(two[0].bodyUsed, two[1].bodyUsed);
+           // (What only looks like bytes fails; it doesn't wait forever.)
+           var fake = 'waits';
+           new Response(new ReadableStream({ start(c) { c.enqueue(Object.create(Uint8Array.prototype)); } })).text().catch(e => { fake = e.name; });
            // (Nor does what the page did to promises since.)
            var late = new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('ok')); c.close(); } }));
            var was = Object.getOwnPropertyDescriptor(Promise.prototype, 'constructor');
@@ -4217,8 +4220,8 @@ fn a_page_s_own_stream_is_the_body_of_a_response() {
     );
     b.js.drain_pending_jobs();
     assert_eq!(
-        run(&mut b, "out.push(late), out.join()"),
-        "\"true,true,TypeError,TypeError,true,true,가,TypeError,okfalse\""
+        run(&mut b, "out.push(late, fake), out.join()"),
+        "\"true,true,TypeError,TypeError,true,true,가,TypeError,okfalse,TypeError\""
     );
 }
 

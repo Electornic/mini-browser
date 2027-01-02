@@ -254,6 +254,10 @@
     if (!responseBody) return;
     // A response made from a page's own stream.
     var Uint8ArrayCtor = Uint8Array, setBytes = Uint8Array.prototype.set;
+    var typed = Object.getPrototypeOf(Uint8Array.prototype);
+    var typedName = Object.getOwnPropertyDescriptor(typed, Symbol.toStringTag).get;
+    var typedLength = Object.getOwnPropertyDescriptor(typed, 'length').get;
+    function lengthOf(bytes) { return apply(typedLength, bytes, []); }
     responseBody.isStream = function (body) {
         return body !== null && typeof body === 'object' && !!apply(weakGet, streams, [body]);
     };
@@ -270,20 +274,24 @@
         var st = apply(weakGet, streams, [stream]), chunks = [], size = 0, all = deferred();
         new ReadableStreamDefaultReader(stream);
         function came(r) {
+            try { take(r); } catch (e) { all.reject(e); }
+        }
+        function take(r) {
             if (r.done) {
                 var bytes = new Uint8ArrayCtor(size);
-                for (var i = 0, at = 0; i < chunks.length; at += chunks[i++].length) apply(setBytes, bytes, [chunks[i], at]);
-                try { all.resolve(use(apply(decode, decoder, [bytes]))); } catch (e) { all.reject(e); }
+                for (var i = 0, at = 0; i < chunks.length; at += lengthOf(chunks[i++])) apply(setBytes, bytes, [chunks[i], at]);
+                all.resolve(use(apply(decode, decoder, [bytes])));
                 return;
             }
-            if (!(r.value instanceof Uint8ArrayCtor)) {
+            // (What only inherits from it has no bytes.)
+            if (apply(typedName, r.value, []) !== 'Uint8Array') {
                 var wrong = new TypeErrorCtor('Received non-Uint8Array chunk');
                 quiet({ promise: cancelStream(st, wrong) });
                 all.reject(wrong);
                 return;
             }
             apply(push, chunks, [r.value]);
-            size += r.value.length;
+            size += lengthOf(r.value);
             next();
         }
         function next() { then(readFrom(st), came, all.reject); }
