@@ -660,12 +660,16 @@ fn grid_template(value: Option<&Value>) -> Vec<GridTemplateComponent<String>> {
 /// line names (items may be placed by them) or a track `calc()` that keeps
 /// a `%` (taffy's `TaffyTree` resolves calc to 0 — 5s).
 fn grid_needs_legacy(node: &StyledNode) -> bool {
-    ["grid-template-columns", "grid-template-rows"]
-        .iter()
-        .any(|name| match node.value(name) {
-            Some(Value::TrackList(list)) => !list.names.is_empty() || !list.calcs.is_empty(),
-            _ => false,
-        })
+    [
+        "grid-template-columns",
+        "grid-template-rows",
+        "grid-auto-rows",
+    ]
+    .iter()
+    .any(|name| match node.value(name) {
+        Some(Value::TrackList(list)) => !list.names.is_empty() || !list.calcs.is_empty(),
+        _ => false,
+    })
 }
 
 fn track_to_taffy(track: &TrackSize) -> TrackSizingFunction {

@@ -336,9 +336,7 @@ pub(super) fn layout_grid_children<'a>(
         .map(|&(area, _, _)| area.row_end)
         .max()
         .unwrap_or(0);
-    let more = implicit_tracks(container, "grid-auto-rows");
-    let missing = n_rows.saturating_sub(row_axis.tracks.len());
-    row_axis.tracks.extend(more.take(missing));
+    row_axis.add_implicit(container, "grid-auto-rows", n_rows);
     let item_height = |box_idx: usize| {
         boxes[box_idx]
             .as_ref()
@@ -736,6 +734,33 @@ struct Axis {
 }
 
 impl Axis {
+    /// Up to `count` tracks, with the ones that `grid-auto-columns` or
+    /// `grid-auto-rows` (`name`) says of, over and over.
+    fn add_implicit(&mut self, container: &StyledNode, name: &str, count: usize) {
+        let missing = count.saturating_sub(self.tracks.len());
+        let list = match container.value(name) {
+            Some(Value::TrackList(list)) if !list.tracks.is_empty() => list,
+            _ => {
+                self.tracks.extend(vec![TrackSize::Auto; missing]);
+                return;
+            }
+        };
+        // Its `calc()`s are after the ones that are here.
+        let before = u16::try_from(self.calcs.len()).unwrap_or(u16::MAX);
+        let breadth = |breadth| match breadth {
+            TrackBreadth::Calc(i) => TrackBreadth::Calc(i.saturating_add(before)),
+            other => other,
+        };
+        let own = list.tracks.iter().map(|track| match *track {
+            TrackSize::Calc(i) => TrackSize::Calc(i.saturating_add(before)),
+            TrackSize::MinMax(min, max) => TrackSize::MinMax(breadth(min), breadth(max)),
+            TrackSize::FitContent(limit) => TrackSize::FitContent(breadth(limit)),
+            other => other,
+        });
+        self.tracks.extend(own.cycle().take(missing));
+        self.calcs.extend(list.calcs.iter().cloned());
+    }
+
     /// `grid-area: <name>` in this axis: from the line named `<name>-start`
     /// (or `<name>`) to the one named `<name>-end` (or `<name>`) after it.
     fn named_span(&self, name: &str) -> Option<AxisHint> {
@@ -1433,18 +1458,6 @@ fn last_column(item: &StyledNode) -> usize {
     .max(start)
 }
 
-/// The tracks that `grid-auto-columns` or `grid-auto-rows` says of, over and
-/// over.
-fn implicit_tracks(container: &StyledNode, name: &str) -> impl Iterator<Item = TrackSize> + use<> {
-    let own = match container.value(name) {
-        Some(Value::TrackList(list)) if list.calcs.is_empty() && !list.tracks.is_empty() => {
-            list.tracks.clone()
-        }
-        _ => vec![TrackSize::Auto],
-    };
-    own.into_iter().cycle()
-}
-
 fn says_column_flow(container: &StyledNode) -> bool {
     matches!(container.value("grid-auto-flow"), Some(Value::Keyword(flow)) if flow.contains("column"))
 }
@@ -1493,8 +1506,7 @@ fn effective_column_tracks(container: &StyledNode, available: f32, gap: f32) -> 
         0
     };
     if count > tracks.len().max(1) {
-        let more = implicit_tracks(container, "grid-auto-columns").take(count - tracks.len());
-        tracks.extend(more);
+        axis.add_implicit(container, "grid-auto-columns", count);
         axis.collapsible.resize(count, false);
         return axis;
     }

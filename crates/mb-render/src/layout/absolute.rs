@@ -391,7 +391,8 @@ fn padding_box_as_cb(layout_box: &LayoutBox) -> ContainingBlock {
 
 /// The `auto` margins of a box that is pinned on both sides get what it leaves
 /// of the room between them (CSS 2.1 §10.3.7, §10.6.4): `inset: 0; margin:
-/// auto` is in the middle. One wider than that keeps its left side in.
+/// auto` is in the middle. One wider than that keeps its left side in; one
+/// taller is as far out at the top as at the bottom.
 fn share_room_between_sides(layout_box: &mut LayoutBox, cb: ContainingBlock) {
     let Some(node) = box_styled_node(layout_box) else {
         return;
@@ -402,8 +403,12 @@ fn share_room_between_sides(layout_box: &mut LayoutBox, cb: ContainingBlock) {
     // `room` is what the box leaves between its sides with `auto` as 0.
     let share = |names: (&str, &str), margins: (&mut f32, &mut f32), room: Option<f32>| {
         let autos = (is_auto(names.0), is_auto(names.1));
-        let half = if autos.0 && autos.1 { 0.5 } else { 1.0 };
-        let share = room.filter(|room| room.is_finite()).unwrap_or(0.0).max(0.0) * half;
+        let room = room.filter(|room| room.is_finite()).unwrap_or(0.0);
+        let share = match autos {
+            (true, true) if names.0 == "margin-left" => room.max(0.0) * 0.5,
+            (true, true) => room * 0.5,
+            _ => room,
+        };
         if autos.0 {
             *margins.0 = share;
         }

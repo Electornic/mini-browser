@@ -52,6 +52,18 @@ fn a_box_out_of_the_flow_shares_out_only_the_room_between_its_sides() {
             320.0,
             0.0,
         ),
+        // (With the one side that it may have out.)
+        (
+            "position: absolute; margin-left: auto; left: 320px; right: 0",
+            300.0,
+            0.0,
+        ),
+        // What is taller is out at both.
+        (
+            "position: absolute; margin: auto; top: 280px; bottom: 0",
+            0.0,
+            260.0,
+        ),
     ] {
         let css = format!(
             ".o {{ position: relative; width: 400px; height: 300px }}
@@ -204,6 +216,15 @@ fn rows_nobody_named_are_as_tall_as_grid_auto_rows_says() {
             [10.0, 30.0, 50.0],
         ),
         ("grid-auto-rows: minmax(40px, auto)", [40.0, 40.0, 40.0]),
+        (
+            "height: 200px; grid-auto-rows: calc(10px + 10%)",
+            [30.0, 30.0, 30.0],
+        ),
+        (
+            "height: 200px; grid-template-rows: calc(5px + 10%); \
+             grid-auto-rows: minmax(calc(10px + 10%), 30px) 20px",
+            [25.0, 30.0, 20.0],
+        ),
     ] {
         let css = format!(".g {{ display: grid; {rows} }}");
         both(
