@@ -4154,6 +4154,14 @@ fn an_inline_style_is_changed_one_declaration_at_a_time() {
         // A value is closed as it is set, and is one.
         s.cssText = ''; s.transform = 'translate(10px'; s.color = 'red'; s.color = ';width: 1px'; s.color = 'blue;'; out.push(s.cssText);
         s.cssText = 'margin: 0; margin-inline: 5px'; s.margin = '9px'; out.push(s.cssText);
+        // The names of one property are one.
+        s.cssText = ''; s.webkitTransform = s.transform = 'scale(2)'; s.webkitTransform += ' scale(3)'; out.push(s.cssText, s.transform);
+        // Where the engine can't tell, what was there stays below.
+        s.cssText = 'background-color: red; margin-top: 1px';
+        s.background = '#undefined'; s.background = '#undefined2'; s.margin = s.background = undefined; out.push(s.cssText, is.backgroundColor);
+        // What an attribute leaves open is closed once.
+        document.getElementById('p').setAttribute('style', 'background-image: url(a.png');
+        s.left = '1px'; s.left = '2px'; out.push(s.cssText, s.left);
         out.join('|')";
     assert_eq!(
         run(&mut b, source),
@@ -4163,7 +4171,10 @@ fn an_inline_style_is_changed_one_declaration_at_a_time() {
          margin: 2px; color: red; margin-top: 9px|margin: 2px; color: blue; margin-top: 9px|\
          color: blue|color: blue|margin-top: 5px; font-family: A/**/B|border-collapse: collapse; border: 0|\
          --No: ; --Yes: 3px; width: var(--No, 10px); height: var(--Yes); color: red|true|false,3px|\
-         margin-top: 3px|text-decoration: underline dotted red|transform: translate(10px); color: red|margin: 9px\""
+         margin-top: 3px|text-decoration: underline dotted red|transform: translate(10px); color: red|margin: 9px|\
+         transform: scale(2) scale(3)|scale(2) scale(3)|\
+         background-color: red; margin-top: 1px; background: #undefined2|rgb(255, 0, 0)|\
+         background-image: url(a.png); left: 2px|2px\""
     );
 }
 

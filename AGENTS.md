@@ -163,7 +163,7 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 ### 코드 스타일
 - 작은 함수 + 좋은 이름 우선, 주석은 *왜* 만 (무엇은 코드가 말함).
 - 모든 변경은 cargo fmt 통과. clippy clean.
-- 제품 코드의 `unsafe` 는 파일 다섯: `mb-dom/src/resource.rs` `as_bytes_mut`(디코더가 `Vec<u32>` 에 바로 쓰게 하는 바이트 보기, 호환성 3차 R4)와 `mb-page/src/js/modules.rs` `compile`/`compile_pending`(QuickJS FFI 로 모듈을 컴파일하며 `import.meta.url` 을 세움 — 5차 3d, rquickjs 가 평가 전 `import.meta` 를 안 내줌; 리뷰 완료 2026-12-05 — rquickjs 0.14 `Module::declare` 와 같은 컴파일·소유 처리에 `import.meta.url` 만 더함), `mb-page/src/js/canvas.rs`(`putImageData` 가 받은 `ArrayBuffer` 를 읽는 동안만 빌림), `mb-page/src/js/survey_hooks.rs` `keep_stop`(멈춤 오류인지 묻기만 함), `mb-render/src/font_system.rs` `share_system_font_files`(`/System/` 글꼴 파일을 메모리에 매핑). 새로 쓰려면 같은 수준의 안전 근거 주석과 리뷰.
+- 제품 코드의 `unsafe` 는 파일 여섯: `mb-dom/src/resource.rs` `as_bytes_mut`(디코더가 `Vec<u32>` 에 바로 쓰게 하는 바이트 보기, 호환성 3차 R4)와 `mb-page/src/js/modules.rs` `compile`/`compile_pending`(QuickJS FFI 로 모듈을 컴파일하며 `import.meta.url` 을 세움 — 5차 3d, rquickjs 가 평가 전 `import.meta` 를 안 내줌; 리뷰 완료 2026-12-05 — rquickjs 0.14 `Module::declare` 와 같은 컴파일·소유 처리에 `import.meta.url` 만 더함), `mb-page/src/js/canvas.rs`(`putImageData` 가 받은 `ArrayBuffer` 를 읽는 동안만 빌림), `mb-page/src/js/platform.rs`(`TextDecoder` 가 받은 바이트를 글로 베끼는 동안만 빌림), `mb-page/src/js/survey_hooks.rs` `keep_stop`(멈춤 오류인지 묻기만 함), `mb-render/src/font_system.rs` `share_system_font_files`(`/System/` 글꼴 파일을 메모리에 매핑). 새로 쓰려면 같은 수준의 안전 근거 주석과 리뷰.
 - 새 dep 추가는 의식적으로 — crate 분할의 dep 그래프를 깨지 말 것 (mb-dom·mb-style 에 IO 금지, mb-render 에 네트워크 금지, mb-agent 는 mb-page 만 등).
 - 한 crate 안에서 다른 crate 의 데이터 타입을 참조할 때:
   - mb-render 내부에서는 `crate::css::Color` 처럼 짧게 (`pub(crate) use mb_dom::*` 덕분).

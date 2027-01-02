@@ -749,15 +749,19 @@
         return styleNames;
     }
 
+    // `null` takes it out; `undefined` is a word that is no value.
+    function setStyle(nodeId, prop, value) {
+        if (value === undefined) return;
+        globalThis.__mb_elem_style_set(nodeId, prop, value === null ? '' : String(value));
+    }
+
     function makeStyle(nodeId) {
         var methods = {
             getPropertyValue: function (prop) {
                 return globalThis.__mb_elem_style_get(nodeId, String(prop));
             },
             setProperty: function (prop, value) {
-                globalThis.__mb_elem_style_set(
-                    nodeId, String(prop), value == null ? '' : String(value)
-                );
+                setStyle(nodeId, String(prop), value);
             },
             removeProperty: function (prop) {
                 var old = globalThis.__mb_elem_style_get(nodeId, String(prop));
@@ -799,9 +803,7 @@
             set: function (target, key, value) {
                 if (typeof key !== 'string') { target[key] = value; return true; }
                 if (key === 'cssText') { target.cssText = value; return true; }
-                globalThis.__mb_elem_style_set(
-                    nodeId, styleProp(key), value == null ? '' : String(value)
-                );
+                setStyle(nodeId, styleProp(key), value);
                 return true;
             },
         });

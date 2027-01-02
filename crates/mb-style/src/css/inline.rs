@@ -3,14 +3,20 @@
 //! for.
 
 use super::properties::{self, ValueKind};
-use super::{Value, declaration, logical};
+use super::{Declaration, Value, declaration, logical};
 
 /// The declarations of a `style` attribute's text, each as it is written. A
 /// `;` in brackets, in quotes or in a `url(…)` ends none (`data:` addresses
 /// have one). A comment is left out, or is an empty one where it is all that
-/// keeps two words apart.
+/// keeps two words apart. What the last leaves open is closed.
 pub fn declaration_texts(text: &str) -> Vec<String> {
-    let mut all = split(text).texts;
+    let Split {
+        texts: mut all,
+        closers,
+    } = split(text);
+    if let Some(last) = all.last_mut() {
+        last.push_str(&closers);
+    }
     all.retain(|one| !one.trim().is_empty());
     all
 }
@@ -150,11 +156,15 @@ pub fn sets_some_of(name: &str, other: &str) -> bool {
     longhands_of(other).iter().any(|one| all.contains(one))
 }
 
-/// Whether `value` is surely none that the shorthand `name` takes: then it
-/// sets nothing, and what was set stays. Only for those whose values the
-/// engine reads all of; about any other it can't tell.
-pub fn is_wrong_for_shorthand(name: &str, value: &str) -> bool {
-    let name = properties::chrome_alias(name).unwrap_or(name);
+/// Whether `value` is one that the property `name` takes, for a shorthand:
+/// a wrong one sets none of what it is short for. None if the engine can't
+/// tell: it reads all the values of the box's shorthands only. (Any other
+/// property is its own, so it is as good as right.)
+pub fn is_shorthand_value(name: &str, value: &str) -> Option<bool> {
+    let name = properties::unprefixed(name);
+    if name != "all" && longhands_of(name).len() < 2 {
+        return Some(true);
+    }
     let all_read = ["margin", "padding", "inset"]
         .iter()
         .any(|box_side| name.starts_with(box_side))
@@ -170,31 +180,57 @@ pub fn is_wrong_for_shorthand(name: &str, value: &str) -> bool {
                 | "border-style"
                 | "border-color"
         );
-    if !all_read || longhands_of(name).len() < 2 {
-        return false;
-    }
     match declaration::has_references(value) {
         // (What they are is only known later.)
-        Some(true) => return false,
+        Some(true) => return Some(true),
         Some(false) => {}
-        None => return true,
+        None => return Some(false),
     }
     let lower = value.to_ascii_lowercase();
-    match super::parse_property_value(name, &lower) {
-        Some(all) => all.iter().any(|one| {
-            match (properties::lookup(&one.name), &one.value) {
-                (Some(ValueKind::Other) | None, _) => false,
-                // (A word that the property doesn't have, kept as it was.)
-                (Some(kind), Value::Keyword(word)) => !kind.accepts_keyword(word),
-                (Some(ValueKind::Length(_)), Value::Color(_)) => true,
-                // (Only a zero is a length without its unit.)
-                (Some(ValueKind::Length(_)), Value::Number(number)) => *number != 0.0,
-                _ => false,
+    let Some(all) = super::parse_property_value(name, &lower) else {
+        // (It may have what the engine doesn't know yet.)
+        let is_known = all_read && !lower.split_ascii_whitespace().any(is_unknown_word);
+        return is_known.then_some(false);
+    };
+    let mut is_sure = true;
+    for one in &all {
+        let is_right = match (properties::lookup(&one.name), &one.value) {
+            (Some(ValueKind::Other) | None, _) => true,
+            // (A word that the property doesn't have, kept as it was.)
+            (Some(kind), Value::Keyword(word)) => {
+                is_sure &= !is_unknown_word(word);
+                kind.accepts_keyword(word) || is_unknown_word(word)
             }
-        }),
-        // (It may be a function that the engine doesn't have.)
-        None => !lower.contains('('),
+            // (Only a zero is a length without its unit.)
+            (Some(ValueKind::Length(_)), Value::Number(number)) => *number == 0.0,
+            (Some(ValueKind::Length(_)), Value::Color(_)) => false,
+            _ => true,
+        };
+        if !is_right {
+            return all_read.then_some(false);
+        }
     }
+    is_sure.then_some(true)
+}
+
+/// Whether `word` of a value may be one that a browser knows and the engine
+/// doesn't: a function, a number with some unit, a browser's own name.
+fn is_unknown_word(word: &str) -> bool {
+    let number = word.trim_start_matches(['+', '-', '.']);
+    word.contains('(')
+        || word.starts_with("-webkit-")
+        || word == "anchor-center"
+        || number.starts_with(|ch: char| ch.is_ascii_digit())
+            && number.ends_with(|ch: char| ch.is_ascii_lowercase())
+            && super::parse_property_value("margin-top", word).is_none_or(|all| {
+                matches!(
+                    all[..],
+                    [Declaration {
+                        value: Value::Keyword(_),
+                        ..
+                    }]
+                )
+            })
 }
 
 const SHORTHANDS: &[(&str, &[&str])] = &[
@@ -469,37 +505,38 @@ mod tests {
 
     #[test]
     fn a_shorthand_refuses_what_is_surely_none_of_its_values() {
-        for (name, value, wrong) in [
-            ("margin", "1px auto", false),
-            ("margin", "AUTO", false),
-            ("margin", "0", false),
-            ("margin", "inherit", false),
-            ("margin", "calc(1px + 2%)", false),
-            ("margin", "var(--space)", false),
-            ("margin", "var(space)", true),
-            ("margin", "nonsense", true),
-            ("margin", "5", true),
-            ("margin", "1px 5", true),
-            ("margin", "1px !important", true),
-            ("margin-block", "1px auto", false),
-            ("margin-block", "nonsense", true),
-            ("margin-block", "red", true),
-            ("border", "1px solid red", false),
-            ("border", "0", false),
-            ("border", "1px solid color-mix(in srgb, red, blue)", false),
-            ("border", "1px nonsense", true),
+        for (name, value, takes) in [
+            ("margin", "1px auto", Some(true)),
+            ("margin", "AUTO", Some(true)),
+            ("margin", "0", Some(true)),
+            ("margin", "inherit", Some(true)),
+            ("margin", "calc(1px + 2%)", Some(true)),
+            ("margin", "var(--space)", Some(true)),
+            ("margin", "var(space)", Some(false)),
+            ("margin", "nonsense", Some(false)),
+            ("margin", "5", Some(false)),
+            ("margin", "1px 5", Some(false)),
+            ("margin", "1px !important", Some(false)),
+            ("margin-block", "1px auto", Some(true)),
+            ("margin-block", "nonsense", Some(false)),
+            ("margin-block", "red", Some(false)),
+            ("border", "1px solid red", Some(true)),
+            ("border", "0", Some(true)),
+            ("border", "1px solid color-mix(in srgb, red, blue)", None),
+            ("border", "1px solid -webkit-link", None),
+            ("margin", "1cqw", None),
+            ("border", "1px nonsense", Some(false)),
             // (Not all read by the engine, so it can't tell.)
-            ("text-decoration", "underline dotted red", false),
-            ("place-content", "center space-between", false),
-            ("border-radius", "10px / 20px", false),
-            ("transition", "all 1s", false),
-            ("color", "nonsense", false),
+            ("text-decoration", "underline dotted red", None),
+            ("place-content", "center space-between", None),
+            ("border-radius", "10px / 20px", None),
+            ("transition", "all 1s", Some(true)),
+            ("background", "#undefined", None),
+            ("all", "nonsense", None),
+            ("all", "inherit", Some(true)),
+            ("color", "nonsense", Some(true)),
         ] {
-            assert_eq!(
-                is_wrong_for_shorthand(name, value),
-                wrong,
-                "{name}: {value}"
-            );
+            assert_eq!(is_shorthand_value(name, value), takes, "{name}: {value}");
         }
     }
 

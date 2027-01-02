@@ -1509,13 +1509,13 @@ fn parse_style_decls(s: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The name of a property in one case, but for a custom one's: that is as it
-/// is written.
+/// The one name of a property, whichever of its aliases in whatever case it
+/// was written as. A custom one's is as it is written.
 fn property_name(name: &str) -> String {
-    match name.starts_with("--") {
-        true => name.to_string(),
-        false => name.to_ascii_lowercase(),
+    if name.starts_with("--") {
+        return name.to_string();
     }
+    css::properties::unprefixed(&name.to_ascii_lowercase()).to_string()
 }
 
 fn serialize_style_decls(decls: &[(String, String)]) -> String {
@@ -1540,14 +1540,17 @@ fn style_get(style_attr: &str, prop: &str) -> String {
 // as no later declaration is for the same property: a shorthand and what it
 // is short for are. Those that `prop` is all of go with it. None if nothing
 // changes: `value` is more than one declaration's, or is none that the
-// shorthand takes.
+// shorthand takes. Where the engine can't tell, what was there stays below
+// it, as a browser that refuses it has it.
 fn style_set(style_attr: &str, prop: &str, value: &str) -> Option<String> {
     let prop = property_name(prop);
     let removes = value.trim().is_empty();
     let value = css::one_value(value)?;
-    if !removes && css::is_wrong_for_shorthand(&prop, &value) {
-        return None;
-    }
+    let replaces = match css::is_shorthand_value(&prop, &value) {
+        _ if removes => true,
+        Some(false) => return None,
+        fits => fits.is_some(),
+    };
     let mut decls = parse_style_decls(style_attr);
     let at = decls.iter().position(|(k, _)| *k == prop);
     let is_last = |at: &usize| {
@@ -1557,7 +1560,7 @@ fn style_set(style_attr: &str, prop: &str, value: &str) -> Option<String> {
     match at.filter(is_last) {
         Some(at) if !removes => decls[at].1 = value,
         _ => {
-            decls.retain(|(k, _)| !css::sets_all_of(&prop, k));
+            decls.retain(|(k, _)| *k != prop && !(replaces && css::sets_all_of(&prop, k)));
             if !removes {
                 decls.push((prop, value));
             }

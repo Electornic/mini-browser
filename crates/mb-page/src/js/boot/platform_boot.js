@@ -233,39 +233,14 @@
         if (isView(input)) return new Uint8ArrayCtor(input.buffer, input.byteOffset, input.byteLength);
         throw new TypeErrorCtor("TextDecoder.decode: parameter 1 is not of type 'BufferSource'");
     }
-    // WHATWG UTF-8 decoder: each maximal bad subsequence → U+FFFD.
+    // WHATWG UTF-8 decoder: each maximal bad subsequence → U+FFFD. (In Rust:
+    // whole answers go through it.)
+    var textOf = globalThis.__mb_text_of;
+    delete globalThis.__mb_text_of;
     TextDecoder.prototype.decode = function (input) {
-        var bytes = bytesOf(input), out = '', i = 0, fatal = this.__fatal;
-        if (!this.__ignoreBOM && bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) i = 3;
-        function bad() {
-            if (fatal) throw new TypeErrorCtor('TextDecoder.decode: the encoded data was not valid');
-            out += '�';
-        }
-        while (i < bytes.length) {
-            var b = bytes[i];
-            if (b < 0x80) { out += fromCharCode(b); i++; continue; }
-            var need, cp, lower = 0x80, upper = 0xBF;
-            if (b >= 0xC2 && b <= 0xDF) { need = 1; cp = b & 0x1F; }
-            else if (b >= 0xE0 && b <= 0xEF) { need = 2; cp = b & 0x0F; if (b === 0xE0) lower = 0xA0; if (b === 0xED) upper = 0x9F; }
-            else if (b >= 0xF0 && b <= 0xF4) { need = 3; cp = b & 0x07; if (b === 0xF0) lower = 0x90; if (b === 0xF4) upper = 0x8F; }
-            else { bad(); i++; continue; }
-            var j = i + 1, ok = true;
-            for (var k = 0; k < need; k++, j++) {
-                var nb = bytes[j];
-                if (j >= bytes.length || nb < lower || nb > upper) { ok = false; break; }
-                cp = (cp << 6) | (nb & 0x3F);
-                lower = 0x80; upper = 0xBF;
-            }
-            if (!ok) { bad(); i = j; continue; }
-            if (cp >= 0x10000) {
-                cp -= 0x10000;
-                out += fromCharCode(0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF));
-            } else {
-                out += fromCharCode(cp);
-            }
-            i = j;
-        }
-        return out;
+        var text = textOf(bytesOf(input), this.__fatal, this.__ignoreBOM);
+        if (typeof text !== 'string') throw new TypeErrorCtor('TextDecoder.decode: the encoded data was not valid');
+        return text;
     };
     if (typeof globalThis.TextEncoder !== 'function') globalThis.TextEncoder = TextEncoder;
     if (typeof globalThis.TextDecoder !== 'function') globalThis.TextDecoder = TextDecoder;
