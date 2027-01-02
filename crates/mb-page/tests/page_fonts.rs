@@ -689,6 +689,10 @@ fn a_font_that_never_answers_holds_a_page_only_so_long() {
         until_wide(&mut browser);
         assert_eq!(hold_sorted(&asked), "/ /a.ttf?slow");
     }
+    // Nobody waits for the files of one that is drawn without fonts.
+    let mut browser = visit(&format!("{site}/"), false, false);
+    browser.display_list(800, 600, &WindowInput::default());
+    assert!(!browser.is_loading());
 }
 
 #[test]
