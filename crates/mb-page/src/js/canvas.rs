@@ -522,6 +522,9 @@ pub(super) fn register_canvas(
         "draw",
         Func::from(
             move |id: u32, op: u32, path: Option<Class<'_, PathHandle>>, even_odd: bool| {
+                if op >= 2 {
+                    on.make_clip_room(id);
+                }
                 on.draw(id, |canvas| {
                     with_path(canvas, path.as_ref(), |canvas, path| match op {
                         0 => canvas.fill(path, even_odd),
@@ -867,6 +870,11 @@ impl Surfaces {
         } else {
             self.tell(&mut store);
         }
+    }
+
+    fn make_clip_room(&self, id: u32) {
+        let mut store = self.store.borrow_mut();
+        store.make_clip_room(&self.document.borrow(), NodeId::from_raw(id));
     }
 
     /// `createPattern`; `None` paints nothing.

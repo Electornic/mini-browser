@@ -737,8 +737,7 @@ fn overflow_clip(layout_box: &LayoutBox, node: &NodeStyle) -> Option<(Rect, Opti
     }
     let axis = |name: &str| keyword(node, name).or_else(|| keyword(node, "overflow"));
     let (x, y) = (axis("overflow-x"), axis("overflow-y"));
-    let clips =
-        |k: Option<&str>| matches!(k, Some("hidden" | "clip" | "scroll" | "auto" | "overlay"));
+    let clips = |k: Option<&str>| matches!(k, Some("hidden" | "clip" | "scroll" | "auto"));
     let (clip_x, clip_y) = match (clips(x), clips(y)) {
         (false, false) => return None,
         // `visible` next to anything but `clip` computes to `auto`.
@@ -746,8 +745,8 @@ fn overflow_clip(layout_box: &LayoutBox, node: &NodeStyle) -> Option<(Rect, Opti
         (false, true) => (y != Some("clip"), true),
         (true, true) => (true, true),
     };
-    let scrolls = |k: Option<&str>| matches!(k, Some("hidden" | "scroll" | "auto" | "overlay"));
-    let user = |k: Option<&str>| matches!(k, Some("scroll" | "auto" | "overlay"));
+    let scrolls = |k: Option<&str>| matches!(k, Some("hidden" | "scroll" | "auto"));
+    let user = |k: Option<&str>| matches!(k, Some("scroll" | "auto"));
     let scroller = (scrolls(x) || scrolls(y)).then(|| user(x) || user(y));
     let padding = layout_box.dimensions.padding_box();
     let rect = Rect {

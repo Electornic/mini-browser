@@ -452,3 +452,93 @@ fn a_number_in_a_narrow_hebrew_text_is_all_there() {
     // Where the parts fit, the rows end at them.
     assert_eq!(picture("010-1234-5678", 56).1, 4);
 }
+
+/// What a transform does to a text: as large, mirrored or flattened, in the
+/// same rows.
+#[test]
+fn a_transformed_text_is_the_same_text() {
+    let html = "<html><body><p>The quick brown fox jumps over the lazy dog again</p></body></html>";
+    let css = |transform: &str| {
+        format!(
+            "body {{ margin: 0 }} p {{ margin: 0; width: 120px; font-size: 16px; line-height: 20px;
+             transform: {transform} }}"
+        )
+    };
+    // How far right the ink of each line goes, in the text's own pixels.
+    let lines = |x_scale: f32, y_scale: f32| -> Vec<f32> {
+        // (A transform is around the middle of the 120 by 100 box.)
+        let (x, y) = (60.0 * (x_scale - 1.0), 50.0 * (y_scale - 1.0));
+        let transform = format!("translate({x}px, {y}px) scale({x_scale}, {y_scale})");
+        let commands = display_list(html, &css(&transform), 400.0);
+        let pixels = render::rasterize(&commands, 1000, 1000);
+        let paper = pixels[1000 * 1000 - 1];
+        let row = 20.0 * y_scale;
+        let ends = (0..(1000.0 / row) as usize).map(|line| {
+            let rows = (line as f32 * row) as usize..((line + 1) as f32 * row) as usize;
+            let right = rows
+                .filter_map(|y| (0..1000).rev().find(|x| pixels[y * 1000 + x] != paper))
+                .max();
+            right.map(|x| (x + 1) as f32 / x_scale)
+        });
+        ends.map_while(|end| end).collect()
+    };
+    let own = lines(1.0, 1.0);
+    assert!(own.len() >= 3);
+    for (x, y) in [
+        (1.5, 1.5),
+        (3.0, 3.0),
+        (7.0, 7.0),
+        (0.6, 0.6),
+        (0.5, 1.0),
+        (1.0, 2.0),
+    ] {
+        let shown = lines(x, y);
+        assert_eq!(shown.len(), own.len(), "{x} {y}: {shown:?} {own:?}");
+        for (a, b) in shown.iter().zip(&own) {
+            assert!((a - b).abs() < 4.0, "{x} {y}: {shown:?} {own:?}");
+        }
+    }
+    let ink = |transform: &str| -> Vec<usize> {
+        let commands = display_list(html, &css(transform), 400.0);
+        let pixels = render::rasterize(&commands, 200, 100);
+        let paper = pixels[200 * 100 - 1];
+        (0..200)
+            .map(|x| (0..100).filter(|y| pixels[y * 200 + x] != paper).count())
+            .collect()
+    };
+    let (plain, mirrored) = (ink("none"), ink("translateX(80px) scaleX(-1)"));
+    assert!(plain.iter().sum::<usize>() > 300);
+    let back: Vec<usize> = mirrored.into_iter().rev().collect();
+    assert_eq!(back, plain);
+}
+
+/// An emoji has its colours turned or mirrored too.
+#[test]
+fn a_picture_glyph_is_drawn_through_a_transform() {
+    let css = "body { margin: 0 } p { margin: 0; width: 40px; font-size: 40px; line-height: 48px;
+        transform: scaleX(-1) }";
+    let commands = display_list("<html><body><p>\u{FBEE5}</p></body></html>", css, 400.0);
+    let pixels = render::rasterize(&commands, 60, 60);
+    let red = |x: usize| (0..60).any(|y| pixels[y * 60 + x] & 0x00ff_ffff == 0x00ff_0000);
+    // (It is red on its left.)
+    assert!(
+        !red(5) && red(30),
+        "{:?}",
+        (0..60).filter(|x| red(*x)).collect::<Vec<_>>()
+    );
+}
+
+/// The pictures of very large glyphs are not kept: a page of them is gigabytes.
+#[test]
+fn large_glyphs_are_drawn_and_not_kept() {
+    let html = "<html><body><p>ABCDEFGHIJKLMNOPQRSTUVWXYZ</p></body></html>";
+    let css = "body { margin: 0 } p { margin: 0; font-size: 900px; white-space: nowrap }";
+    let commands = display_list(html, css, 400.0);
+    let pixels = render::rasterize(&commands, 600, 1000);
+    let paper = pixels[0];
+    assert!(pixels.iter().filter(|p| **p != paper).count() > 10_000);
+    let glyphs = mb_render::font_system::shared_swash_cache().unwrap();
+    let glyphs = mb_render::font_system::hold(glyphs);
+    let large = glyphs.image_cache.values().flatten();
+    assert_eq!(large.filter(|image| image.data.len() > 200_000).count(), 0);
+}

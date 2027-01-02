@@ -280,6 +280,11 @@ impl Canvas2d {
         }
     }
 
+    fn holds_clips(&self) -> bool {
+        let mut states = self.stack.iter().chain([&self.state]);
+        states.any(|state| state.clip.as_ref().is_some_and(|clip| clip.holds_pixels()))
+    }
+
     /// Whether drawing can mark anything: a size with pixels, inside the
     /// limits.
     fn drawable(&self) -> bool {
@@ -420,6 +425,38 @@ impl CanvasStore {
             if let Some(canvas) = self.canvases.get_mut(&id) {
                 canvas.bitmap = None;
                 self.pixels -= canvas.pixel_count();
+            }
+        }
+    }
+
+    /// Make room for a new clip of `node`'s, as [`Self::make_room`] does for
+    /// its bitmap: canvases outside the document that were made, clipped and
+    /// forgotten hold theirs for good. Nothing is drawn through a clip that
+    /// went this way, up to the `restore()` that takes it back.
+    pub fn make_clip_room(&mut self, document: &Document, node: NodeId) {
+        let Some(need) = self.canvases.get(&node).map(Canvas2d::pixel_count) else {
+            return;
+        };
+        let clip_pixels = self.clip_pixels.clone();
+        let has_room = || clip_pixels.get() + need <= MAX_CLIP_PIXELS;
+        if has_room() {
+            return;
+        }
+        let mut idle: Vec<(u64, &mut Canvas2d)> = self
+            .canvases
+            .iter_mut()
+            .filter(|(id, canvas)| {
+                **id != node && canvas.holds_clips() && !document.is_connected(**id)
+            })
+            .map(|(_, canvas)| (canvas.used, canvas))
+            .collect();
+        idle.sort_unstable_by_key(|(used, _)| *used);
+        for (_, canvas) in idle {
+            if has_room() {
+                break;
+            }
+            for state in canvas.stack.iter_mut().chain([&mut canvas.state]) {
+                ClipMask::shut(&mut state.clip);
             }
         }
     }
