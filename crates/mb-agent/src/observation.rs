@@ -296,6 +296,7 @@ pub struct ValueChange {
     pub id: NodeId,
     pub value_before: Option<ElementValue>,
     pub value_after: Option<ElementValue>,
+    /// `None`: neither on nor off (`mixed`), where the other is something.
     pub checked_before: Option<bool>,
     pub checked_after: Option<bool>,
 }
@@ -598,6 +599,15 @@ fn is_checked(index: &DomIndex<'_>, id: NodeId, role: Role) -> Option<bool> {
         Some(state) if state.eq_ignore_ascii_case("true") => Some(true),
         Some(state) if state.eq_ignore_ascii_case("mixed") => None,
         _ => Some(false),
+    }
+}
+
+/// The state of something that can be on ([`is_checked`]).
+fn shown_checked(checked: Option<bool>) -> &'static str {
+    match checked {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "mixed",
     }
 }
 
@@ -1167,8 +1177,8 @@ impl Changes {
                     out,
                     "  {} checked {} → {}",
                     id_text(change.id),
-                    change.checked_before.unwrap_or(false),
-                    change.checked_after.unwrap_or(false)
+                    shown_checked(change.checked_before),
+                    shown_checked(change.checked_after)
                 );
             }
             if change.value_before != change.value_after {
@@ -1218,8 +1228,8 @@ impl ElementObservation {
             }
             None => {}
         }
-        if let Some(checked) = self.checked {
-            let _ = write!(line, " checked={checked}");
+        if self.checked.is_some() || matches!(self.role, Role::Checkbox | Role::Radio) {
+            let _ = write!(line, " checked={}", shown_checked(self.checked));
         }
         if let Some(href) = &self.href {
             let _ = write!(line, " → {}", shown_on_a_line(href));

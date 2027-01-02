@@ -9,7 +9,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use mb_agent::{
-    AgentBrowser, AgentConfig, Observation, ObserveInput, ObserveOptions, Role, Scope, observe,
+    AgentBrowser, AgentConfig, Changes, Observation, ObserveInput, ObserveOptions, Role, Scope,
+    observe,
 };
 use mb_page::net::Url;
 use mb_page::{css, dom, html, style, view::build_document_view};
@@ -377,9 +378,26 @@ fn a_switch_the_page_made_says_whether_it_is_on() {
     );
     assert!(line_with(&lines, "Alarm").ends_with(" checked=true"));
     assert!(line_with(&lines, "Sound").ends_with(" checked=false"));
-    assert!(line_with(&lines, "All").ends_with("name=\"All\""));
+    assert!(line_with(&lines, "All").ends_with(" checked=mixed"));
     assert!(line_with(&lines, "One").ends_with(" checked=false"));
     assert!(line_with(&lines, "Wifi").ends_with(" checked=true"));
+}
+
+#[test]
+fn a_change_to_partly_checked_is_told_apart_from_off() {
+    let with = |state| {
+        let box_ = format!(r#"<div role="checkbox" aria-checked="{state}" tabindex="0">All</div>"#);
+        lines_of("", &box_).0
+    };
+    for (from, to) in [("true", "mixed"), ("mixed", "false")] {
+        let (before, mut after) = (with(from), with(to));
+        after.changed = Some(Changes::between(&before, &after, false));
+        let text = after.to_text();
+        assert!(
+            text.contains(&format!(" checked {from} → {to}\n")),
+            "{text}"
+        );
+    }
 }
 
 #[test]
