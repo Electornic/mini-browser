@@ -296,20 +296,27 @@ fn decode_raster_via_rgba8(bytes: &[u8]) -> Result<Pixmap, ResourceError> {
 }
 
 // SVG sniff: real-world SVG payloads start with either an XML prologue
-// (`<?xml ...`), the root tag (`<svg ...`), or a DOCTYPE — possibly behind
-// a UTF-8 BOM and leading whitespace. Anything else falls through to the
-// raster decoder and surfaces as a normal `DecodeImage` error.
+// (`<?xml ...`), the root tag (`<svg ...`), or a DOCTYPE — possibly behind a
+// UTF-8 BOM, whitespace and comments (what drawing programs sign with).
+// Anything else falls through to the raster decoder and surfaces as a normal
+// `DecodeImage` error.
 fn looks_like_svg(bytes: &[u8]) -> bool {
-    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    let start = bytes
-        .iter()
-        .position(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-        .unwrap_or(bytes.len());
-    let trimmed = &bytes[start..];
-    trimmed.starts_with(b"<?xml")
-        || trimmed.starts_with(b"<svg")
-        || trimmed.starts_with(b"<!DOCTYPE svg")
-        || trimmed.starts_with(b"<!DOCTYPE SVG")
+    let mut rest = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    loop {
+        rest = rest.trim_ascii_start();
+        let Some(comment) = rest.strip_prefix(b"<!--") else {
+            break;
+        };
+        let Some(end) = comment.windows(3).position(|at| at == b"-->") else {
+            return false;
+        };
+        rest = &comment[end + 3..];
+    }
+    rest.starts_with(b"<?xml")
+        || rest.starts_with(b"<svg")
+        || rest
+            .get(..13)
+            .is_some_and(|start| start.eq_ignore_ascii_case(b"<!DOCTYPE svg"))
 }
 
 fn decode_svg(url: Url, bytes: &[u8]) -> Result<LoadedImage, ResourceError> {
@@ -572,10 +579,14 @@ mod tests {
         assert!(looks_like_svg(b"<?xml version=\"1.0\"?><svg/>"));
         assert!(looks_like_svg(b"\n  <svg/>"));
         assert!(looks_like_svg(b"\xEF\xBB\xBF<svg/>"));
+        assert!(looks_like_svg(b"<!-- Drawn with X -->\n<!-- v2 --><svg/>"));
+        assert!(looks_like_svg(b"<!doctype svg><svg/>"));
     }
 
     #[test]
     fn looks_like_svg_rejects_raster() {
+        assert!(!looks_like_svg(b"<!-- <svg/>"));
+        assert!(!looks_like_svg(b"<!-- a --><html><svg/></html>"));
         // PNG signature.
         assert!(!looks_like_svg(b"\x89PNG\r\n\x1A\n"));
         // Plain text that is not XML.
