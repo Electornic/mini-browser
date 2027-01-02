@@ -46,6 +46,7 @@ pub(super) use properties::{
     shift_layout_subtree, with_containing_block_height, with_intrinsic_probe, words_may_break,
 };
 use table::is_table_container;
+pub(crate) use table::{is_row_or_group, is_table_cell};
 
 pub use clip::{
     BoxKey, ClipTable, Frame, Inset, Link, Pin, PinKind, ScrollBox, ScrollMember, ScrollTable,
@@ -107,11 +108,10 @@ pub enum BoxType {
     GridNode(Arc<NodeStyle>),
     // A table container (`display: table`): outer box behaves like a block
     // (the parent block flow stacks it normally), but its children are
-    // placed by `layout_table_children` — rows get harvested from any
-    // intermediate row groups (thead/tbody/tfoot), columns are sized from
+    // placed by `layout_table_children` — columns are sized from
     // cell intrinsic widths, and every cell in the same column shares an x
-    // and width. Rows themselves are flattened into the children vector so
-    // the renderer doesn't need a separate row box type.
+    // and width. Groups (thead/tbody/tfoot) and rows are `BlockNode`s
+    // around their cells (`table::is_row_or_group`).
     TableNode(Arc<NodeStyle>),
     AnonymousBlock,
 }

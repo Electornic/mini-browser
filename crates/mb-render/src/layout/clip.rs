@@ -717,7 +717,7 @@ fn overflow_clip(layout_box: &LayoutBox, node: &NodeStyle) -> Option<(Rect, Opti
     {
         return None;
     }
-    if is_inline_non_replaced(node) {
+    if is_inline_non_replaced(node) || super::table::is_row_or_group(node) {
         return None;
     }
     let axis = |name: &str| keyword(node, name).or_else(|| keyword(node, "overflow"));

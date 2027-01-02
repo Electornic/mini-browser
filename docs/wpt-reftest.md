@@ -422,6 +422,12 @@ taffy 가 못 맡는 서브트리를 배치하는 `flex.rs` 가 `justify-content
 
 남은 것: `safe`·`unsafe`, 옛 배치의 `baseline`(앞에 맞춤).
 
+## 표의 줄이 제 상자를 가짐 (2027-01-02, 클라우드 리눅스)
+
+`tr`·`thead`·`tbody`·`tfoot` 에 상자가 없어서 준 배경이 안 그려졌다(맥 측정에서 줄무늬 표가 하얗게 나와 찾음). 줄과 묶음을 칸을 품은 상자로 만들었다([gotchas/layout.md](gotchas/layout.md)).
+
+1,473 → **1,483**(72.9%). 새로 통과 10: `box-display/display-008`·`-009`, `normal-flow/width-applies-to-001`–`004`, `max-width-applies-to-001`–`004`. 새로 깨짐 0.
+
 ## 못 한 것·알아 둘 것
 
 - **기기마다 숫자가 다를 수 있다.** 출발선은 클라우드 리눅스(시스템 글꼴이 MacBook 과 다름)에서 잰 것이다. 테스트와 정답을 같은 기계에서 그리니 판정 영향은 작겠지만, MacBook 에서 처음 돌리면 `~`/`+`/`-` 가 조금 나올 수 있다 — 그러면 MacBook 에서 `update` 로 다시 잡는다.

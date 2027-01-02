@@ -375,3 +375,95 @@ fn linear_gradient_explicit_stop_positions_pin_color_at_those_points() {
     assert_eq!(pixels[2], 0x000000FF);
     assert_eq!(pixels[3], 0x000000FF);
 }
+
+#[test]
+fn a_row_of_a_table_has_its_background_in_its_cells() {
+    let red = Color {
+        r: 255,
+        g: 0,
+        b: 0,
+        a: 255,
+    };
+    let blue = Color {
+        r: 0,
+        g: 0,
+        b: 255,
+        ..red
+    };
+    let cells = "<td></td><td></td>";
+    let html = format!(
+        "<table><thead><tr>{cells}</tr></thead><tbody><tr>{cells}</tr><tr class=x>{cells}</tr>\
+         </tbody></table>"
+    );
+    let painted = |css: &str| -> Vec<(Color, [f32; 4])> {
+        let css = format!("td {{ width: 20px; height: 10px }} {css}");
+        let commands = display_list(&html, &css);
+        let solid = commands.iter().filter_map(|command| match command {
+            DisplayCommand::SolidRect(color, r) => Some((*color, [r.x, r.y, r.width, r.height])),
+            _ => None,
+        });
+        solid.collect()
+    };
+    // (Between the cells is the table's.)
+    for css in [
+        "tbody tr:nth-child(even) { background: red }",
+        ".x { background: red }",
+        ".x { background-color: red; position: relative; overflow: hidden }",
+    ] {
+        assert_eq!(
+            painted(css),
+            [
+                (red, [2.0, 26.0, 20.0, 10.0]),
+                (red, [24.0, 26.0, 20.0, 10.0])
+            ],
+            "{css}"
+        );
+    }
+    let close = "table { border-spacing: 0 }";
+    assert_eq!(
+        painted(&format!("{close} .x {{ background: red }}")),
+        [(red, [0.0, 20.0, 40.0, 10.0])]
+    );
+    // A group, its rows and then the cells, each over the one before.
+    assert_eq!(
+        painted(&format!(
+            "{close} thead {{ background: red }} .x {{ background: red }}
+             .x td {{ background: blue }}"
+        )),
+        [
+            (red, [0.0, 0.0, 40.0, 10.0]),
+            (red, [0.0, 20.0, 40.0, 10.0]),
+            (blue, [0.0, 20.0, 20.0, 10.0]),
+            (blue, [20.0, 20.0, 20.0, 10.0]),
+        ]
+    );
+}
+
+#[test]
+fn a_row_outside_a_table_is_a_block_with_its_background() {
+    let css = "div { display: table-row; background: red }";
+    for html in ["<div>text</div>", "<div><p>text</p></div>"] {
+        assert_eq!(
+            solid_rect_colors(&display_list(html, css)).len(),
+            1,
+            "{html}"
+        );
+    }
+}
+
+#[test]
+fn a_row_that_is_moved_or_see_through_takes_its_cells_along() {
+    let html = "<table><tr class=x><td>a</td></tr></table>";
+    let text = |css: &str| {
+        let css = format!("td {{ width: 20px; height: 10px }} .x {{ {css} }}");
+        let commands = display_list(html, &css);
+        let text = text_commands(&commands)[0].clone();
+        (text.x, text.y, text.color.a)
+    };
+    let (x, y, a) = text("");
+    assert_eq!(
+        text("position: relative; left: 5px; top: 3px"),
+        (x + 5.0, y + 3.0, a)
+    );
+    assert!(text("opacity: 0.5").2 < a);
+}

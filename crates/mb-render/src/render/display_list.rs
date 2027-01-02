@@ -538,6 +538,12 @@ fn paint_self(
     // through the image instead.
     match super::mask::mask_command(layout_box, alpha, ctx.paint) {
         Some(masked) => commands.extend(masked),
+        None if layout_box
+            .styled_node()
+            .is_some_and(crate::layout::is_row_or_group) =>
+        {
+            row_background(layout_box, alpha, commands);
+        }
         None => commands.extend(background_command(layout_box, alpha)),
     }
     if let Some(command) = gradient_command(layout_box, alpha) {
@@ -1119,6 +1125,53 @@ fn shadow_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> 
         color: apply_alpha(shadow.color, alpha),
         hole: Some((border, border_radii(node))),
     }))
+}
+
+/// The background colour of a row or a group of rows: in its cells, not in
+/// the spacing between them. (A row outside a table has none here, and is a
+/// block.)
+fn row_background(layout_box: &LayoutBox, alpha: f32, commands: &mut Vec<DisplayCommand>) {
+    let background = background_command(layout_box, alpha);
+    let Some(DisplayCommand::SolidRect(color, _) | DisplayCommand::RoundedRect(color, ..)) =
+        background
+    else {
+        return;
+    };
+    let mut strip: Option<Rect> = None;
+    let mut boxes: Vec<&LayoutBox> = layout_box.children.iter().rev().collect();
+    if boxes.is_empty() {
+        commands.extend(background);
+        return;
+    }
+    while let Some(row) = boxes.pop() {
+        if row
+            .styled_node()
+            .is_some_and(crate::layout::is_row_or_group)
+        {
+            boxes.extend(row.children.iter().rev());
+            continue;
+        }
+        if !row.styled_node().is_some_and(crate::layout::is_table_cell) {
+            commands.extend(background);
+            return;
+        }
+        let cell = row.dimensions.border_box();
+        match &mut strip {
+            // (Cells with nothing between them are one.)
+            Some(strip)
+                if strip.x + strip.width == cell.x
+                    && (strip.y, strip.height) == (cell.y, cell.height) =>
+            {
+                strip.width += cell.width;
+            }
+            _ => commands.extend(
+                strip
+                    .replace(cell)
+                    .map(|strip| DisplayCommand::SolidRect(color, strip)),
+            ),
+        }
+    }
+    commands.extend(strip.map(|strip| DisplayCommand::SolidRect(color, strip)));
 }
 
 fn background_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
