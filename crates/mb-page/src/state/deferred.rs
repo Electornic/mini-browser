@@ -125,13 +125,12 @@ impl BrowserState {
         let wake = self.session.wake().clone();
         async_runtime::handle().spawn_blocking(move || {
             let (tell, ones) = mpsc::channel();
-            for url in deferred.images {
-                let tell = tell.clone();
-                std::thread::spawn(move || {
-                    let image = resource::load_image(&url);
-                    let _ = tell.send(One::Image(url.to_string(), image));
+            let pictures = tell.clone();
+            std::thread::spawn(move || {
+                resource::fetch_each(&deferred.images, resource::load_image, |index, image| {
+                    let _ = pictures.send(One::Image(deferred.images[index].to_string(), image));
                 });
-            }
+            });
             if let Some(url) = deferred.favicon {
                 let tell = tell.clone();
                 std::thread::spawn(move || {
