@@ -29,6 +29,34 @@ fn typed_chars_append_to_focused_input_value_attribute() {
     );
 }
 
+/// What is typed in a `<textarea>` goes after the text it came with, and is
+/// all it shows.
+#[test]
+fn typing_goes_on_from_the_text_of_a_textarea() {
+    let mut browser = browser_with_html("<div><textarea>one</textarea></div>");
+    browser.address_bar_focused = false;
+    browser.focused_node = browser.node_at_dom_path(&[0]);
+    let shown = |browser: &mut BrowserState| -> Vec<String> {
+        let _ = browser.display_list(800, 600, &input::WindowInput::default());
+        let view = browser.current_view().unwrap();
+        let texts = view.commands.iter().filter_map(|command| match command {
+            render::DisplayCommand::Text(text) => Some(text.text.clone()),
+            _ => None,
+        });
+        texts.collect()
+    };
+    assert_eq!(shown(&mut browser), ["one"]);
+    for (typed, backspace_pressed, now) in [(" two", false, "one two"), ("", true, "one tw")] {
+        let input = input::WindowInput {
+            typed: typed.into(),
+            backspace_pressed,
+            ..input::WindowInput::default()
+        };
+        browser.apply_input(&input, 800, 600);
+        assert_eq!(shown(&mut browser), [now]);
+    }
+}
+
 #[test]
 fn backspace_pops_last_char_from_focused_input() {
     let mut browser = browser_with_html(r#"<div><input value="hello"/></div>"#);

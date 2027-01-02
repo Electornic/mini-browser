@@ -51,10 +51,10 @@ use editing::{
     keyboard_kind, pop_char_from_input_value, push_char_to_input_value,
 };
 mod forms;
+pub(crate) use forms::collect_form_data;
 #[cfg(test)]
 use forms::url_encode;
 use forms::{build_form_submit_url, encode_form_body, node_id_for_dom_path};
-pub(crate) use forms::{collect_form_data, selected_option_value};
 mod boot;
 pub use boot::{
     StartOptions, agent_tab, empty_tab, initial_state, initial_state_with, load_initial_state,

@@ -342,7 +342,7 @@
     // `type` is an enumerated attribute: the getter lowercases and falls
     // back to the element's default state (an <input> with no type is a
     // text field, a <button> a submit button).
-    var typeDefaults = { INPUT: 'text', BUTTON: 'submit' };
+    var typeDefaults = { INPUT: 'text', BUTTON: 'submit', TEXTAREA: 'textarea' };
     Object.defineProperty(elemProto, 'type', {
         get: function () {
             var v = globalThis.__mb_elem_get_attribute(this._nodeId, 'type');
@@ -542,6 +542,7 @@
         ['FORM', 'HTMLFormElement'], ['INPUT', 'HTMLInputElement'],
         ['BUTTON', 'HTMLButtonElement'], ['SELECT', 'HTMLSelectElement'],
         ['TEXTAREA', 'HTMLTextAreaElement'], ['FIELDSET', 'HTMLFieldSetElement'],
+        ['OPTION', 'HTMLOptionElement'], ['OPTGROUP', 'HTMLOptGroupElement'],
         ['OUTPUT', 'HTMLOutputElement'], ['OBJECT', 'HTMLObjectElement']];
     for (var ti = 0; ti < tagInterfaces.length; ti++) {
         var iface = globalThis[tagInterfaces[ti][1]];

@@ -1317,10 +1317,9 @@ impl AgentBrowser {
             let length = scope
                 .parsed_document
                 .borrow()
-                .element_data(node)
-                .and_then(|e| e.attributes.get("value"))
-                .map(|v| v.chars().count())
-                .unwrap_or(0);
+                .control_value(node)
+                .chars()
+                .count();
             // (Focus alone makes some a password field.)
             browser.check_password(id)?;
             if clear {
