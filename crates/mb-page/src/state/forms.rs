@@ -1,10 +1,9 @@
 use super::*;
 
-// Walks the form subtree and collects (name, value) pairs from every
-// text field (`<input>` / `<textarea>`) with a `name` attribute. Fields
-// without `name` are not submittable per the HTML spec — same rule
-// real browsers apply. Recursive so fields nested inside
-// `<div>`/`<fieldset>` still surface.
+// The (name, value) pairs of every control of the form with a `name`
+// attribute, in tree order: those in it, unless their `form` attribute names
+// another, and those elsewhere whose `form` names it. Fields without `name`
+// are not submittable per the HTML spec — same rule real browsers apply.
 //
 // `submitter` (compat round 7 1a): the button that submitted the form —
 // its own name / value join the list where it stands in tree order (an
@@ -15,11 +14,13 @@ pub(crate) fn collect_form_data(
     submitter: Option<NodeId>,
 ) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    walk_form_subtree(document, form_id, submitter, &mut out);
+    for id in crate::js::form_controls(document, form_id) {
+        add_control(document, id, submitter, &mut out);
+    }
     out
 }
 
-fn walk_form_subtree(
+fn add_control(
     document: &dom::Document,
     node_id: NodeId,
     submitter: Option<NodeId>,
@@ -93,9 +94,6 @@ fn walk_form_subtree(
             }
             _ => {}
         }
-    }
-    for child in &node.children {
-        walk_form_subtree(document, *child, submitter, out);
     }
 }
 

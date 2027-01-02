@@ -22,6 +22,7 @@
 // `document.open()` returns the document and changes nothing;
 // `document.close()` does nothing.
 
+use super::util::Text;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -95,7 +96,7 @@ pub(super) fn register_document_write(
 ) -> Result<()> {
     ctx.globals().set(
         "__mb_doc_write",
-        Func::from(move |text: String| -> bool {
+        Func::from(move |Text(text): Text| -> bool {
             state
                 .borrow_mut()
                 .write(current_script.get(), &text, &console)

@@ -16,6 +16,7 @@
 // Drawing never touches the document: the frame reads the bitmaps
 // (`JsRuntime::fill_canvas_bitmaps`).
 
+use super::util::Text;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -257,7 +258,7 @@ pub(super) fn register_canvas(
     let store = canvases.clone();
     api.set(
         "keyword",
-        Func::from(move |id: u32, which: u32, value: String| {
+        Func::from(move |id: u32, which: u32, Text(value): Text| {
             if let Some(canvas) = store.borrow_mut().get_mut(NodeId::from_raw(id)) {
                 let state = &mut canvas.state;
                 match which {
@@ -304,7 +305,7 @@ pub(super) fn register_canvas(
     let resolve = color_of.clone();
     api.set(
         "shadowColor",
-        Func::from(move |id: u32, text: String| -> Option<String> {
+        Func::from(move |id: u32, Text(text): Text| -> Option<String> {
             let color = resolve(id, &text)?;
             let mut store = store.borrow_mut();
             store.get_mut(NodeId::from_raw(id))?.state.shadow.color = color;
@@ -314,14 +315,16 @@ pub(super) fn register_canvas(
     let store = canvases.clone();
     api.set(
         "paintColor",
-        Func::from(move |id: u32, which: u32, text: String| -> Option<String> {
-            let color = color_of(id, &text)?;
-            store
-                .borrow_mut()
-                .get_mut(NodeId::from_raw(id))?
-                .set_paint(slot(which), Paint::Color(color));
-            Some(serialize_color(color))
-        }),
+        Func::from(
+            move |id: u32, which: u32, Text(text): Text| -> Option<String> {
+                let color = color_of(id, &text)?;
+                store
+                    .borrow_mut()
+                    .get_mut(NodeId::from_raw(id))?
+                    .set_paint(slot(which), Paint::Color(color));
+                Some(serialize_color(color))
+            },
+        ),
     )?;
     let store = canvases.clone();
     api.set(
@@ -339,7 +342,7 @@ pub(super) fn register_canvas(
     api.set(
         "gradientStop",
         Func::from(
-            |gradient: Class<'_, GradientHandle>, offset: f64, color: String| -> bool {
+            |gradient: Class<'_, GradientHandle>, offset: f64, Text(color): Text| -> bool {
                 let Some(color) = parse_color(&color) else {
                     return false;
                 };
@@ -359,7 +362,7 @@ pub(super) fn register_canvas(
     let view = viewport.clone();
     api.set(
         "font",
-        Func::from(move |id: u32, text: String| -> Option<String> {
+        Func::from(move |id: u32, Text(text): Text| -> Option<String> {
             let node = NodeId::from_raw(id);
             let media = view.get();
             let (font, shown) = Font::parse(&text, |size| {
@@ -407,7 +410,7 @@ pub(super) fn register_canvas(
     let inherited = inherited_rtl.clone();
     api.set(
         "measure",
-        Func::from(move |id: u32, text: String| -> Vec<f64> {
+        Func::from(move |id: u32, Text(text): Text| -> Vec<f64> {
             let node = NodeId::from_raw(id);
             let mut store = store.borrow_mut();
             let rtl = inherited(&store, node);
@@ -533,7 +536,7 @@ pub(super) fn register_canvas(
     api.set(
         "text",
         Func::from(
-            move |id: u32, which: u32, text: String, x: f64, y: f64, max: Opt<f64>| {
+            move |id: u32, which: u32, Text(text): Text, x: f64, y: f64, max: Opt<f64>| {
                 on.ready(id, |store, node| {
                     let rtl = inherited_rtl(store, node);
                     store.draw_text(node, slot(which), &text, (x, y), max.0, rtl);

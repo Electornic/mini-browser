@@ -33,6 +33,7 @@
 // The bootstrap registers `document` last so the document methods can
 // reach the same factory; see `register_dom_bootstrap`.
 
+use super::util::Text;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -46,6 +47,7 @@ use crate::dom::{AttrMap, Document, MAX_DOM_DEPTH, NodeId, NodeType, TreeError};
 use crate::dom_select::{MatchingElement, MatchingState};
 use crate::html;
 
+use selectors::Element as _;
 use selectors::context::{
     MatchingContext, MatchingForInvalidation, MatchingMode, NeedsSelectorFlags, QuirksMode,
     SelectorCaches,
@@ -116,35 +118,37 @@ pub(super) fn register_element_hooks(
     let mo = mutations.clone();
     globals.set(
         "__mb_elem_set_text_content",
-        Func::from(move |ctx: Ctx<'_>, id: u32, text: String| -> Result<()> {
-            let nid = NodeId::from_raw(id);
-            let mut document = dom_g.borrow_mut();
-            if document.get(nid).is_none() {
-                return Err(stale_node(&ctx));
-            }
-            quota_g.check(
-                &ctx,
-                &document,
-                "textContent",
-                usize::from(!text.is_empty()),
-            )?;
-            let removed = document
-                .get(nid)
-                .map(|n| n.children.clone())
-                .unwrap_or_default();
-            document
-                .replace_with_text(nid, text)
-                .map_err(|err| tree_error(&ctx, "textContent", err))?;
-            let added = document
-                .get(nid)
-                .map(|n| n.children.clone())
-                .unwrap_or_default();
-            mo.borrow_mut()
-                .queue_child_list(&document, nid, &added, &removed, None, None);
-            drop(document);
-            mutation::schedule(&ctx, &mo);
-            Ok(())
-        }),
+        Func::from(
+            move |ctx: Ctx<'_>, id: u32, Text(text): Text| -> Result<()> {
+                let nid = NodeId::from_raw(id);
+                let mut document = dom_g.borrow_mut();
+                if document.get(nid).is_none() {
+                    return Err(stale_node(&ctx));
+                }
+                quota_g.check(
+                    &ctx,
+                    &document,
+                    "textContent",
+                    usize::from(!text.is_empty()),
+                )?;
+                let removed = document
+                    .get(nid)
+                    .map(|n| n.children.clone())
+                    .unwrap_or_default();
+                document
+                    .replace_with_text(nid, text)
+                    .map_err(|err| tree_error(&ctx, "textContent", err))?;
+                let added = document
+                    .get(nid)
+                    .map(|n| n.children.clone())
+                    .unwrap_or_default();
+                mo.borrow_mut()
+                    .queue_child_list(&document, nid, &added, &removed, None, None);
+                drop(document);
+                mutation::schedule(&ctx, &mo);
+                Ok(())
+            },
+        ),
     )?;
 
     let dom_g = dom.clone();
@@ -156,25 +160,27 @@ pub(super) fn register_element_hooks(
     let dom_g = dom.clone();
     globals.set(
         "__mb_elem_set_value",
-        Func::from(move |ctx: Ctx<'_>, id: u32, value: String| -> Result<()> {
-            let mut document = dom_g.borrow_mut();
-            let id = NodeId::from_raw(id);
-            match document.element_data_mut(id) {
-                // (The option that has it is chosen, or none.)
-                Some(elem) if elem.tag_name == "select" => {
-                    let has_it = |&option: &NodeId| document.control_value(option) == value;
-                    let option = document.select_options(id).find(has_it);
-                    document.choose_option(id, option);
-                    Ok(())
+        Func::from(
+            move |ctx: Ctx<'_>, id: u32, Text(value): Text| -> Result<()> {
+                let mut document = dom_g.borrow_mut();
+                let id = NodeId::from_raw(id);
+                match document.element_data_mut(id) {
+                    // (The option that has it is chosen, or none.)
+                    Some(elem) if elem.tag_name == "select" => {
+                        let has_it = |&option: &NodeId| document.control_value(option) == value;
+                        let option = document.select_options(id).find(has_it);
+                        document.choose_option(id, option);
+                        Ok(())
+                    }
+                    Some(elem) => {
+                        let old = elem.attributes.insert("value".into(), value.clone());
+                        touch_if_changed(&mut document, id, "value", old.as_deref(), &value);
+                        Ok(())
+                    }
+                    None => Err(stale_node(&ctx)),
                 }
-                Some(elem) => {
-                    let old = elem.attributes.insert("value".into(), value.clone());
-                    touch_if_changed(&mut document, id, "value", old.as_deref(), &value);
-                    Ok(())
-                }
-                None => Err(stale_node(&ctx)),
-            }
-        }),
+            },
+        ),
     )?;
 
     let dom_g = dom.clone();
@@ -214,65 +220,67 @@ pub(super) fn register_element_hooks(
     let mo = mutations.clone();
     globals.set(
         "__mb_elem_set_inner_html",
-        Func::from(move |ctx: Ctx<'_>, id: u32, html: String| -> Result<()> {
-            let nid = NodeId::from_raw(id);
-            let mut document = dom_g.borrow_mut();
-            if document.get(nid).is_none() {
-                return Err(stale_node(&ctx));
-            }
-            quota_g.check(&ctx, &document, "innerHTML", 1)?;
-            // A `<template>`'s markup is its content fragment's (compat
-            // round 6 1b).
-            let context = html::fragment_context(&document, nid);
-            let nid = document.ensure_template_content(nid).unwrap_or(nid);
-            // Parse first, at the element's depth, so content past
-            // MAX_DOM_DEPTH flattens like a document parse — and so a
-            // refusal (element already at the cap) changes nothing.
-            let depth = document.depth(nid);
-            let parsed = html::parse_fragment_in(&html, &mut document, depth + 1, &context)
-                .map_err(|err| {
-                    Exception::throw_syntax(
-                        &ctx,
-                        &format!(
-                            "innerHTML: parse error at byte {}: {}",
-                            err.position, err.message
-                        ),
-                    )
-                })?;
-            if depth >= MAX_DOM_DEPTH && !html.trim().is_empty() {
-                for node in parsed {
-                    document.tombstone_subtree(node);
+        Func::from(
+            move |ctx: Ctx<'_>, id: u32, Text(html): Text| -> Result<()> {
+                let nid = NodeId::from_raw(id);
+                let mut document = dom_g.borrow_mut();
+                if document.get(nid).is_none() {
+                    return Err(stale_node(&ctx));
                 }
-                return Err(tree_error(&ctx, "innerHTML", TreeError::TooDeep));
-            }
-            // The parser stopped at the node cap: refuse, as a whole.
-            if document.node_room() == 0 {
-                for node in parsed {
-                    document.tombstone_subtree(node);
+                quota_g.check(&ctx, &document, "innerHTML", 1)?;
+                // A `<template>`'s markup is its content fragment's (compat
+                // round 6 1b).
+                let context = html::fragment_context(&document, nid);
+                let nid = document.ensure_template_content(nid).unwrap_or(nid);
+                // Parse first, at the element's depth, so content past
+                // MAX_DOM_DEPTH flattens like a document parse — and so a
+                // refusal (element already at the cap) changes nothing.
+                let depth = document.depth(nid);
+                let parsed = html::parse_fragment_in(&html, &mut document, depth + 1, &context)
+                    .map_err(|err| {
+                        Exception::throw_syntax(
+                            &ctx,
+                            &format!(
+                                "innerHTML: parse error at byte {}: {}",
+                                err.position, err.message
+                            ),
+                        )
+                    })?;
+                if depth >= MAX_DOM_DEPTH && !html.trim().is_empty() {
+                    for node in parsed {
+                        document.tombstone_subtree(node);
+                    }
+                    return Err(tree_error(&ctx, "innerHTML", TreeError::TooDeep));
                 }
-                return Err(quota_g.refuse(&ctx, "innerHTML"));
-            }
-            let old_kids: Vec<NodeId> = document
-                .get(nid)
-                .map(|n| n.children.clone())
-                .unwrap_or_default();
-            for &kid in &old_kids {
-                document.detach(kid);
-            }
-            for &child in &parsed {
-                // Fits by construction (parsed at depth + 1); the check
-                // runs anyway.
-                document
-                    .append_child(nid, child)
-                    .map_err(|err| tree_error(&ctx, "innerHTML", err))?;
-            }
-            // One record: "replace all" (DOM).
-            mo.borrow_mut()
-                .queue_child_list(&document, nid, &parsed, &old_kids, None, None);
-            drop(document);
-            mutation::schedule(&ctx, &mo);
-            Ok(())
-        }),
+                // The parser stopped at the node cap: refuse, as a whole.
+                if document.node_room() == 0 {
+                    for node in parsed {
+                        document.tombstone_subtree(node);
+                    }
+                    return Err(quota_g.refuse(&ctx, "innerHTML"));
+                }
+                let old_kids: Vec<NodeId> = document
+                    .get(nid)
+                    .map(|n| n.children.clone())
+                    .unwrap_or_default();
+                for &kid in &old_kids {
+                    document.detach(kid);
+                }
+                for &child in &parsed {
+                    // Fits by construction (parsed at depth + 1); the check
+                    // runs anyway.
+                    document
+                        .append_child(nid, child)
+                        .map_err(|err| tree_error(&ctx, "innerHTML", err))?;
+                }
+                // One record: "replace all" (DOM).
+                mo.borrow_mut()
+                    .queue_child_list(&document, nid, &parsed, &old_kids, None, None);
+                drop(document);
+                mutation::schedule(&ctx, &mo);
+                Ok(())
+            },
+        ),
     )?;
 
     let dom_g = dom.clone();
@@ -395,7 +403,7 @@ pub(super) fn register_element_hooks(
     let dom_g = dom.clone();
     globals.set(
         "__mb_elem_get_attribute",
-        Func::from(move |id: u32, name: String| -> Option<String> {
+        Func::from(move |id: u32, Text(name): Text| -> Option<String> {
             let document = dom_g.borrow();
             document
                 .element_data(NodeId::from_raw(id))
@@ -427,7 +435,7 @@ pub(super) fn register_element_hooks(
         globals.set(
             set_name,
             Func::from(
-                move |ctx: Ctx<'_>, id: u32, name: String, value: String| -> Result<()> {
+                move |ctx: Ctx<'_>, id: u32, Text(name): Text, Text(value): Text| -> Result<()> {
                     let nid = NodeId::from_raw(id);
                     let mut document = dom_g.borrow_mut();
                     let old = match document.element_data_mut(nid) {
@@ -477,43 +485,45 @@ pub(super) fn register_element_hooks(
         let canvas_store = canvases.clone();
         globals.set(
             remove_name,
-            Func::from(move |ctx: Ctx<'_>, id: u32, name: String| -> Result<()> {
-                let nid = NodeId::from_raw(id);
-                let mut document = dom_g.borrow_mut();
-                let old = match document.element_data_mut(nid) {
-                    Some(elem) => {
-                        if name == "open" && elem.tag_name == "details" {
-                            note_details_toggle(
-                                &toggles,
-                                id,
-                                elem.attributes.contains_key("open"),
-                                false,
-                            );
+            Func::from(
+                move |ctx: Ctx<'_>, id: u32, Text(name): Text| -> Result<()> {
+                    let nid = NodeId::from_raw(id);
+                    let mut document = dom_g.borrow_mut();
+                    let old = match document.element_data_mut(nid) {
+                        Some(elem) => {
+                            if name == "open" && elem.tag_name == "details" {
+                                note_details_toggle(
+                                    &toggles,
+                                    id,
+                                    elem.attributes.contains_key("open"),
+                                    false,
+                                );
+                            }
+                            elem.before_attribute(&name);
+                            elem.attributes.remove(&name)
                         }
-                        elem.before_attribute(&name);
-                        elem.attributes.remove(&name)
+                        None => return Err(stale_node(&ctx)),
+                    };
+                    if old.is_some() {
+                        // Logged with the value it had (compat round 8 1b).
+                        document.touch_attribute(nid, &name, old.as_deref());
+                        let resized = canvas_store
+                            .borrow_mut()
+                            .attribute_written(&document, nid, &name);
+                        if let Some(mo) = &mo {
+                            mo.borrow_mut().queue_attribute(&document, nid, &name, old);
+                            drop(document);
+                            mutation::schedule(&ctx, mo);
+                        } else {
+                            drop(document);
+                        }
+                        if resized {
+                            super::canvas::reset_context(&ctx, id);
+                        }
                     }
-                    None => return Err(stale_node(&ctx)),
-                };
-                if old.is_some() {
-                    // Logged with the value it had (compat round 8 1b).
-                    document.touch_attribute(nid, &name, old.as_deref());
-                    let resized = canvas_store
-                        .borrow_mut()
-                        .attribute_written(&document, nid, &name);
-                    if let Some(mo) = &mo {
-                        mo.borrow_mut().queue_attribute(&document, nid, &name, old);
-                        drop(document);
-                        mutation::schedule(&ctx, mo);
-                    } else {
-                        drop(document);
-                    }
-                    if resized {
-                        super::canvas::reset_context(&ctx, id);
-                    }
-                }
-                Ok(())
-            }),
+                    Ok(())
+                },
+            ),
         )?;
     }
 
@@ -597,7 +607,7 @@ pub(super) fn register_element_hooks(
     globals.set(
         "__mb_elem_class_list_toggle",
         Func::from(
-            move |ctx: Ctx<'_>, id: u32, token: String, force: Option<bool>| -> Result<bool> {
+            move |ctx: Ctx<'_>, id: u32, Text(token): Text, force: Option<bool>| -> Result<bool> {
                 validate_class_token(&ctx, &token)?;
                 let mut document = dom_g.borrow_mut();
                 let elem = document
@@ -640,7 +650,7 @@ pub(super) fn register_element_hooks(
     globals.set(
         "__mb_elem_class_list_contains",
         Func::from(
-            move |ctx: Ctx<'_>, id: u32, token: String| -> Result<bool> {
+            move |ctx: Ctx<'_>, id: u32, Text(token): Text| -> Result<bool> {
                 validate_class_token(&ctx, &token)?;
                 let document = dom_g.borrow();
                 let Some(elem) = document.element_data(NodeId::from_raw(id)) else {
@@ -782,7 +792,7 @@ pub(super) fn register_element_hooks(
     globals.set(
         "__mb_elem_matches",
         Func::from(
-            move |ctx: Ctx<'_>, id: u32, selector_text: String| -> Result<bool> {
+            move |ctx: Ctx<'_>, id: u32, Text(selector_text): Text| -> Result<bool> {
                 let selector = parse_selector_or_throw(&ctx, &selector_text)?;
                 let document = dom_g.borrow();
                 let nid = NodeId::from_raw(id);
@@ -791,14 +801,7 @@ pub(super) fn register_element_hooks(
                 }
                 let state = MatchingState::default();
                 let mut caches = SelectorCaches::default();
-                let mut match_ctx = MatchingContext::<crate::css::MiniBrowserSelectorImpl>::new(
-                    MatchingMode::Normal,
-                    None,
-                    &mut caches,
-                    QuirksMode::NoQuirks,
-                    NeedsSelectorFlags::No,
-                    MatchingForInvalidation::No,
-                );
+                let mut match_ctx = asked_of(&document, nid, &mut caches);
                 Ok(matches_static_selector(
                     &document,
                     nid,
@@ -814,7 +817,7 @@ pub(super) fn register_element_hooks(
     globals.set(
         "__mb_elem_closest",
         Func::from(
-            move |ctx: Ctx<'_>, id: u32, selector_text: String| -> Result<Option<u32>> {
+            move |ctx: Ctx<'_>, id: u32, Text(selector_text): Text| -> Result<Option<u32>> {
                 let selector = parse_selector_or_throw(&ctx, &selector_text)?;
                 let document = dom_g.borrow();
                 let nid = NodeId::from_raw(id);
@@ -823,14 +826,7 @@ pub(super) fn register_element_hooks(
                 }
                 let state = MatchingState::default();
                 let mut caches = SelectorCaches::default();
-                let mut match_ctx = MatchingContext::<crate::css::MiniBrowserSelectorImpl>::new(
-                    MatchingMode::Normal,
-                    None,
-                    &mut caches,
-                    QuirksMode::NoQuirks,
-                    NeedsSelectorFlags::No,
-                    MatchingForInvalidation::No,
-                );
+                let mut match_ctx = asked_of(&document, nid, &mut caches);
                 let mut current = Some(nid);
                 while let Some(cid) = current {
                     if matches_static_selector(&document, cid, &selector, &state, &mut match_ctx) {
@@ -850,7 +846,7 @@ pub(super) fn register_element_hooks(
     globals.set(
         "__mb_elem_query_selector",
         Func::from(
-            move |ctx: Ctx<'_>, id: u32, selector_text: String| -> Result<Option<u32>> {
+            move |ctx: Ctx<'_>, id: u32, Text(selector_text): Text| -> Result<Option<u32>> {
                 let selector = parse_selector_or_throw(&ctx, &selector_text)?;
                 let document = dom_g.borrow();
                 let mut hits = Vec::new();
@@ -870,7 +866,7 @@ pub(super) fn register_element_hooks(
     globals.set(
         "__mb_elem_query_selector_all",
         Func::from(
-            move |ctx: Ctx<'_>, id: u32, selector_text: String| -> Result<Vec<u32>> {
+            move |ctx: Ctx<'_>, id: u32, Text(selector_text): Text| -> Result<Vec<u32>> {
                 let selector = parse_selector_or_throw(&ctx, &selector_text)?;
                 let document = dom_g.borrow();
                 let mut hits = Vec::new();
@@ -895,7 +891,7 @@ pub(super) fn register_element_hooks(
     // properties of the declaration object (as in Chrome).
     globals.set(
         "__mb_css_known_property",
-        Func::from(|prop: String| -> bool {
+        Func::from(|Text(prop): Text| -> bool {
             !prop.starts_with("--") && css::properties::lookup(&prop).is_some()
         }),
     )?;
@@ -907,7 +903,7 @@ pub(super) fn register_element_hooks(
     let dom_g = dom.clone();
     globals.set(
         "__mb_elem_style_get",
-        Func::from(move |id: u32, prop: String| -> String {
+        Func::from(move |id: u32, Text(prop): Text| -> String {
             let document = dom_g.borrow();
             document
                 .element_data(NodeId::from_raw(id))
@@ -922,7 +918,7 @@ pub(super) fn register_element_hooks(
     globals.set(
         "__mb_elem_style_set",
         Func::from(
-            move |ctx: Ctx<'_>, id: u32, prop: String, value: String| -> Result<()> {
+            move |ctx: Ctx<'_>, id: u32, Text(prop): Text, Text(value): Text| -> Result<()> {
                 let mut document = dom_g.borrow_mut();
                 let elem = document
                     .element_data_mut(NodeId::from_raw(id))
@@ -959,24 +955,26 @@ pub(super) fn register_element_hooks(
     let mo = mutations.clone();
     globals.set(
         "__mb_elem_set_style_css_text",
-        Func::from(move |ctx: Ctx<'_>, id: u32, text: String| -> Result<()> {
-            let mut document = dom_g.borrow_mut();
-            let elem = document
-                .element_data_mut(NodeId::from_raw(id))
-                .ok_or_else(|| stale_node(&ctx))?;
-            // Re-canonicalise through the parser so reads are stable.
-            let canonical = serialize_style_decls(&parse_style_decls(&text));
-            let old = elem.attributes.insert("style".into(), canonical.clone());
-            touch_if_changed(
-                &mut document,
-                NodeId::from_raw(id),
-                "style",
-                old.as_deref(),
-                &canonical,
-            );
-            record_attribute(&ctx, &mo, document, id, "style", old);
-            Ok(())
-        }),
+        Func::from(
+            move |ctx: Ctx<'_>, id: u32, Text(text): Text| -> Result<()> {
+                let mut document = dom_g.borrow_mut();
+                let elem = document
+                    .element_data_mut(NodeId::from_raw(id))
+                    .ok_or_else(|| stale_node(&ctx))?;
+                // Re-canonicalise through the parser so reads are stable.
+                let canonical = serialize_style_decls(&parse_style_decls(&text));
+                let old = elem.attributes.insert("style".into(), canonical.clone());
+                touch_if_changed(
+                    &mut document,
+                    NodeId::from_raw(id),
+                    "style",
+                    old.as_deref(),
+                    &canonical,
+                );
+                record_attribute(&ctx, &mo, document, id, "style", old);
+                Ok(())
+            },
+        ),
     )?;
 
     // ---- Layout geometry (getBoundingClientRect & co.) -----------------
@@ -1115,20 +1113,22 @@ pub(super) fn register_element_hooks(
     let mo = mutations;
     globals.set(
         "__mb_text_set",
-        Func::from(move |ctx: Ctx<'_>, id: u32, text: String| -> Result<()> {
-            let nid = NodeId::from_raw(id);
-            let mut document = dom_g.borrow_mut();
-            let old = document.character_data(nid).map(str::to_string);
-            if !document.set_text(nid, text) {
-                return Err(stale_node(&ctx));
-            }
-            if let Some(old) = old {
-                mo.borrow_mut().queue_character_data(&document, nid, old);
-                drop(document);
-                mutation::schedule(&ctx, &mo);
-            }
-            Ok(())
-        }),
+        Func::from(
+            move |ctx: Ctx<'_>, id: u32, Text(text): Text| -> Result<()> {
+                let nid = NodeId::from_raw(id);
+                let mut document = dom_g.borrow_mut();
+                let old = document.character_data(nid).map(str::to_string);
+                if !document.set_text(nid, text) {
+                    return Err(stale_node(&ctx));
+                }
+                if let Some(old) = old {
+                    mo.borrow_mut().queue_character_data(&document, nid, old);
+                    drop(document);
+                    mutation::schedule(&ctx, &mo);
+                }
+                Ok(())
+            },
+        ),
     )?;
 
     Ok(())
@@ -1397,6 +1397,33 @@ fn parse_class_tokens(value: &str) -> Vec<String> {
     value.split_whitespace().map(String::from).collect()
 }
 
+/// For selectors a script asks element `id` about: that is what `:scope` is.
+/// (Asked of a fragment it is nothing, as no element is the fragment.)
+fn asked_of<'a>(
+    document: &Document,
+    id: NodeId,
+    caches: &'a mut SelectorCaches,
+) -> MatchingContext<'a, crate::css::MiniBrowserSelectorImpl> {
+    let mut ctx = of_document(caches);
+    ctx.scope_element =
+        Some(MatchingElement::new(id, document, &MatchingState::default()).opaque());
+    ctx
+}
+
+/// For selectors a script asks the document about: `:scope` is the root.
+pub(super) fn of_document(
+    caches: &mut SelectorCaches,
+) -> MatchingContext<'_, crate::css::MiniBrowserSelectorImpl> {
+    MatchingContext::new(
+        MatchingMode::Normal,
+        None,
+        caches,
+        QuirksMode::NoQuirks,
+        NeedsSelectorFlags::No,
+        MatchingForInvalidation::No,
+    )
+}
+
 // Walk descendants of `root` (excluding `root` itself), collecting matches
 // in document order. `first_only` short-circuits after the first hit.
 fn collect_descendant_matches(
@@ -1412,14 +1439,7 @@ fn collect_descendant_matches(
     };
     let state = MatchingState::default();
     let mut caches = SelectorCaches::default();
-    let mut match_ctx = MatchingContext::<crate::css::MiniBrowserSelectorImpl>::new(
-        MatchingMode::Normal,
-        None,
-        &mut caches,
-        QuirksMode::NoQuirks,
-        NeedsSelectorFlags::No,
-        MatchingForInvalidation::No,
-    );
+    let mut match_ctx = asked_of(document, root, &mut caches);
     for kid in kids {
         walk_descendant_matches(
             document,

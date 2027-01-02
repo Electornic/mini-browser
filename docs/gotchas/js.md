@@ -60,6 +60,18 @@
 - `<textarea>` 에 `value` 가 생기면 처음 글의 상자는 그리지 않는다(`painted_children`). 레이아웃은 그대로라 타이핑의 빠른 길(`repaint_field_value`)이 선다.
 - 남은 것: `<select>` 가 고른 글은 창에 안 그려진다(빈 상자). `setAttribute('selected', '')` 는 다른 항목의 `selected` 를 지우지 않는다. 표시만 있고 안 고른 항목(`new Option(t, v, true, false)`)은 나타낼 수 없어 표시를 안 단다.
 
+### 스크립트가 준 글은 반쪽 글자일 수 있다 (전수 점검 B14, 2027-01-02)
+- JS 문자열은 이모지를 반으로 자를 수 있다(`'😀'.slice(0, 1)`). 훅이 `String` 으로 받으면 변환이 실패해 그 줄에서 예외가 나고 스크립트가 멈춘다. 훅의 글 인자는 **`Text(name): Text`**(`js/util.rs`)로 받는다: 반쪽은 U+FFFD 가 된다. Chrome 은 문서 안에 반쪽을 그대로 두므로, 다시 읽으면 여기서만 `�` 다.
+
+### 폼이 보내는 칸, 타이핑이 닿는 칸 (전수 점검 B9·B15·B16, 2027-01-02)
+- 폼의 칸은 `activation.rs` 의 **`form_controls`** 하나가 모은다(제출, `FormData`, 기본 단추, 라디오 묶음): `form=` 으로 이름을 댄 바깥 칸이 들고, 다른 폼을 댄 안쪽 칸은 빠진다. 폼의 자식만 걷지 말 것. 칸마다 `form_owner` 를 부르면 `form=` 이 많은 페이지에서 칸 수의 제곱이 된다.
+- 사람과 에이전트가 글을 바꿀 수 있는 칸은 `editing::is_editable`(`readonly` 아님), 길이는 `max_length`(UTF-16 단위, 조합 중인 글 포함). 스크립트가 넣는 값에는 둘 다 안 걸린다.
+- 한 프레임에 온 글자들은 **글자마다 포커스를 다시 본다**(`focus_for_next_key`): 한 자리씩 받는 인증번호 칸은 `input` 처리기가 다음 칸에 포커스를 준다. 에이전트가 다른 칸에 친 글은 비밀번호 칸 앞에서 멈춘다.
+
+### `NodeIterator` 의 자리는 문서가 옮긴다 (전수 점검 B18, 2027-01-02)
+- 서 있던 노드가 나무에서 빠지면 그 자리로 옮겨야 하는데(DOM 의 pre-removing steps), 빠진 뒤에는 어디였는지 알 수 없다. `mb-dom` `dom/iterators.rs` 의 `leaves` 를 **노드를 떼는 모든 길이 떼기 전에** 부른다. 새로 떼는 길을 만들면 같이 부를 것.
+- 끝난 것을 알 길이 없어 마지막에 쓴 16개만 따라간다.
+
 ### 스크립트 에러 위치
 - 페이지 스크립트는 `EvalOptions::filename` 에 **라벨**을 달고 평가된다: 외부 = 원래 `src` 속성 값, 인라인 = `{쿼리 뺀 문서 URL}#inline-{n}`(0부터, 문서 순서). 에러 줄은 `js/error_location.rs` 한 곳에서 만든다 — `{message} (near "callee") at {url}:{line}:{col}`(URL 은 쿼리·프래그먼트 제거, `#inline-n` 만 유지). 최상위 에러는 `execute_with_url` 의 `ScriptError` → `install_document` 가 콘솔 버퍼에 `Uncaught in script: …`, 리스너·타이머·rAF 는 `__mb_report_error` 가 `err.stack` 을 Rust 로 넘겨 같은 함수를 탄다. 새 에러 경로를 만들면 이 둘 중 하나로 — `String(err)` 만 남기지 말 것.
 - quickjs-ng 의 열 번호는 줄 안 **1부터 세는 UTF-8 바이트** 오프셋이다(글자·UTF-16 아님 — 실측). 소스에서 위치를 찾을 땐 `error_location::char_index_at_byte` 처럼 바이트 → 글자로 바꿀 것(안 바꾸면 앞에 한글이 있는 줄에서 엉뚱한 토큰을 자른다 — 4차 2단계 daum 의 가짜 `this.ws.removeEventListener`). 표시하는 `:line:col` 은 QuickJS 값 그대로.

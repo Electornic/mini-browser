@@ -11,6 +11,7 @@
 // timer queue. The bootstrap binds every built-in it uses once (compat
 // round 3 K3/K4): pages replace `Map`, `Promise`, `setTimeout`.
 
+use super::util::Text;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -68,7 +69,7 @@ pub(super) fn register_platform(
     let vp = viewport.clone();
     globals.set(
         "__mb_match_media",
-        Func::from(move |query: String| -> List<(bool, String)> {
+        Func::from(move |Text(query): Text| -> List<(bool, String)> {
             let (matches, media) = match_media(&query, vp.get());
             List((matches, media))
         }),

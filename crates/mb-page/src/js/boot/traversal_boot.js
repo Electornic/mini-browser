@@ -11,8 +11,14 @@
     var nodeNext = globalThis.__mb_node_next_sibling;
     var nodePrev = globalThis.__mb_node_prev_sibling;
     var docRoots = globalThis.__mb_doc_roots;
+    var addIterator = globalThis.__mb_iterator_add;
+    var iteratorPlace = globalThis.__mb_iterator_place;
+    var moveIterator = globalThis.__mb_iterator_move;
     var makeNode = globalThis.__mb_make_node;
     delete globalThis.__mb_doc_roots;
+    delete globalThis.__mb_iterator_add;
+    delete globalThis.__mb_iterator_place;
+    delete globalThis.__mb_iterator_move;
     var doc = globalThis.document;
     var stops = globalThis.__mb_stops;
 
@@ -240,7 +246,16 @@
         while (last !== null) { sib = last; last = lastChildOf(sib); }
         return sib;
     }
+    // Where it is after what was taken out of the tree since (Rust keeps the
+    // places of the last ones used, `mb-dom` `dom/iterators.rs`).
+    function settle(it) {
+        var place = iteratorPlace(it.__id);
+        if (place === null || place === undefined) return;
+        it.__reference = place[0] < 0 ? doc : makeNode(place[0]);
+        it.__before = place[1] === 1;
+    }
     function traverse(it, next) {
+        settle(it);
         var node = it.__reference, before = it.__before;
         for (;;) {
             if (next) {
@@ -262,6 +277,7 @@
         }
         it.__reference = node;
         it.__before = before;
+        moveIterator(it.__id, node === doc ? -1 : node._nodeId, before);
         return node;
     }
     niProto.nextNode = function () { return traverse(this, true); };
@@ -282,11 +298,12 @@
         hide(it, '__active', false);
         hide(it, '__reference', root);
         hide(it, '__before', true);
+        hide(it, '__id', addIterator(root === doc ? -1 : root._nodeId));
         defineProperty(it, 'referenceNode', {
-            get: function () { return this.__reference; }, enumerable: true, configurable: true,
+            get: function () { settle(this); return this.__reference; }, enumerable: true, configurable: true,
         });
         defineProperty(it, 'pointerBeforeReferenceNode', {
-            get: function () { return this.__before; }, enumerable: true, configurable: true,
+            get: function () { settle(this); return this.__before; }, enumerable: true, configurable: true,
         });
         return it;
     };

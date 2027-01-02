@@ -8,6 +8,7 @@
 //   prompt(msg, def)  → null    (as if cancelled)
 //   window.open(url)  → null    (one page only; no popups)
 
+use super::util::Text;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -28,7 +29,7 @@ const MAX_BUFFERED: usize = 50;
 pub(super) fn register_dialogs(ctx: &Ctx<'_>, buffer: DialogBuffer) -> Result<()> {
     ctx.globals().set(
         "__mb_dialog_record",
-        Func::from(move |kind: String, message: String| record(&buffer, kind, message)),
+        Func::from(move |Text(kind): Text, Text(message): Text| record(&buffer, kind, message)),
     )?;
     ctx.eval::<(), _>(DIALOGS_BOOT)
 }
