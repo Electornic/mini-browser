@@ -1457,8 +1457,8 @@ fn height_on_line(layout_box: &LayoutBox) -> f32 {
     outer_rect(layout_box).height
 }
 
-/// A text node's box for one line: its styled node cloned with that
-/// line's text, one row tall.
+/// A text node's box for one line: its styled node with that line's text, one
+/// row tall.
 fn text_fragment(node: &StyledNode, text: &str, x: f32, y: f32, width: f32) -> LayoutBox {
     let mut fragment = node.clone();
     fragment.node_type = NodeType::Text(text.to_string());
@@ -1557,7 +1557,7 @@ impl<'a> Placer<'a> {
             children.push(child);
         }
         let mut element = LayoutBox {
-            box_type: BoxType::BlockNode(frame.node.clone()),
+            box_type: super::line_piece(frame.node),
             dimensions: Dimensions {
                 content: Rect {
                     x: content_x,

@@ -777,3 +777,30 @@ fn a_br_inside_an_inline_element_ends_the_line_around_it_when_measured() {
         },
     );
 }
+
+#[test]
+fn the_pieces_of_an_inline_box_do_not_each_hold_what_is_in_it() {
+    // (Each held a copy of all of it: a page in one `<span>` took the square
+    // of its length, in time and in memory.)
+    let links: String = (0..120)
+        .map(|i| format!("word{i} <a href='/{i}'><b>link {i}</b></a><br>"))
+        .collect();
+    let styled = styled_root(
+        &format!("<div><span>{links}</span></div>"),
+        "div { width: 400px } span { padding: 0 2px }",
+    );
+    let span = styled.children[0].node_id;
+    let layout = layout_tree(&styled, 800.0);
+
+    let (mut spans, mut on_lines) = (0, 0);
+    let mut stack: Vec<&LayoutBox> = layout.children.iter().collect();
+    while let Some(layout_box) = stack.pop() {
+        let node = box_styled_node(layout_box).unwrap();
+        spans += usize::from(node.node_id == span);
+        on_lines += 1;
+        assert!(node.children.is_empty(), "{:?}", node.node_type);
+        stack.extend(layout_box.children.iter());
+    }
+    assert_eq!(spans, 120);
+    assert!(on_lines > 120 * 5, "{on_lines}");
+}

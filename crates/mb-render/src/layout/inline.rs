@@ -15,10 +15,10 @@ use super::flex::{
 use super::floats;
 use super::grid::{is_grid_container, is_one_column_grid, layout_grid_children};
 use super::{
-    BoxType, Dimensions, LayoutBox, Rect, apply_relative_offset, clamp_height, clamp_width,
-    collapsed_text, container_box_type, containing_block_height, content_width_value,
-    definite_height, edge_sizes, has_float, in_intrinsic_probe, intrinsic_height, intrinsic_width,
-    is_display_none, is_out_of_flow, length_like, length_value, outer_rect, ratio_content_height,
+    Dimensions, LayoutBox, Rect, apply_relative_offset, clamp_height, clamp_width, collapsed_text,
+    container_box_type, containing_block_height, content_width_value, definite_height, edge_sizes,
+    has_float, in_intrinsic_probe, intrinsic_height, intrinsic_width, is_display_none,
+    is_out_of_flow, length_like, length_value, outer_rect, ratio_content_height,
     ratio_content_width, ratio_used_height, with_containing_block_height, with_intrinsic_probe,
 };
 
@@ -275,7 +275,7 @@ pub(super) fn is_forced_break(node: &StyledNode) -> bool {
 /// nothing else is still a line).
 pub(super) fn layout_forced_break(node: &StyledNode, x: f32, y: f32) -> LayoutBox {
     LayoutBox {
-        box_type: BoxType::BlockNode(node.clone()),
+        box_type: super::line_piece(node),
         dimensions: Dimensions {
             content: Rect {
                 x,
@@ -372,7 +372,7 @@ fn layout_inline_node(node: &StyledNode, x: f32, y: f32, parent_width: f32) -> L
     };
 
     let mut layout_box = LayoutBox {
-        box_type: BoxType::BlockNode(node.clone()),
+        box_type: super::line_piece(node),
         dimensions: Dimensions {
             content: Rect {
                 x: content_x,

@@ -144,6 +144,22 @@ pub struct GeneratedText {
 }
 
 impl StyledNode {
+    /// A copy of the node alone. One with what it holds costs the whole
+    /// subtree: a box that is one of several of its node (a piece of it on a
+    /// line) takes this.
+    pub fn without_children(&self) -> StyledNode {
+        StyledNode {
+            node_id: self.node_id,
+            node_type: self.node_type.clone(),
+            specified_values: self.specified_values.clone(),
+            children: Vec::new(),
+            contents_ancestors: self.contents_ancestors.clone(),
+            generated: self.generated.clone(),
+            pseudo: self.pseudo,
+            svg: self.svg.clone(),
+        }
+    }
+
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub fn value(&self, name: &str) -> Option<&Value> {
         self.specified_values.get(name)
