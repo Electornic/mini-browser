@@ -404,10 +404,16 @@ pub(super) fn outer_rect(layout_box: &LayoutBox) -> Rect {
 /// is one for each line it is on. A 200 KB paragraph in one `<span>` with its
 /// 5,000 links held all of them at every line (9.8 GB).
 ///
+/// A `<textarea>` keeps its text: the caret goes after it while nothing has
+/// been typed (`view::caret`).
+///
 /// (Out-of-flow boxes are laid out again from the node they keep. Of those
 /// only a picture, which holds nothing, comes this way.)
 pub(super) fn line_piece(node: &StyledNode) -> BoxType {
     debug_assert!(!is_out_of_flow(node) || node.children.is_empty());
+    if matches!(&node.node_type, NodeType::Element(e) if e.tag_name == "textarea") {
+        return BoxType::BlockNode(node.clone());
+    }
     BoxType::BlockNode(node.without_children())
 }
 

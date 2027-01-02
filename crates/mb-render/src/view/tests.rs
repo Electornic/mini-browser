@@ -626,6 +626,19 @@ fn caret_y_advances_by_font_size_per_textarea_line() {
     assert_eq!(two_rect.y - one_rect.y, 16.0);
 }
 
+#[test]
+fn the_caret_of_a_textarea_on_a_line_is_after_the_text_it_came_with() {
+    let caret_x = |html: &str| {
+        let (root, id) = setup_textarea(html);
+        let caret = field_caret_rect(&root, &TransformTable::default(), id).unwrap();
+        caret.x
+    };
+    let typed =
+        caret_x("<div><textarea style=\"display: inline\" value=\"abc\">abc</textarea></div>");
+    let untouched = caret_x("<div><textarea style=\"display: inline\">abc</textarea></div>");
+    assert_eq!(untouched, typed);
+}
+
 // --- compat round 5 4a: generated-content boxes --------------------
 
 /// A full-document view plus its document (to find ids).
