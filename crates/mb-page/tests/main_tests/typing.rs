@@ -223,11 +223,11 @@ fn js_set_value_is_visible_to_browser_state_layout_pass() {
 /// A rule in a shadow tree can match on what a field outside it holds: the
 /// field is styled again.
 #[test]
-fn a_shadow_rule_on_an_empty_field_lets_go_when_it_is_typed_in() {
+fn a_shadow_rule_on_what_is_typed_styles_the_field_again() {
     let mut browser = browser_with_html(
-        r#"<main><div id="h"><input id="q" placeholder="?"></div><script>
+        r#"<main><div id="h"><input id="q"></div><script>
             document.getElementById('h').attachShadow({mode: 'open'}).innerHTML =
-              '<style>::slotted(:placeholder-shown) { background: rgb(1, 2, 3) }</style><slot></slot>';
+              '<style>::slotted([value="ab"]) { background: rgb(1, 2, 3) }</style><slot></slot>';
         </script></main>"#,
     );
     browser.address_bar_focused = false;
@@ -235,7 +235,7 @@ fn a_shadow_rule_on_an_empty_field_lets_go_when_it_is_typed_in() {
         .js
         .execute("document.getElementById('q').focus()")
         .unwrap();
-    let mut is_empty_style = |typed: &str| {
+    let mut is_styled = |typed: &str| {
         let typed = input::WindowInput {
             typed: typed.into(),
             ..input::WindowInput::default()
@@ -250,8 +250,10 @@ fn a_shadow_rule_on_an_empty_field_lets_go_when_it_is_typed_in() {
         });
         found
     };
-    assert!(is_empty_style(""));
-    assert!(!is_empty_style("a"));
+    assert!(!is_styled(""));
+    assert!(!is_styled("a"));
+    assert!(is_styled("b"));
+    assert!(!is_styled("c"));
 }
 
 /// The display lists of a frame, three keystrokes and a backspace in the
