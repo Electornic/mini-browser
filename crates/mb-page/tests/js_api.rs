@@ -4231,8 +4231,13 @@ fn an_xhr_answers_in_the_type_it_was_asked_for() {
                 b"GET /m" => "\u{feff}{\"v\":1}".as_bytes(),
                 _ => b"<p>not json</p>",
             };
+            let kind = match &asked[..read.min(6)] {
+                b"GET /h" => "Text/HTML; charset=utf-8",
+                b"GET /x" => "image/svg+xml",
+                _ => "x/y",
+            };
             let head = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: x/y\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
             std::io::Write::write_all(&mut stream, &[head.as_bytes(), body].concat()).unwrap();
@@ -4251,7 +4256,8 @@ fn an_xhr_answers_in_the_type_it_was_asked_for() {
          out.push([...new Uint8Array(get('j', 'arraybuffer').response)].length);
          x = get('b', 'blob').response; out.push(x instanceof Blob, x.size, x.type);
          out.push(get('m', 'json').response.v, get('m', '').responseText.length, get('m', 'arraybuffer').response.byteLength);
-         out.push(get('p', 'document').response.querySelector('p').textContent);
+         out.push(get('h', 'document').response.querySelector('p').textContent, get('p', 'document').response,
+                  get('x', 'document').response.documentElement.textContent);
          x = new XMLHttpRequest(); x.onload = () => {{ throw new Error('mine'); }};
          x.addEventListener('load', () => out.push('still')); x.open('GET', 'http://127.0.0.1:{port}/j', false); x.send();
          out.join('|')"
@@ -4259,7 +4265,7 @@ fn an_xhr_answers_in_the_type_it_was_asked_for() {
     assert_eq!(
         run(&mut b, &source),
         "\"한|true|json|InvalidStateError|InvalidStateError||<p>not json</p>|15|\
-         true|0 255 65 10|11|true|4|x/y|1|7|10|not json|still\""
+         true|0 255 65 10|11|true|4|x/y|1|7|10|not json||not json|still\""
     );
     let lines = b.js.take_console_messages();
     assert!(lines[0].text.contains("mine"), "{:?}", lines);

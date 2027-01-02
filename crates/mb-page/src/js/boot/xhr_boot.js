@@ -10,6 +10,14 @@
         err.name = 'InvalidStateError';
         return err;
     }
+    // What came as a document, if its type is one's (no type is XML's).
+    function asDocument(text, type) {
+        type = type.split(';')[0].trim().toLowerCase();
+        if (type === 'text/html') return new DOMParserCtor().parseFromString(text, type);
+        if (!/^$|^(text|application)\/xml$|^[^/]+\/[^/]+\+xml$/.test(type)) return null;
+        var made = new DOMParserCtor().parseFromString(text, 'text/xml');
+        return made.documentElement ? made : null;
+    }
     var UNSENT = 0;
     var OPENED = 1;
     var HEADERS_RECEIVED = 2;
@@ -77,7 +85,7 @@
             } else if (responseType === 'blob') {
                 made = bodySlot.blob(bodySlot.bytes(text, bytes), self.getResponseHeader('content-type') || '');
             } else {
-                made = new DOMParserCtor().parseFromString(text, 'text/html');
+                made = asDocument(text, self.getResponseHeader('content-type') || '');
             }
             return made;
         }
