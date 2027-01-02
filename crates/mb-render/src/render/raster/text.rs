@@ -751,7 +751,7 @@ fn draw_text_aligned(pixmap: &mut Pixmap, text: &TextCommand, scissor: Scissor) 
         },
     );
     if drawn.is_none() {
-        draw_text_bitmap(pixmap, text, scissor);
+        draw_text_bitmap(pixmap, text, Affine::IDENTITY, scissor);
     }
 }
 
@@ -762,14 +762,13 @@ fn draw_text_through(pixmap: &mut Pixmap, text: &TextCommand, transform: Affine,
     // The glyph itself never needs to know about rotation — only the
     // placement does.
     //
-    // No bitmap fallback under transform: the 7x7 toy font has no notion of
-    // rotation, so when no shared FontSystem is installed (test paths) we
-    // simply skip the run rather than paint glyphs at the wrong orientation.
+    // With no shared FontSystem installed the bitmap font's squares go through
+    // the matrix, each as a rectangle.
     let Some(inverse) = transform.inverse() else {
         return;
     };
     let color = text.color;
-    each_glyph(
+    let drawn = each_glyph(
         text,
         |area| scissor.narrow(device_rect(area, transform)).is_some(),
         |physical, image| {
@@ -808,6 +807,9 @@ fn draw_text_through(pixmap: &mut Pixmap, text: &TextCommand, transform: Affine,
             paint_through(pixmap, glyph_bounds, transform, inverse, scissor, at);
         },
     );
+    if drawn.is_none() {
+        draw_text_bitmap(pixmap, text, transform, scissor);
+    }
 }
 
 /// Glyphs larger than this (px) are drawn anew each time: one alone is a
@@ -1089,7 +1091,7 @@ pub(crate) fn is_private_use(ch: char) -> bool {
     matches!(ch as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
 }
 
-fn draw_text_bitmap(pixmap: &mut Pixmap, text: &TextCommand, scissor: Scissor) {
+fn draw_text_bitmap(pixmap: &mut Pixmap, text: &TextCommand, transform: Affine, scissor: Scissor) {
     let mut cursor_x = text.x;
     // The bitmap glyphs are drawn down from the top of the em box.
     let y = text.y + em_box_inset(text.font_size);
@@ -1102,7 +1104,7 @@ fn draw_text_bitmap(pixmap: &mut Pixmap, text: &TextCommand, scissor: Scissor) {
             cursor_x += 6.0 * scale;
             continue;
         }
-        draw_bitmap_char(pixmap, ch, cursor_x, y, text.color, text.font_size, scissor);
+        draw_bitmap_char(pixmap, ch, (cursor_x, y), text, transform, scissor);
         let scale = (text.font_size / 8.0).max(1.0).round();
         cursor_x += if ch == ' ' { 4.0 * scale } else { 6.0 * scale };
     }
@@ -1111,16 +1113,15 @@ fn draw_text_bitmap(pixmap: &mut Pixmap, text: &TextCommand, scissor: Scissor) {
 fn draw_bitmap_char(
     pixmap: &mut Pixmap,
     ch: char,
-    x: f32,
-    y: f32,
-    color: Color,
-    font_size: f32,
+    (x, y): (f32, f32),
+    text: &TextCommand,
+    transform: Affine,
     scissor: Scissor,
 ) {
     // f32 throughout: a far-off position (`text-shadow: 1e30px …`)
     // saturates `as i32` and then overflowed the additions below. The rect
     // fill clips to the canvas anyway.
-    let scale = (font_size / 8.0).max(1.0).round();
+    let scale = (text.font_size / 8.0).max(1.0).round();
     let cursor_x = x.round();
     let baseline_y = y.round();
 
@@ -1138,14 +1139,14 @@ fn draw_bitmap_char(
             let py = baseline_y + row_index as f32 * scale;
             fill_solid_rect(
                 pixmap,
-                color,
+                text.color,
                 Rect {
                     x: px,
                     y: py,
                     width: scale,
                     height: scale,
                 },
-                Affine::IDENTITY,
+                transform,
                 scissor,
             );
         }
