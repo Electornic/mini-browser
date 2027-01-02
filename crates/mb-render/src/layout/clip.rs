@@ -67,7 +67,7 @@ use crate::{
     style::{NodeStyle, PseudoPart},
 };
 
-use super::{LayoutBox, Rect};
+use super::{BoxType, LayoutBox, Rect};
 
 /// Which boxes a clip / scroll table entry is for (compat round 5 4a): an
 /// element's (or text node's) own boxes, or one node of its `::before` /
@@ -439,6 +439,9 @@ struct Context {
     /// containing block), and the parent when it is a scroll container.
     parent_content: Option<Rect>,
     parent_scroller: Option<NodeId>,
+    /// The parent is a table, or a row or a group in one: a row or a group
+    /// here is the table's (elsewhere it is a block).
+    in_table: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -473,6 +476,7 @@ impl Default for Context {
             matrix: Affine::IDENTITY,
             parent_content: None,
             parent_scroller: None,
+            in_table: false,
         }
     }
 }
@@ -593,9 +597,20 @@ fn visit(layout_box: &LayoutBox, context: &Context, records: &mut Records<'_>) -
         matrix,
         parent_content: axis_aligned.then(|| map_rect(matrix, layout_box.dimensions.content)),
         parent_scroller: None,
+        in_table: matches!(layout_box.box_type, BoxType::TableNode(_)),
         ..*context
     };
-    if axis_aligned && let Some((rect, scroller)) = overflow_clip(layout_box, node) {
+    let is_row = context.in_table && super::table::is_row_or_group(node);
+    if is_row {
+        // A cell or a row sticks within its table, and a row cuts nothing.
+        inner.parent_content = context.parent_content;
+        inner.parent_scroller = context.parent_scroller;
+        inner.in_table = true;
+    }
+    if axis_aligned
+        && !is_row
+        && let Some((rect, scroller)) = overflow_clip(layout_box, node)
+    {
         let rect = map_rect(matrix, rect);
         inner.flow = Some(meet(inner.flow, rect));
         // A generated box clips but isn't a scroll container: the scroll
@@ -1009,6 +1024,20 @@ mod tests {
         );
         let c = find(&layout, "c").dimensions.padding_box();
         assert_eq!(clip_of(&table, &layout, "a"), Some(c));
+    }
+
+    #[test]
+    fn a_row_cuts_what_is_in_it_only_outside_a_table() {
+        let css = "#r { display: table-row; width: 20px; height: 20px; overflow: hidden }
+            #a { width: 100px; height: 100px }";
+        let (table, layout) = clips(css, "<div id=r><p id=a>x</p></div>");
+        let row = find(&layout, "r").dimensions.padding_box();
+        assert_eq!(clip_of(&table, &layout, "a"), Some(row));
+        let (table, layout) = clips(
+            css,
+            "<table><tr id=r><td id=t><p id=a>x</p></td></tr></table>",
+        );
+        assert_eq!(clip_of(&table, &layout, "a"), None);
     }
 
     #[test]

@@ -4088,3 +4088,39 @@ fn the_text_of_a_long_range_is_read_once_through() {
     let took = started.elapsed();
     assert!(took.as_secs() < 5, "{took:?}");
 }
+
+#[test]
+fn a_row_of_a_table_is_around_its_cells_and_shows_a_new_background() {
+    let mut browser = page(
+        "<html><head><style>body { margin: 0 } table { border-spacing: 2px }\
+         td { width: 20px; height: 10px } .on { background: red }</style></head>\
+         <body><table><tr id=a><td>a</td><td>b</td></tr><tr id=b><td>c</td></tr></table></body></html>",
+    );
+    browser.display_list(200, 100, &Default::default());
+    let rect = "var r = document.getElementById('b').getBoundingClientRect();\
+                [r.x, r.y, r.width, r.height].join()";
+    assert_eq!(run(&mut browser, rect), "\"2,14,42,10\"");
+    let red = |browser: &mut BrowserState| {
+        let frame = browser.display_list(200, 100, &Default::default());
+        let mut reds = 0;
+        render::walk_commands(&frame, &mut |command| {
+            if let render::DisplayCommand::SolidRect(color, _) = command
+                && (color.r, color.g, color.b) == (255, 0, 0)
+            {
+                reds += 1;
+            }
+        });
+        reds
+    };
+    assert_eq!(red(&mut browser), 0);
+    run(
+        &mut browser,
+        "document.getElementById('a').className = 'on'; ''",
+    );
+    assert_eq!(red(&mut browser), 2);
+    run(
+        &mut browser,
+        "document.getElementById('a').className = ''; ''",
+    );
+    assert_eq!(red(&mut browser), 0);
+}
