@@ -434,20 +434,6 @@ impl ViewInputs<'_> {
         });
         let transforms = profile::time_block("view::transforms", || TransformTable::build(&layout));
         let lap = split(lap, &mut times.tables_ms);
-        let ((commands, scroll_height), paint_images_read_height) =
-            crate::image_source::track_viewport_height_reads(|| {
-                paint(
-                    &layout,
-                    Some(&styled),
-                    &clips,
-                    &scrolls,
-                    (viewport_width, viewport_height),
-                    self.current_url,
-                    self.images,
-                )
-            });
-        let lap = split(lap, &mut times.paint_ms);
-        let reads_viewport_height = layout_reads_viewport_height || paint_images_read_height;
         let links = profile::time_block("view::collect_link_targets", || {
             let mut links = Vec::new();
             collect_link_targets_into(
@@ -461,7 +447,21 @@ impl ViewInputs<'_> {
             );
             links
         });
-        split(lap, &mut times.links_ms);
+        let lap = split(lap, &mut times.links_ms);
+        let ((commands, scroll_height), paint_images_read_height) =
+            crate::image_source::track_viewport_height_reads(|| {
+                paint(
+                    &layout,
+                    Some(&styled),
+                    (&clips, &scrolls),
+                    &links,
+                    (viewport_width, viewport_height),
+                    self.current_url,
+                    self.images,
+                )
+            });
+        split(lap, &mut times.paint_ms);
+        let reads_viewport_height = layout_reads_viewport_height || paint_images_read_height;
         DocumentView {
             commands,
             links,
@@ -529,8 +529,8 @@ pub fn repaint_field_value(
     let (commands, scroll_height) = paint(
         &view.layout_root,
         view.styled.as_ref(),
-        &view.clips,
-        &view.scrolls,
+        (&view.clips, &view.scrolls),
+        &view.links,
         (viewport_width, viewport_height),
         current_url,
         images,
@@ -597,8 +597,8 @@ fn set_field_value(view: &mut DocumentView, node: dom::NodeId, value: Option<&st
 fn paint(
     layout: &layout::LayoutBox,
     styled: Option<&style::StyledNode>,
-    clips: &layout::ClipTable,
-    scrolls: &layout::ScrollTable,
+    (clips, scrolls): (&layout::ClipTable, &layout::ScrollTable),
+    links: &[LinkTarget],
     (viewport_width, viewport_height): (usize, usize),
     current_url: Option<&url::Url>,
     images: &HashMap<String, resource::LoadedImage>,
@@ -609,7 +609,9 @@ fn paint(
         viewport: css::media::MediaContext::new(viewport_width as f32, viewport_height as f32),
     };
     let (mut commands, hidden_commands) = profile::time_block("view::build_display_list", || {
-        render::build_display_list_with_hidden(layout, &paint_ctx, clips, scrolls)
+        let lines = links.iter().filter(|link| link.underline);
+        let lines = lines.filter_map(|link| link.node).collect();
+        render::build_display_list_with_hidden(layout, &paint_ctx, clips, scrolls, &lines)
     });
     // Measured before the canvas fill goes in (it spans the viewport).
     // `visibility: hidden` content still scrolls (step 1a).

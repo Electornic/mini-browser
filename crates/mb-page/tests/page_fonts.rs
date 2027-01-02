@@ -201,13 +201,31 @@ fn a_page_that_is_back_has_its_painted_glyphs() {
     }
     frame(&mut one);
     assert_eq!(glyphs(), 0);
-    // And not at any size.
+    // A very large one isn't kept, to be painted again as it is.
     read(
         &mut one,
         "document.getElementById('s').style.fontSize = '1200px'",
     );
     paint(&mut one);
-    assert!(glyphs() > 0);
+    let largest = || {
+        let cache = hold(shared_swash_cache().unwrap());
+        let images = cache.image_cache.values().flatten();
+        images.map(|image| image.data.len()).max()
+    };
+    assert!(largest() < Some(300 * 300), "{:?}", largest());
+    // And not so many that they take megabytes.
+    read(
+        &mut one,
+        "var s = document.getElementById('s'), glyph = s.textContent;\
+         for (var size = 128; size <= 256; size++) {\
+             var one = document.createElement('b');\
+             one.style = 'position: absolute; top: 0; left: 0; font-size: ' + size + 'px';\
+             one.textContent = glyph;\
+             s.append(one);\
+         } ''",
+    );
+    paint(&mut one);
+    assert!(glyphs() > 128);
     frame(&mut other);
     frame(&mut one);
     assert_eq!(glyphs(), 0);

@@ -35,8 +35,10 @@ pub(super) fn collect_link_targets_into(
         .or_else(|| contents_ancestor_href(layout_box, document))
         .or(inherited_href);
     // text-decoration: none on any ancestor (typically the <a> itself) suppresses
-    // underlines for everything below it.
-    let no_underline = inherited_no_underline || has_text_decoration_none(layout_box);
+    // underlines for everything below it. So does one that can't be seen.
+    let no_underline = inherited_no_underline
+        || has_text_decoration_none(layout_box)
+        || render::opacity_of(layout_box) <= 0.0;
     // Compose this box's own `transform` onto the inherited matrix the same
     // way the paint pass does. The link rect is stored in screen space so
     // click hit-testing and underline drawing can stay axis-aligned for the

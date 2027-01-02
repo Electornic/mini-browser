@@ -586,3 +586,48 @@ fn box_shadow_hole_follows_rounded_corners() {
     // spread shadow shows there.
     assert_eq!(pixels[5 * 32 + 5], 0x00FF0000);
 }
+
+#[test]
+fn a_box_that_is_scaled_has_corners_as_large_and_where_it_has_them() {
+    let corners = |css: &str| {
+        let css = format!(
+            "div {{ width: 40px; height: 40px; border-radius: 8px 2px 4px 0; background: red;
+             transform: {css} }}"
+        );
+        match display_list("<div></div>", &css).as_slice() {
+            [DisplayCommand::RoundedRect(_, _, r)] => [r.tl, r.tr, r.br, r.bl],
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(corners("scale(2)"), [16.0, 4.0, 8.0, 0.0]);
+    assert_eq!(corners("scaleX(-1)"), [2.0, 8.0, 0.0, 4.0]);
+    assert_eq!(corners("scaleY(-1)"), [0.0, 4.0, 2.0, 8.0]);
+    // A mirrored frame has its sides on the other side.
+    let frame =
+        "div { width: 40px; height: 40px; border: 1px solid red; border-left: 6px solid blue;
+        border-radius: 8px; transform: scaleX(-1) }";
+    let commands = display_list("<div></div>", frame);
+    let [DisplayCommand::RoundedBorder(border)] = commands.as_slice() else {
+        panic!("{commands:?}");
+    };
+    assert_eq!(border.widths, [1.0, 6.0, 1.0, 1.0]);
+    assert_eq!(border.colors[1].b, 255);
+}
+
+/// (Tests have no fonts: this is the built-in one, that every text has then.)
+#[test]
+fn stretched_mirrored_and_turned_text_is_painted() {
+    let painted = |transform: &str| {
+        let css = format!("body {{ margin: 0 }} p {{ margin: 0; transform: {transform} }}");
+        let commands = display_list("<body><p>HHH</p></body>", &css);
+        let pixels = render::rasterize(&commands, 400, 100);
+        pixels.iter().filter(|pixel| **pixel != 0xFFFFFF).count()
+    };
+    let plain = painted("none");
+    assert!(plain > 50, "{plain}");
+    assert_eq!(painted("translateX(-100px) scaleX(2)"), 0);
+    let wide = painted("translateX(200px) scaleX(2)");
+    assert_eq!(wide, 2 * plain);
+    assert_eq!(painted("scaleX(-1)"), plain);
+    assert!(painted("translateY(200px) rotate(90deg)") > plain / 4);
+}
