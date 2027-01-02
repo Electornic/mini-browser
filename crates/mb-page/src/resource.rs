@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::{
     css::{self, media::MediaContext},
@@ -107,32 +108,16 @@ pub fn fetch_scripts(pairs: &[(String, Url, bool)]) -> HashMap<String, String> {
     if pairs.is_empty() {
         return HashMap::new();
     }
-    // Custom scoped-thread fan-out (rather than reusing `parallel_fetch`)
-    // because we need to keep the raw `src` key paired with its fetched body
-    // — `parallel_fetch` only carries forward `T` values and would lose that
-    // mapping on per-URL failures.
-    let fetched: Vec<(String, String)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = pairs
-            .iter()
-            .map(|(raw_src, url, module)| {
-                scope.spawn(move || {
-                    // A module entry (round 5 3d) must be JavaScript by
-                    // MIME, as the module loader checks for the rest of
-                    // its graph; a refused one is simply not here, which
-                    // the document sees as its `error`.
-                    let body = if *module {
-                        net::load_module_script(url)
-                    } else {
-                        net::load_script(url)
-                    };
-                    body.ok().map(|body| (raw_src.clone(), body))
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .filter_map(|handle| handle.join().ok().flatten())
-            .collect()
+    let fetched = parallel_fetch(pairs, |(raw_src, url, module)| {
+        // A module entry (round 5 3d) must be JavaScript by MIME, as the
+        // module loader checks for the rest of its graph; a refused one is
+        // simply not here, which the document sees as its `error`.
+        let body = if *module {
+            net::load_module_script(url)
+        } else {
+            net::load_script(url)
+        };
+        body.ok().map(|body| (raw_src.clone(), body))
     });
     fetched.into_iter().collect()
 }
@@ -236,14 +221,40 @@ fn stylesheet_image_urls(
     urls
 }
 
-// Runs `fetch` against every URL on its own scoped thread and collects the
-// successful results in original URL order. Failures (None returns / panics
-// in worker threads) are filtered out so the rest of the page can still load.
-//
-// scoped threads keep this safe without `'static` — the fetch closure can
-// borrow whatever the caller already had on the stack. There is no thread
-// pool: one thread per URL is fine because the bottleneck is network I/O,
-// not CPU, and pages rarely reference more than a handful of resources.
+/// Downloads of one kind a document has out at once. Each has a thread and a
+/// socket: a page names as many pictures as it likes, and a process can have
+/// only so many of both.
+pub(crate) const MAX_AT_ONCE: usize = 64;
+
+/// Run `fetch` on each of `items`, [`MAX_AT_ONCE`] at a time, in order, and
+/// give `tell` each result as it comes.
+pub(crate) fn fetch_each<I: Sync, T: Send>(
+    items: &[I],
+    fetch: impl Fn(&I) -> T + Sync,
+    tell: impl Fn(usize, T) + Sync,
+) {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        while let Some((index, item)) = {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            items.get(index).map(|item| (index, item))
+        } {
+            // (One that panics is one that didn't come.)
+            let fetched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fetch(item)));
+            if let Ok(fetched) = fetched {
+                tell(index, fetched);
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..items.len().min(MAX_AT_ONCE) {
+            scope.spawn(work);
+        }
+    });
+}
+
+/// What `fetch` has for each of `items`, in their order. Failures (`None`, a
+/// panic) are left out, so the rest of the page can still load.
 pub(crate) fn parallel_fetch<I, T, F>(items: &[I], fetch: F) -> Vec<T>
 where
     I: Sync,
@@ -253,17 +264,17 @@ where
     if items.is_empty() {
         return Vec::new();
     }
-    std::thread::scope(|scope| {
-        let fetch = &fetch;
-        let handles: Vec<_> = items
-            .iter()
-            .map(|item| scope.spawn(move || fetch(item)))
-            .collect();
-        handles
-            .into_iter()
-            .filter_map(|handle| handle.join().ok().flatten())
-            .collect()
-    })
+    let (tell, came) = std::sync::mpsc::channel();
+    fetch_each(items, fetch, |index, fetched| {
+        let _ = tell.send((index, fetched));
+    });
+    drop(tell);
+    let mut came: Vec<(usize, T)> = came
+        .into_iter()
+        .filter_map(|(index, fetched)| Some((index, fetched?)))
+        .collect();
+    came.sort_by_key(|(index, _)| *index);
+    came.into_iter().map(|(_, fetched)| fetched).collect()
 }
 
 /// Loads the page's favicon, if `<link rel="icon" href="...">` is present
@@ -675,6 +686,27 @@ mod tests {
             "neither sheet applies on a wide screen"
         );
         assert_eq!(color(500.0), rgb(2), "narrow applies, print never");
+    }
+
+    #[test]
+    fn a_page_has_only_so_many_downloads_out_at_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (out, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let items: Vec<usize> = (0..400).collect();
+        let fetched = super::parallel_fetch(&items, |&item| {
+            most.fetch_max(out.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            out.fetch_sub(1, Ordering::SeqCst);
+            assert_ne!(item, 7, "(one that panics is left out)");
+            (item % 3 != 0).then_some(item)
+        });
+        let wanted: Vec<usize> = items
+            .into_iter()
+            .filter(|&i| i != 7 && i % 3 != 0)
+            .collect();
+        assert_eq!(fetched, wanted);
+        let most = most.into_inner();
+        assert!((2..=super::MAX_AT_ONCE).contains(&most), "{most}");
     }
 
     #[test]
