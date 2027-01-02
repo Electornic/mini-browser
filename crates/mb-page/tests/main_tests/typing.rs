@@ -230,6 +230,7 @@ fn a_shadow_rule_on_what_is_typed_styles_the_field_again() {
               '<style>::slotted([value="ab"]) { background: rgb(1, 2, 3) }</style><slot></slot>';
         </script></main>"#,
     );
+    browser.set_progressive_load(true);
     browser.address_bar_focused = false;
     browser
         .js
