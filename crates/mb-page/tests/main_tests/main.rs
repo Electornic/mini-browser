@@ -94,18 +94,8 @@ fn frame_value(browser: &BrowserState, id: &str, prop: &str) -> Option<css::Valu
         }
         node.children.iter().find_map(|c| find(c, id))
     }
-    fn walk<'a>(b: &'a layout::LayoutBox, id: &str) -> Option<&'a style::StyledNode> {
-        let own = match &b.box_type {
-            layout::BoxType::BlockNode(n)
-            | layout::BoxType::FlexNode(n)
-            | layout::BoxType::GridNode(n)
-            | layout::BoxType::TableNode(n) => find(n, id),
-            layout::BoxType::AnonymousBlock => None,
-        };
-        own.or_else(|| b.children.iter().find_map(|c| walk(c, id)))
-    }
     let view = browser.current_view()?;
-    walk(&view.layout_root, id).and_then(|n| n.value(prop).cloned())
+    find(view.styled.as_ref()?, id).and_then(|n| n.value(prop).cloned())
 }
 
 fn frame(browser: &mut BrowserState) {

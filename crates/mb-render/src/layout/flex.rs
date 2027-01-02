@@ -4,7 +4,7 @@
 use crate::{
     css::Value,
     dom::{ElementData, NodeType},
-    style::StyledNode,
+    style::{NodeStyle, StyledNode},
 };
 
 use super::inline::{
@@ -1521,7 +1521,7 @@ pub(super) fn scrolls(node: &StyledNode) -> bool {
 /// `flex` or `inline-flex` — the legacy path read only `flex`, so an
 /// `inline-flex` box was laid out as a block of stacked children (compat
 /// round 7 3c, live-qa F1: github's tabs spread across the whole row).
-pub(super) fn is_flex_container(node: &StyledNode) -> bool {
+pub(super) fn is_flex_container(node: &NodeStyle) -> bool {
     matches!(node.value("display"), Some(Value::Keyword(keyword)) if keyword == "flex" || keyword == "inline-flex")
 }
 

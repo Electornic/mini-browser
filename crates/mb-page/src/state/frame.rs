@@ -111,8 +111,7 @@ impl BrowserState {
         {
             commands.extend(render::translate(
                 view::composition_underline_commands(
-                    &document_view.layout_root,
-                    &document_view.transforms,
+                    document_view,
                     composition.node,
                     &composition.text,
                 ),
@@ -121,12 +120,7 @@ impl BrowserState {
             ));
         }
         commands.extend(render::translate(
-            caret_commands_for_focused_input(
-                &document_view.layout_root,
-                &document_view.transforms,
-                focused_node_id,
-                self.caret_on(),
-            ),
+            caret_commands_for_focused_input(document_view, focused_node_id, self.caret_on()),
             -caret_dx,
             -caret_dy,
         ));
@@ -464,8 +458,7 @@ impl BrowserState {
                     document.mark_changes();
                 }
                 drop(document);
-                let changes = previous
-                    .map(|before| view::style_changes(&before.layout_root, &shared.layout_root));
+                let changes = previous.map(|before| view::style_changes(&before, &shared));
                 // A whole layout from the last frame's view may have taken
                 // boxes from it (the layout cache, compat round 9 2단계 C1).
                 let check = (partial.is_some_and(view::PartialOutcome::is_partial)
@@ -493,6 +486,7 @@ impl BrowserState {
                         dimensions: layout::Dimensions::default(),
                         children: Vec::new(),
                     },
+                    styled: None,
                     clips: layout::ClipTable::default(),
                     scrolls: layout::ScrollTable::default(),
                     transforms: view::TransformTable::default(),
@@ -661,9 +655,9 @@ impl BrowserState {
         if let Some(page) = self.frame_page(id) {
             return page.caret_blinking();
         }
-        self.cached_view.as_ref().is_some_and(|cached| {
-            view::field_caret_rect(&cached.view.layout_root, &cached.view.transforms, id).is_some()
-        })
+        self.cached_view
+            .as_ref()
+            .is_some_and(|cached| view::field_caret_rect(&cached.view, id).is_some())
     }
 
     /// The blink phase this frame paints: by the window's caret clock when

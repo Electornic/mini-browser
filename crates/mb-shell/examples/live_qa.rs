@@ -241,9 +241,7 @@ fn mode_caret(mut browser: BrowserState, selector: &str, text: &str) {
         request.cursor.map(fmt_rect).unwrap_or("-".into())
     );
     if let (Some(view), Some(id)) = (browser.current_view(), browser.focused_element()) {
-        if let Some(caret) =
-            mb_render::view::field_caret_rect(&view.layout_root, &view.transforms, id)
-        {
+        if let Some(caret) = mb_render::view::field_caret_rect(&view, id) {
             // Round 7 1d: through the box transform table.
             println!("field_caret_rect (page, painted): {}", fmt_rect(caret));
         }
@@ -251,7 +249,7 @@ fn mode_caret(mut browser: BrowserState, selector: &str, text: &str) {
     }
 }
 
-fn styled(b: &mb_render::layout::LayoutBox) -> Option<&mb_page::style::StyledNode> {
+fn styled(b: &mb_render::layout::LayoutBox) -> Option<&mb_page::style::NodeStyle> {
     use mb_render::layout::BoxType;
     match &b.box_type {
         BoxType::BlockNode(n)

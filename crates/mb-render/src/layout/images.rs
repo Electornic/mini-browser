@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 use crate::{
     canvas2d::canvas_size, css::media::MediaContext, dom::NodeType, image_source,
-    resource::LoadedImage, style::StyledNode, url::Url,
+    resource::LoadedImage, style::NodeStyle, url::Url,
 };
 
 struct NaturalSizes {
@@ -69,7 +69,7 @@ pub fn with_natural_image_sizes<R>(
 /// chosen source's (`srcset` or `src`) over its density — a `2x` picture
 /// lays out at half its pixel size. A `data:` picture is decoded here
 /// (paint reuses it — `image_source::data_image`).
-pub(super) fn natural_size(node: &StyledNode) -> Option<(f32, f32)> {
+pub(super) fn natural_size(node: &NodeStyle) -> Option<(f32, f32)> {
     let NodeType::Element(element) = &node.node_type else {
         return None;
     };

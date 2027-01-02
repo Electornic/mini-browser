@@ -64,7 +64,7 @@ use crate::{
     css::{ClipEdge, ClipFunction, Unit, Value},
     dom::{NodeId, NodeType},
     render::{Affine, transform_for},
-    style::{PseudoPart, StyledNode},
+    style::{NodeStyle, PseudoPart},
 };
 
 use super::{LayoutBox, Rect};
@@ -82,7 +82,7 @@ pub struct BoxKey {
 
 impl BoxKey {
     /// The key of `node`'s boxes.
-    pub fn of(node: &StyledNode) -> Self {
+    pub fn of(node: &NodeStyle) -> Self {
         Self {
             node: node.node_id,
             part: node.pseudo,
@@ -643,7 +643,7 @@ fn visit(layout_box: &LayoutBox, context: &Context, records: &mut Records<'_>) -
 /// `auto` (it is then just a relatively positioned box at rest).
 fn sticky_box(
     layout_box: &LayoutBox,
-    node: &StyledNode,
+    node: &NodeStyle,
     matrix: Affine,
     context: &Context,
     scroller: Option<NodeId>,
@@ -710,7 +710,7 @@ const UNBOUNDED: f32 = 1.0e8;
 /// and whether that makes it a scroll container: `Some(user_scrollable)`
 /// unless the clipping axes are `clip` (after the computed-value rule an
 /// axis pair is either both in {`visible`, `clip`} or both scrollable).
-fn overflow_clip(layout_box: &LayoutBox, node: &StyledNode) -> Option<(Rect, Option<bool>)> {
+fn overflow_clip(layout_box: &LayoutBox, node: &NodeStyle) -> Option<(Rect, Option<bool>)> {
     if let NodeType::Element(element) = &node.node_type
         && (element.tag_name.eq_ignore_ascii_case("html")
             || element.tag_name.eq_ignore_ascii_case("body"))
@@ -756,7 +756,7 @@ fn overflow_clip(layout_box: &LayoutBox, node: &StyledNode) -> Option<(Rect, Opt
 /// top-left; `auto` is that side's own edge. An edge in a unit the style
 /// pass didn't resolve (only px reach here in practice) drops the clip —
 /// not clipping is the safe side.
-fn clip_rect(node: &StyledNode, border: Rect) -> Option<Rect> {
+fn clip_rect(node: &NodeStyle, border: Rect) -> Option<Rect> {
     let Some(Value::ClipBox(clip)) = node.value("clip") else {
         return None;
     };
@@ -784,7 +784,7 @@ fn clip_rect(node: &StyledNode, border: Rect) -> Option<Rect> {
 /// `clip-path: inset(top right bottom left)` on the border box (`%` of its
 /// height for top/bottom, width for left/right). Other shapes are out of
 /// scope (no clip).
-fn clip_path_inset(node: &StyledNode, border: Rect) -> Option<Rect> {
+fn clip_path_inset(node: &NodeStyle, border: Rect) -> Option<Rect> {
     let Some(Value::ClipBox(clip)) = node.value("clip-path") else {
         return None;
     };
@@ -815,7 +815,7 @@ fn clip_path_inset(node: &StyledNode, border: Rect) -> Option<Rect> {
 /// what it lays out as a block anyway: `inline-block`, replaced/form
 /// controls, out-of-flow or floated boxes (blockified), and a phrasing tag
 /// that is a table cell as wide as what is in it.
-fn is_inline_non_replaced(node: &StyledNode) -> bool {
+fn is_inline_non_replaced(node: &NodeStyle) -> bool {
     let is_cell = keyword(node, "display") == Some("table-cell")
         && matches!(node.value("width"), None | Some(Value::Keyword(_)));
     if is_cell
@@ -837,7 +837,7 @@ fn is_inline_non_replaced(node: &StyledNode) -> bool {
     }
 }
 
-fn keyword<'a>(node: &'a StyledNode, name: &str) -> Option<&'a str> {
+fn keyword<'a>(node: &'a NodeStyle, name: &str) -> Option<&'a str> {
     match node.value(name) {
         Some(Value::Keyword(k)) => Some(k.as_str()),
         _ => None,
@@ -895,7 +895,7 @@ mod tests {
 
     /// The clip of the first text box under `#id`.
     fn text_clip_of(table: &ClipTable, layout: &LayoutBox, id: &str) -> Option<Rect> {
-        fn text(b: &LayoutBox) -> Option<&StyledNode> {
+        fn text(b: &LayoutBox) -> Option<&NodeStyle> {
             match b.styled_node() {
                 Some(n) if matches!(n.node_type, NodeType::Text(_)) => Some(n),
                 _ => b.children.iter().find_map(text),

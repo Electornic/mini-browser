@@ -6,7 +6,13 @@
 // types, `layout_tree` (the public entry) and the cross-cutting helpers every
 // algorithm needs (containing-block math, edge sizes, intrinsic sizes, …).
 
-use crate::{css::Value, dom::NodeType, style::StyledNode};
+use std::{cell::OnceCell, collections::HashMap, sync::Arc};
+
+use crate::{
+    css::Value,
+    dom::NodeType,
+    style::{NodeStyle, StyledNode},
+};
 
 mod absolute;
 mod block;
@@ -87,18 +93,18 @@ pub struct LayoutBox {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum BoxType {
-    BlockNode(StyledNode),
+    BlockNode(Arc<NodeStyle>),
     // A flex container's outer box behaves like a block (its width/margin/padding
     // resolve the same way), but its children lay out along a main axis instead
     // of stacking vertically. The variant is distinct so render and hit-test
     // code can identify flex containers when needed; child placement happens in
     // `layout_flex_children`.
-    FlexNode(StyledNode),
+    FlexNode(Arc<NodeStyle>),
     // A grid container: outer box resolves like a block, but children get
     // placed into a 2D track grid resolved from `grid-template-columns` /
     // `grid-template-rows`. Auto-flow is row-major. Layout dispatch happens
     // in `layout_grid_children`.
-    GridNode(StyledNode),
+    GridNode(Arc<NodeStyle>),
     // A table container (`display: table`): outer box behaves like a block
     // (the parent block flow stacks it normally), but its children are
     // placed by `layout_table_children` — rows get harvested from any
@@ -106,7 +112,7 @@ pub enum BoxType {
     // cell intrinsic widths, and every cell in the same column shares an x
     // and width. Rows themselves are flattened into the children vector so
     // the renderer doesn't need a separate row box type.
-    TableNode(StyledNode),
+    TableNode(Arc<NodeStyle>),
     AnonymousBlock,
 }
 
@@ -237,7 +243,7 @@ fn layout_tree_pass(
         height: initial_cb_height,
     };
     mb_dom::profile::time_block("layout::reposition_absolutes", || {
-        reposition_absolutes(&mut layout_box, initial_cb, initial_cb);
+        reposition_absolutes(&mut layout_box, initial_cb, initial_cb, root);
     });
     saturate_layout(&mut layout_box);
     layout_box
@@ -320,7 +326,52 @@ pub(crate) fn far_from_the_coordinate_limit(root: &LayoutBox, dx: f32, dy: f32) 
     true
 }
 
-pub(crate) fn box_styled_node(layout_box: &LayoutBox) -> Option<&StyledNode> {
+/// The nodes of a styled tree by their boxes' keys. A box holds its node's own
+/// style; who needs what is in the node too looks the node up here.
+pub(crate) struct Nodes<'a> {
+    root: &'a StyledNode,
+    keeps: fn(&NodeStyle) -> bool,
+    by_key: OnceCell<HashMap<BoxKey, &'a StyledNode>>,
+}
+
+impl<'a> Nodes<'a> {
+    /// Of the nodes under `root` (the tree a layout was made of), those that
+    /// `keeps` says yes to. The tree is walked when the first is asked for.
+    pub(crate) fn of(root: &'a StyledNode, keeps: fn(&NodeStyle) -> bool) -> Self {
+        Nodes {
+            root,
+            keeps,
+            by_key: OnceCell::new(),
+        }
+    }
+
+    pub(crate) fn root(&self) -> &'a StyledNode {
+        self.root
+    }
+
+    /// The node that the box holding `own` is of.
+    pub(crate) fn get(&self, own: &NodeStyle) -> Option<&'a StyledNode> {
+        let by_key = self.by_key.get_or_init(|| {
+            let mut by_key = HashMap::new();
+            let mut stack = vec![self.root];
+            while let Some(node) = stack.pop() {
+                if (self.keeps)(node) {
+                    by_key.insert(BoxKey::of(node), node);
+                }
+                stack.extend(&node.children);
+            }
+            by_key
+        });
+        let node = by_key.get(&BoxKey::of(own)).copied();
+        debug_assert!(
+            node.is_some_and(|node| node.specified_values == own.specified_values),
+            "a box of another tree"
+        );
+        node
+    }
+}
+
+pub(crate) fn box_styled_node(layout_box: &LayoutBox) -> Option<&NodeStyle> {
     match &layout_box.box_type {
         BoxType::BlockNode(node)
         | BoxType::FlexNode(node)
@@ -353,7 +404,7 @@ pub(super) fn box_is_positioned(layout_box: &LayoutBox) -> bool {
 /// `transform`, a `filter` other than `none`, or `contain` with `layout` /
 /// `paint` (`strict` / `content` included). The clip walk uses the same
 /// test (`clip.rs`) so a fixed box is clipped where it is placed.
-pub(crate) fn establishes_fixed_containing_block(node: &StyledNode) -> bool {
+pub(crate) fn establishes_fixed_containing_block(node: &NodeStyle) -> bool {
     let keyword = |name: &str| match node.value(name) {
         Some(Value::Keyword(k)) => Some(k.to_ascii_lowercase()),
         _ => None,
@@ -400,32 +451,15 @@ pub(super) fn outer_rect(layout_box: &LayoutBox) -> Rect {
     }
 }
 
-/// What the box of an inline box on a line keeps: the node alone, as there
-/// is one for each line it is on. A 200 KB paragraph in one `<span>` with its
-/// 5,000 links held all of them at every line (9.8 GB).
-///
-/// A `<textarea>` keeps its text: the caret goes after it while nothing has
-/// been typed (`view::caret`).
-///
-/// (Out-of-flow boxes are laid out again from the node they keep. Of those
-/// only a picture, which holds nothing, comes this way.)
-pub(super) fn line_piece(node: &StyledNode) -> BoxType {
-    debug_assert!(!is_out_of_flow(node) || node.children.is_empty());
-    if matches!(&node.node_type, NodeType::Element(e) if e.tag_name == "textarea") {
-        return BoxType::BlockNode(node.clone());
-    }
-    BoxType::BlockNode(node.without_children())
-}
-
 pub(super) fn container_box_type(node: &StyledNode) -> BoxType {
     if is_flex_container(node) {
-        BoxType::FlexNode(node.clone())
+        BoxType::FlexNode(Arc::clone(&node.own))
     } else if is_grid_container(node) {
-        BoxType::GridNode(node.clone())
+        BoxType::GridNode(Arc::clone(&node.own))
     } else if is_table_container(node) {
-        BoxType::TableNode(node.clone())
+        BoxType::TableNode(Arc::clone(&node.own))
     } else {
-        BoxType::BlockNode(node.clone())
+        BoxType::BlockNode(Arc::clone(&node.own))
     }
 }
 
@@ -458,7 +492,7 @@ pub(crate) fn is_document_white_space(ch: char) -> bool {
     matches!(ch, ' ' | '\t' | '\n' | '\r' | '\u{c}')
 }
 
-pub fn collapsed_text(node: &StyledNode, raw: &str) -> String {
+pub fn collapsed_text(node: &NodeStyle, raw: &str) -> String {
     let preserve = matches!(
         node.value("white-space"),
         Some(crate::css::Value::Keyword(kw)) if kw == "pre" || kw == "pre-wrap" || kw == "pre-line"
@@ -536,7 +570,7 @@ fn fills_at_least(node: &StyledNode) -> bool {
 }
 
 /// A flex or grid container: its in-flow children are items.
-pub(crate) fn is_flex_or_grid_container(node: &StyledNode) -> bool {
+pub(crate) fn is_flex_or_grid_container(node: &NodeStyle) -> bool {
     is_flex_container(node) || is_grid_container(node)
 }
 
@@ -545,15 +579,15 @@ pub(crate) fn is_flex_or_grid_container(node: &StyledNode) -> bool {
 const FRAME_SIZE: (f32, f32) = (300.0, 150.0);
 
 /// A float (an absolute box's `float` computes to `none`).
-pub fn is_floated(node: &StyledNode) -> bool {
+pub fn is_floated(node: &NodeStyle) -> bool {
     has_float(node) && !is_out_of_flow(node)
 }
 
-pub(crate) fn is_inline_level(node: &StyledNode) -> bool {
+pub(crate) fn is_inline_level(node: &NodeStyle) -> bool {
     inline::is_inline_node(node)
 }
 
-pub(crate) fn is_atomic_inline(node: &StyledNode) -> bool {
+pub(crate) fn is_atomic_inline(node: &NodeStyle) -> bool {
     inline::is_inline_block(node)
 }
 

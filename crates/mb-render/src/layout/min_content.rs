@@ -648,7 +648,7 @@ pub(super) fn flex_on_a_line_min(node: &StyledNode) -> Option<f32> {
     if !super::flex::is_flex_container(node) || !is_inline_node(node) || is_inline_block(node) {
         return None;
     }
-    let lines = node.children.split(is_forced_break);
+    let lines = node.children.split(|child| is_forced_break(child));
     Some(
         lines
             .map(|line| line.iter().map(outer_min_on_line).sum())

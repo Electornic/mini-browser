@@ -1364,7 +1364,7 @@ pub(super) fn background_tile_size(
     (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
 }
 
-fn read_position_axis(node: &crate::style::StyledNode, name: &str) -> f32 {
+fn read_position_axis(node: &crate::style::NodeStyle, name: &str) -> f32 {
     match node.value(name) {
         Some(Value::Length(v, Unit::Px)) => *v,
         _ => 0.0,
@@ -1452,7 +1452,7 @@ fn resolve_gradient_stops(stops: &[ColorStop], alpha: f32, line: f32) -> Vec<Res
     out
 }
 
-fn border_radii(node: &crate::style::StyledNode) -> CornerRadii {
+fn border_radii(node: &crate::style::NodeStyle) -> CornerRadii {
     // The shorthand `border-radius` is expanded into four corner properties at parse time,
     // so painting just reads each corner independently.
     CornerRadii {
@@ -1463,7 +1463,7 @@ fn border_radii(node: &crate::style::StyledNode) -> CornerRadii {
     }
 }
 
-fn corner_radius(node: &crate::style::StyledNode, name: &str) -> f32 {
+fn corner_radius(node: &crate::style::NodeStyle, name: &str) -> f32 {
     match node.value(name) {
         Some(Value::Length(value, Unit::Px)) => *value,
         _ => 0.0,
@@ -1518,7 +1518,7 @@ struct TextLines {
 /// item is a glyph row tall (`intrinsic_height`) unless stretched, or shrunk:
 /// then the row stays at its top. No wrapping where `white-space` forbids it:
 /// the width and row count layout measured unwrapped are what paint draws.
-fn text_lines(layout_box: &LayoutBox, node: &crate::style::StyledNode, text: &str) -> TextLines {
+fn text_lines(layout_box: &LayoutBox, node: &crate::style::NodeStyle, text: &str) -> TextLines {
     let font_size = font_size(node);
     let content = layout_box.dimensions.content;
     let line_height = crate::layout::inline_line_height_px(node);
@@ -1814,7 +1814,7 @@ fn input_value_text_commands(layout_box: &LayoutBox, alpha: f32) -> Vec<DisplayC
 /// content box — left-aligned when it is wider than the box.
 fn button_label_commands(
     layout_box: &LayoutBox,
-    node: &crate::style::StyledNode,
+    node: &crate::style::NodeStyle,
     label: &str,
     alpha: f32,
 ) -> Vec<DisplayCommand> {
@@ -2029,14 +2029,14 @@ fn border_commands(layout_box: &LayoutBox, alpha: f32) -> Vec<DisplayCommand> {
     commands
 }
 
-fn text_color(node: &crate::style::StyledNode) -> Color {
+fn text_color(node: &crate::style::NodeStyle) -> Color {
     match node.value("color") {
         Some(Value::Color(color)) => *color,
         _ => Color::BLACK,
     }
 }
 
-fn font_size(node: &crate::style::StyledNode) -> f32 {
+fn font_size(node: &crate::style::NodeStyle) -> f32 {
     match node.value("font-size") {
         Some(Value::Length(value, Unit::Px)) => *value,
         _ => 16.0,
@@ -2049,7 +2049,7 @@ fn font_size(node: &crate::style::StyledNode) -> f32 {
 /// value, relative keywords like `bolder`/`lighter` we don't yet handle)
 /// falls back to 400, which is what cosmic-text uses for the default
 /// face.
-pub(crate) fn font_weight_value(node: &crate::style::StyledNode) -> u16 {
+pub(crate) fn font_weight_value(node: &crate::style::NodeStyle) -> u16 {
     match node.value("font-weight") {
         Some(Value::Keyword(keyword)) => match keyword.to_ascii_lowercase().as_str() {
             "bold" => 700,
@@ -2062,8 +2062,20 @@ pub(crate) fn font_weight_value(node: &crate::style::StyledNode) -> u16 {
 }
 
 impl LayoutBox {
-    pub(crate) fn styled_node(&self) -> Option<&crate::style::StyledNode> {
+    pub(crate) fn styled_node(&self) -> Option<&crate::style::NodeStyle> {
         match &self.box_type {
+            crate::layout::BoxType::BlockNode(node)
+            | crate::layout::BoxType::FlexNode(node)
+            | crate::layout::BoxType::GridNode(node)
+            | crate::layout::BoxType::TableNode(node) => Some(node),
+            crate::layout::BoxType::AnonymousBlock => None,
+        }
+    }
+
+    pub(crate) fn styled_node_mut(
+        &mut self,
+    ) -> Option<&mut std::sync::Arc<crate::style::NodeStyle>> {
+        match &mut self.box_type {
             crate::layout::BoxType::BlockNode(node)
             | crate::layout::BoxType::FlexNode(node)
             | crate::layout::BoxType::GridNode(node)

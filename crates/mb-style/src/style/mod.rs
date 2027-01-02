@@ -172,16 +172,6 @@ pub struct GeneratedText {
 }
 
 impl StyledNode {
-    /// A copy of the node alone, for a box that is one of several of its node
-    /// (a piece of it on a line): one with what it holds costs the whole
-    /// subtree.
-    pub fn without_children(&self) -> StyledNode {
-        StyledNode {
-            own: Arc::clone(&self.own),
-            children: Vec::new(),
-        }
-    }
-
     /// The node's own, to change here alone: what other trees and boxes share
     /// is copied first.
     pub fn own_mut(&mut self) -> &mut NodeStyle {
@@ -190,6 +180,21 @@ impl StyledNode {
 }
 
 impl NodeStyle {
+    /// A text node's own with another text: a part of it that has a box of
+    /// its own (a line). (Not by [`Arc::make_mut`], which copies the whole text
+    /// for each of its lines first.)
+    pub fn with_text(&self, text: String) -> NodeStyle {
+        NodeStyle {
+            node_id: self.node_id,
+            node_type: NodeType::Text(text),
+            specified_values: self.specified_values.clone(),
+            contents_ancestors: self.contents_ancestors.clone(),
+            generated: self.generated.clone(),
+            pseudo: self.pseudo,
+            svg: self.svg.clone(),
+        }
+    }
+
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub fn value(&self, name: &str) -> Option<&Value> {
         self.specified_values.get(name)
