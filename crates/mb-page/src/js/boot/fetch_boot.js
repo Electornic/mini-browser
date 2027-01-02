@@ -228,8 +228,9 @@
     // into bytes.
     var bodySlot = { extract: function (body) { return [String(body), false, 'text/plain;charset=UTF-8']; } };
     globalThis.__mb_body_slot = bodySlot;
+    slot.bytes = function (text, bytes) { return bodySlot.bytes(text, bytes); };
 
-    function makeResponse(ok, status, statusText, url, body, headers) {
+    function makeResponse(ok, status, statusText, url, body, headers, bytes) {
         var res = Object.create(responseProto);
         res.ok = ok;
         res.status = status;
@@ -238,7 +239,7 @@
         res.headers = makeHeaders(headers || []);
         res.type = 'basic';
         res.redirected = false;
-        apply(weakSet, bodies, [res, { text: body, used: false, stream: null, isLocked: null,
+        apply(weakSet, bodies, [res, { text: body, bytes: bytes, used: false, stream: null, isLocked: null,
                                        status: status }]);
         return res;
     }
@@ -265,7 +266,8 @@
     // with no `Request` the loader threw and the code view never asked for
     // its commit cells). `fetch` responses are `Response`s (one prototype).
     // Bodies are text: a binary payload (Blob, buffer) reads back as its
-    // UTF-8 decoding, though a `Request` sends it as it was (`sent`). No
+    // UTF-8 decoding, though a `Request` sends it as it was (`sent`) and the
+    // stream of a `Response` gives its bytes (`bytes`, a char for each). No
     // `arrayBuffer()` / `blob()` / `formData()` yet.
     var objectCreate = Object.create, defineProp = Object.defineProperty;
     var StringCtor = String, RangeErrorCtor = RangeError;
@@ -336,7 +338,8 @@
         this.headers = headers;
         this.type = 'default';
         this.redirected = false;
-        var state = { text: b === null ? '' : b[0], used: false, stream: source, isLocked: null,
+        var state = { text: b === null ? '' : b[0], bytes: b !== null && b[2] && b[2][1] ? b[2][0] : null,
+                      used: false, stream: source, isLocked: null,
                       status: status, source: source };
         if (source) slot.adopt(source, state);
         apply(weakSet, bodies, [this, state]);
@@ -360,7 +363,7 @@
             apply(weakSet, states, [h, { list: list, immutable: hs.immutable }]);
             copy.headers = h;
         }
-        apply(weakSet, bodies, [copy, { text: b.text, used: false, stream: null, isLocked: null,
+        apply(weakSet, bodies, [copy, { text: b.text, bytes: b.bytes, used: false, stream: null, isLocked: null,
                                         status: b.status }]);
         return copy;
     };
@@ -529,7 +532,7 @@
                     if (settled) return;
                     settled = true;
                     if (error) reject(new TypeErrorCtor('fetch: network error: ' + error));
-                    else resolve(makeResponse(t[0], t[1], t[2], t[3], t[4], t[5]));
+                    else resolve(makeResponse(t[0], t[1], t[2], t[3], t[4], t[5], t[6]));
                 });
             if (signal != null && typeof signal.addEventListener === 'function') {
                 signal.addEventListener('abort', function () {

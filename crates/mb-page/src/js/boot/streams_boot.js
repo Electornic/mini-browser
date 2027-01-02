@@ -12,7 +12,6 @@
     var RangeErrorCtor = RangeError;
     var NumberCtor = Number;
     var push = Array.prototype.push, shift = Array.prototype.shift;
-    var encode = TextEncoder.prototype.encode, encoder = new TextEncoder();
     var decode = TextDecoder.prototype.decode, decoder = new TextDecoder();
     var responseBody = globalThis.__mb_response_body;
     delete globalThis.__mb_response_body;
@@ -298,13 +297,14 @@
         next();
         return all.promise;
     };
+    var bytesOf = responseBody.bytes;
     var NULL_BODY_STATUS = [101, 204, 205, 304];
     var indexOf = Array.prototype.indexOf;
     getter(responseBody.proto, 'body', function () {
         var b = responseBody.of(this);
         if (apply(indexOf, NULL_BODY_STATUS, [b.status]) !== -1) return null;
         if (b.stream) return b.stream;
-        var bytes = apply(encode, encoder, [b.text]);
+        var bytes = bytesOf(b.text, typeof b.bytes === 'string' ? b.bytes : null);
         var stream = new ReadableStream({
             start: function (c) { c.enqueue(bytes); c.close(); },
         });

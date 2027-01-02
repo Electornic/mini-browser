@@ -4252,7 +4252,18 @@ fn an_xhr_answers_in_the_type_it_was_asked_for() {
             std::io::Write::write_all(&mut stream, &[head.as_bytes(), body].concat()).unwrap();
         }
     });
-    let mut b = page("<html><body>");
+    let mut b = page(&format!(
+        "<html><body><script>
+           var all = [], first = r => r.body.getReader().read().then(x => {{ all.push([...x.value].slice(0, 4).join(' ')); }});
+           for (var path of ['m', 'b', 'j']) fetch('http://127.0.0.1:{port}/' + path).then(r => {{ first(r.clone()); return first(r); }});
+           first(new Response(new Uint8Array([255, 0])));
+         </script>"
+    ));
+    // The stream gives the bytes that came.
+    assert_eq!(
+        run(&mut b, "all.sort().join()"),
+        "\"0 255 65 10,0 255 65 10,123 34 118 34,123 34 118 34,239 187 191 123,239 187 191 123,255 0\""
+    );
     let source = format!(
         "var get = (path, type) => {{ var x = new XMLHttpRequest(); x.open('GET', 'http://127.0.0.1:{port}/' + path, false);
            x.responseType = type; x.responseType = 'nonsense'; x.send(); return x; }};
