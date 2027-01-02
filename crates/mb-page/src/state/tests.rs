@@ -875,7 +875,9 @@ fn snapshot_captures_visible_browser_state() {
     let mut state = make_state("<p>hello</p>");
     state.address_input = "https://example.com/".to_string();
     state.current_url = Some(net::Url::parse("https://example.com/").unwrap());
-    state.status_text = "ready".to_string();
+    state.page_status = ("ready".to_string(), crate::palette::Tone::Muted);
+    // (About the navigation that leaves it.)
+    state.status_text = "loading…".to_string();
 
     let snap = state.snapshot();
     assert_eq!(snap.address_input, "https://example.com/");
@@ -885,6 +887,72 @@ fn snapshot_captures_visible_browser_state() {
         Some("example.com")
     );
     assert_eq!(snap.status_text, "ready");
+}
+
+#[test]
+fn a_tab_remembers_so_many_pages_and_the_pictures_of_the_nearest() {
+    let url = |n: usize| net::Url::parse(&format!("http://127.0.0.1:9/{n}")).unwrap();
+    let mut state = make_state("<p>0</p>");
+    state.set_progressive_load(true);
+    for n in 0..60 {
+        let mut entry = state.error_entry("", "", "");
+        entry.current_url = Some(url(n));
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>";
+        let picture = resource::decode_image(url(1000 + n), svg).unwrap();
+        entry.images.insert(picture.url.to_string(), picture);
+        state.commit_navigation(entry);
+    }
+    assert_eq!(state.back_stack.len(), 50);
+    let kept = |state: &BrowserState| -> Vec<(usize, usize)> {
+        let pages = state.back_stack.iter().rev().take(7);
+        pages
+            .map(|page| (page.images.len(), page.due.images.len()))
+            .collect()
+    };
+    assert_eq!(
+        kept(&state),
+        [(1, 0), (1, 0), (1, 0), (1, 0), (1, 0), (0, 1), (0, 1)]
+    );
+    // Back at one without, it asks for them again.
+    for _ in 0..7 {
+        state.go_back();
+    }
+    assert_eq!(state.current_url, Some(url(52)));
+    assert!(state.images.is_empty() && state.has_deferred_loads());
+    assert_eq!(state.forward_stack.len(), 7);
+    assert_eq!(state.forward_stack[0].due.images, [url(1059)]);
+}
+
+#[test]
+fn a_navigation_that_is_refused_leaves_the_bar_at_the_page() {
+    for typed in [None, Some("typed since")] {
+        let mut state = make_state("<p>here</p>");
+        state.current_url = Some(net::Url::parse("https://example.com/").unwrap());
+        state.address_input = "https://other.test/hop".into();
+        let (sender, receiver) = mpsc::channel();
+        state.pending_navigation = Some(PendingNavigation {
+            kind: PendingKind::Navigate { error_title: "" },
+            request: crate::navigation::NavigationRequest::get("https://other.test/hop"),
+            bar: state.address_input.clone(),
+            receiver,
+            came: None,
+            by_hand: false,
+            unsaid: false,
+        });
+        let outcome = crate::navigation::LoadOutcome::Refused;
+        let refused = WorkerResult {
+            outcome,
+            hop_events: Vec::new(),
+        };
+        sender.send(refused).unwrap();
+        if let Some(typed) = typed {
+            state.address_input = typed.into();
+        }
+        state.poll_pending_navigation();
+        assert_eq!(state.status_text, "blocked by policy");
+        let bar = typed.unwrap_or("https://example.com/");
+        assert_eq!(state.address_input, bar);
+    }
 }
 
 #[test]
@@ -908,6 +976,8 @@ fn commit_navigation_pushes_previous_snapshot_onto_back_stack() {
         status_color: crate::palette::Tone::Ink,
         content_language: None,
         opener_policy: Default::default(),
+        favicon: None,
+        due: Default::default(),
     };
 
     state.commit_navigation(next);
@@ -938,6 +1008,8 @@ fn commit_navigation_clears_forward_stack() {
         status_color: crate::palette::Tone::Ink,
         content_language: None,
         opener_policy: Default::default(),
+        favicon: None,
+        due: Default::default(),
     });
 
     state.commit_navigation(HistoryEntry {
@@ -954,6 +1026,8 @@ fn commit_navigation_clears_forward_stack() {
         status_color: crate::palette::Tone::Ink,
         content_language: None,
         opener_policy: Default::default(),
+        favicon: None,
+        due: Default::default(),
     });
 
     assert!(state.forward_stack.is_empty());
@@ -983,6 +1057,8 @@ fn go_back_restores_previous_and_routes_current_to_forward_stack() {
         status_color: crate::palette::Tone::Ink,
         content_language: None,
         opener_policy: Default::default(),
+        favicon: None,
+        due: Default::default(),
     });
     assert_eq!(state.address_input, "https://next.test/");
 
@@ -1016,6 +1092,8 @@ fn go_forward_undoes_go_back() {
         status_color: crate::palette::Tone::Ink,
         content_language: None,
         opener_policy: Default::default(),
+        favicon: None,
+        due: Default::default(),
     });
     state.go_back();
 
@@ -1068,6 +1146,8 @@ fn restore_entry_resets_scroll_and_selection() {
         status_color: crate::palette::Tone::Ink,
         content_language: None,
         opener_policy: Default::default(),
+        favicon: None,
+        due: Default::default(),
     });
 
     assert_eq!(state.scroll_offset, 0.0);
@@ -1272,6 +1352,8 @@ fn apply_input_back_pressed_pops_back_stack() {
         status_color: crate::palette::Tone::Ink,
         content_language: None,
         opener_policy: Default::default(),
+        favicon: None,
+        due: Default::default(),
     });
     let input = input::WindowInput {
         back_pressed: true,
