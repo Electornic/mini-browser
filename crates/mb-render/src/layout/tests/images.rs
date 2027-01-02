@@ -17,7 +17,7 @@ fn page_with_image(body: &str, css: &str, width: usize, height: usize) -> Layout
         url: url.clone(),
         width,
         height,
-        pixels: std::sync::Arc::new(vec![0; width * height]),
+        pixels: crate::resource::Pixels::opaque(width, &vec![0; width * height]).unwrap(),
         access: Default::default(),
     };
     let images = HashMap::from([(url.to_string(), image)]);
@@ -201,7 +201,7 @@ fn an_svgs_own_size_wins_over_its_raster() {
         width: 100,
         height: 1,
         natural: Some((100.0, 0.5)),
-        pixels: std::sync::Arc::new(vec![0; 100]),
+        pixels: crate::resource::Pixels::opaque(100, &[0; 100]).unwrap(),
         access: Default::default(),
     };
     let images = HashMap::from([(url.to_string(), image)]);

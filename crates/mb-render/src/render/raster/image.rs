@@ -1,7 +1,6 @@
 // Image rasteriser. Both `<img>` and `background-image: url(...)` route
-// through here. The source pixels are staged into a tiny-skia tile
-// pixmap once, then a `Pattern` shader handles the scaling / rotation /
-// sprite slicing natively. Two shapes are emitted depending on the
+// through here. A `Pattern` shader over the picture's own pixels handles the
+// scaling / rotation / sprite slicing natively. Two shapes are emitted depending on the
 // `ImageCommand` payload:
 //   - stretch: fill the box from the full source, scaled to the dest
 //   - sprite: render at native size with the source origin shifted by
@@ -13,11 +12,10 @@ use tiny_skia::{
 
 use super::super::{Affine, CanvasCommand, ImageCommand};
 use super::shapes::affine_to_ts;
+use crate::css::Color;
+use crate::resource::premultiplied;
 
 pub(super) fn draw_image(pixmap: &mut Pixmap, image: &ImageCommand, transform: Affine) {
-    if image.source_width == 0 || image.source_height == 0 {
-        return;
-    }
     if image.width <= 0.0 || image.height <= 0.0 {
         return;
     }
@@ -25,53 +23,11 @@ pub(super) fn draw_image(pixmap: &mut Pixmap, image: &ImageCommand, transform: A
     if image.opacity <= 0.0 {
         return;
     }
-    if image.pixels.len() < image.source_width * image.source_height {
-        return;
-    }
 
-    // Stage the source pixels into a tiny-skia tile pixmap once, then
-    // rely on the Pattern shader to handle scaling + rotation natively.
-    // Source pixels arrive as 0xTTRRGGBB — flattened on white, TT = 255 −
-    // alpha (`LoadedImage::pixels`, compat round 7 3f) — so the
-    // premultiplied colour tiny-skia wants is `RGB − TT`; an opaque pixel
-    // (TT = 0) is staged exactly as before. A mask (`tint`) keeps only the
-    // alpha and paints the tint colour through it.
-    let sw = image.source_width as u32;
-    let sh = image.source_height as u32;
-    let Some(mut tile) = Pixmap::new(sw, sh) else {
-        return;
-    };
-    {
-        let dst = tile.data_mut();
-        let tint = image.tint.map(|c| {
-            let a = u32::from(c.a);
-            [u32::from(c.r), u32::from(c.g), u32::from(c.b), a]
-        });
-        for (i, &pixel) in image
-            .pixels
-            .iter()
-            .take(image.source_width * image.source_height)
-            .enumerate()
-        {
-            let off = i * 4;
-            let clear = pixel >> 24;
-            let alpha = 255 - clear;
-            if let Some([r, g, b, a]) = tint {
-                let alpha = (alpha * a + 127) / 255;
-                let premul = |c: u32| ((c * alpha + 127) / 255) as u8;
-                dst[off] = premul(r);
-                dst[off + 1] = premul(g);
-                dst[off + 2] = premul(b);
-                dst[off + 3] = alpha as u8;
-            } else {
-                let premul = |c: u32| c.saturating_sub(clear).min(alpha) as u8;
-                dst[off] = premul((pixel >> 16) & 0xFF);
-                dst[off + 1] = premul((pixel >> 8) & 0xFF);
-                dst[off + 2] = premul(pixel & 0xFF);
-                dst[off + 3] = alpha as u8;
-            }
-        }
-    }
+    // A mask (`tint`) is the tint colour through the picture's alpha.
+    let tinted = image.tint.map(|tint| through_alpha(&image.pixels, tint));
+    let tile = tinted.as_ref().unwrap_or(&image.pixels);
+    let (source_width, source_height) = (tile.width() as f32, tile.height() as f32);
 
     // Pattern transform places the tile on the canvas. There are two
     // shapes we need to render:
@@ -91,14 +47,14 @@ pub(super) fn draw_image(pixmap: &mut Pixmap, image: &ImageCommand, transform: A
     let pattern_transform = if let Some(tile) = image.tile {
         // 3. `background-size`: the source scaled to the tile rect, placed
         //    at the tile origin; the box rect below clips it.
-        let scale_x = tile.width / image.source_width.max(1) as f32;
-        let scale_y = tile.height / image.source_height.max(1) as f32;
+        let scale_x = tile.width / source_width;
+        let scale_y = tile.height / source_height;
         TsTransform::from_scale(scale_x, scale_y).post_translate(tile.x, tile.y)
     } else if is_sprite {
         TsTransform::from_translate(image.x - image.source_x, image.y - image.source_y)
     } else {
-        let scale_x = image.width / image.source_width as f32;
-        let scale_y = image.height / image.source_height as f32;
+        let scale_x = image.width / source_width;
+        let scale_y = image.height / source_height;
         TsTransform::from_scale(scale_x, scale_y).post_translate(image.x, image.y)
     };
 
@@ -130,6 +86,16 @@ pub(super) fn draw_image(pixmap: &mut Pixmap, image: &ImageCommand, transform: A
         return;
     };
     pixmap.fill_rect(dest, &paint, affine_to_ts(transform), None);
+}
+
+/// `tint` where `picture` is, as opaque as it is there.
+fn through_alpha(picture: &Pixmap, tint: Color) -> Pixmap {
+    let mut out = picture.clone();
+    for pixel in out.data_mut().as_chunks_mut::<4>().0 {
+        let alpha = (u32::from(pixel[3]) * u32::from(tint.a) + 127) / 255;
+        *pixel = premultiplied([tint.r, tint.g, tint.b, alpha as u8]);
+    }
+    out
 }
 
 /// A `<canvas>`'s bitmap stretched to its box: pixel for pixel at its own

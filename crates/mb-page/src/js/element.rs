@@ -298,7 +298,8 @@ pub(super) fn register_element_hooks(
         "__mb_elem_previous_element_sibling",
         Func::from(move |id: u32| -> Option<u32> {
             let document = dom_g.borrow();
-            element_sibling(&document, NodeId::from_raw(id), SiblingDirection::Previous)
+            document
+                .previous_element_sibling(NodeId::from_raw(id))
                 .map(|n| n.raw())
         }),
     )?;
@@ -308,7 +309,8 @@ pub(super) fn register_element_hooks(
         "__mb_elem_next_element_sibling",
         Func::from(move |id: u32| -> Option<u32> {
             let document = dom_g.borrow();
-            element_sibling(&document, NodeId::from_raw(id), SiblingDirection::Next)
+            document
+                .next_element_sibling(NodeId::from_raw(id))
                 .map(|n| n.raw())
         }),
     )?;
@@ -373,7 +375,7 @@ pub(super) fn register_element_hooks(
         "__mb_node_next_sibling",
         Func::from(move |id: u32| -> Option<u32> {
             let document = dom_g.borrow();
-            node_sibling(&document, NodeId::from_raw(id), SiblingDirection::Next).map(|n| n.raw())
+            document.next_sibling(NodeId::from_raw(id)).map(|n| n.raw())
         }),
     )?;
 
@@ -382,7 +384,8 @@ pub(super) fn register_element_hooks(
         "__mb_node_prev_sibling",
         Func::from(move |id: u32| -> Option<u32> {
             let document = dom_g.borrow();
-            node_sibling(&document, NodeId::from_raw(id), SiblingDirection::Previous)
+            document
+                .previous_sibling(NodeId::from_raw(id))
                 .map(|n| n.raw())
         }),
     )?;
@@ -1513,53 +1516,6 @@ fn style_set(style_attr: &str, prop: &str, value: &str) -> String {
         decls.push((prop, value.to_string()));
     }
     serialize_style_decls(&decls)
-}
-
-#[derive(Clone, Copy)]
-enum SiblingDirection {
-    Previous,
-    Next,
-}
-
-// Adjacent sibling of any node type (text or element) — the node-level
-// `nextSibling` / `previousSibling`. `element_sibling` below skips text
-// nodes for the `*ElementSibling` accessors; this one does not.
-fn node_sibling(
-    document: &Document,
-    node_id: NodeId,
-    direction: SiblingDirection,
-) -> Option<NodeId> {
-    let parent_id = document.get(node_id)?.parent?;
-    let parent = document.get(parent_id)?;
-    let pos = parent.children.iter().position(|c| *c == node_id)?;
-    match direction {
-        SiblingDirection::Previous => pos.checked_sub(1).map(|i| parent.children[i]),
-        SiblingDirection::Next => parent.children.get(pos + 1).copied(),
-    }
-}
-
-fn element_sibling(
-    document: &Document,
-    node_id: NodeId,
-    direction: SiblingDirection,
-) -> Option<NodeId> {
-    let parent_id = document.get(node_id)?.parent?;
-    let parent = document.get(parent_id)?;
-    let pos = parent.children.iter().position(|c| *c == node_id)?;
-    match direction {
-        SiblingDirection::Previous => parent.children[..pos].iter().rev().copied().find(|cid| {
-            matches!(
-                document.get(*cid).map(|n| &n.node_type),
-                Some(NodeType::Element(_))
-            )
-        }),
-        SiblingDirection::Next => parent.children[pos + 1..].iter().copied().find(|cid| {
-            matches!(
-                document.get(*cid).map(|n| &n.node_type),
-                Some(NodeType::Element(_))
-            )
-        }),
-    }
 }
 
 /// `id`'s children as HTML — a `<template>`'s are its content's (HTML

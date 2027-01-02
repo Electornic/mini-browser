@@ -287,15 +287,17 @@ fn judge_image(case: fn(u64) -> Vec<u8>, seed: u64, cap: Duration) -> (ImageVerd
                     String::from_utf8_lossy(&bytes)
                 ),
             }),
-            Ok(Ok(image)) if image.pixels.len() != image.width * image.height => Err(Failure {
-                kind: Kind::NonFinite,
-                detail: format!(
-                    "{}×{} image with {} pixels",
-                    image.width,
-                    image.height,
-                    image.pixels.len()
-                ),
-            }),
+            Ok(Ok(image)) if image.pixels.pixels().len() != image.width * image.height => {
+                Err(Failure {
+                    kind: Kind::NonFinite,
+                    detail: format!(
+                        "{}×{} image with {} pixels",
+                        image.width,
+                        image.height,
+                        image.pixels.pixels().len()
+                    ),
+                })
+            }
             Ok(Ok(image)) => Ok(Some((image.width, image.height))),
             Ok(Err(_)) => Ok(None),
         };

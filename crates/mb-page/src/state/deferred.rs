@@ -7,13 +7,17 @@
 // them out (`LoadOptions::defer_images`) and lands as soon as the sheets,
 // fonts and scripts are in; this module fetches the images on a worker
 // right after the landing and folds them in on the first frame after they
-// arrive (one relayout — an image without a size attribute takes its
-// size then, as in a browser that paints before its images).
+// arrive (a relayout — an image without a size attribute takes its size
+// then, as in a browser that paints before its images). They come a few
+// times, not once: one that takes its time doesn't hold the others back, and
+// a hundred that come one by one are not a hundred relayouts.
 //
 // Everything that observes a page (tests, the agent, the corpus probe)
 // leaves `progressive_load` off and sees the images in its first frame,
 // as before. An agent's page in a window has it off while a call of the
 // agent's runs (`set_waits`).
+
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::async_runtime;
@@ -25,15 +29,54 @@ pub(super) struct PendingImages {
     /// The document they belong to (`document_generation`): a navigation
     /// before they arrive drops them.
     generation: u64,
-    receiver: mpsc::Receiver<DeferredResources>,
-    /// The image URLs asked for (the ones that don't come back failed).
+    receiver: mpsc::Receiver<Arrived>,
+    /// The image URLs still out.
     urls: Vec<String>,
 }
 
-#[derive(Debug)]
-struct DeferredResources {
+/// What came since the last time.
+#[derive(Debug, Default)]
+struct Arrived {
+    /// Every image answered for; those not in `images` failed.
+    urls: Vec<String>,
     images: Vec<resource::LoadedImage>,
     favicon: Option<resource::LoadedImage>,
+}
+
+enum One {
+    Image(String, Option<resource::LoadedImage>),
+    Favicon(Option<resource::LoadedImage>),
+}
+
+/// How long after the first image of a group the others may take to come with
+/// it; twice as long for every next group, up to [`LAST_GROUP`].
+const FIRST_GROUP: Duration = Duration::from_millis(200);
+const LAST_GROUP: Duration = Duration::from_secs(3);
+
+/// Pass on what comes in `ones` in groups, until all of it has or `tell` says
+/// that nobody listens.
+fn group(ones: &mpsc::Receiver<One>, mut tell: impl FnMut(Arrived) -> bool) {
+    let mut patience = FIRST_GROUP;
+    while let Ok(first) = ones.recv() {
+        let until = Instant::now() + patience;
+        let mut arrived = Arrived::default();
+        let mut next = Some(first);
+        while let Some(one) = next {
+            match one {
+                One::Image(url, image) => {
+                    arrived.urls.push(url);
+                    arrived.images.extend(image);
+                }
+                One::Favicon(icon) => arrived.favicon = icon,
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            next = ones.recv_timeout(left).ok();
+        }
+        if !tell(arrived) {
+            return;
+        }
+        patience = (patience * 2).min(LAST_GROUP);
+    }
 }
 
 impl BrowserState {
@@ -81,13 +124,27 @@ impl BrowserState {
         let (sender, receiver) = mpsc::channel();
         let wake = self.session.wake().clone();
         async_runtime::handle().spawn_blocking(move || {
-            let (images, favicon) = std::thread::scope(|scope| {
-                let favicon =
-                    scope.spawn(|| deferred.favicon.as_ref().and_then(resource::fetch_favicon));
-                let images = resource::fetch_images(&deferred.images);
-                (images, favicon.join().ok().flatten())
+            let (tell, ones) = mpsc::channel();
+            for url in deferred.images {
+                let tell = tell.clone();
+                std::thread::spawn(move || {
+                    let image = resource::load_image(&url);
+                    let _ = tell.send(One::Image(url.to_string(), image));
+                });
+            }
+            if let Some(url) = deferred.favicon {
+                let tell = tell.clone();
+                std::thread::spawn(move || {
+                    let _ = tell.send(One::Favicon(resource::fetch_favicon(&url)));
+                });
+            }
+            drop(tell);
+            group(&ones, |arrived| {
+                let heard = sender.send(arrived).is_ok();
+                wake.ring();
+                heard
             });
-            let _ = sender.send(DeferredResources { images, favicon });
+            drop(sender);
             wake.ring();
         });
         self.pending_images = Some(PendingImages {
@@ -100,28 +157,36 @@ impl BrowserState {
     /// Fold arrived images into the page (top of every frame): the next
     /// view is rebuilt with them.
     pub(super) fn poll_deferred_loads(&mut self) {
-        let Some(pending) = self.pending_images.as_ref() else {
+        let Some(mut pending) = self.pending_images.take() else {
             return;
         };
-        let arrived = match pending.receiver.try_recv() {
-            Ok(arrived) => arrived,
-            Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                self.pending_images = None;
-                return;
-            }
-        };
-        let current = pending.generation == self.document_generation();
-        let Some(pending) = self.pending_images.take() else {
-            return;
-        };
-        if !current {
+        if pending.generation != self.document_generation() {
             return;
         }
+        loop {
+            match pending.receiver.try_recv() {
+                Ok(arrived) => {
+                    pending.urls.retain(|url| !arrived.urls.contains(url));
+                    self.take_in(arrived);
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.pending_images = Some(pending);
+                    return;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+        // (One whose thread died never answered.)
+        if !pending.urls.is_empty() {
+            self.js.external_images_arrived(&pending.urls, &[]);
+        }
+    }
+
+    fn take_in(&mut self, arrived: Arrived) {
         // The page's `<img>`s waiting on these fire `load` / `error` at
         // the next drain (`js/images.rs`).
         self.js
-            .external_images_arrived(&pending.urls, &arrived.images);
+            .external_images_arrived(&arrived.urls, &arrived.images);
         if !arrived.images.is_empty() {
             for image in arrived.images {
                 self.images.insert(image.url.to_string(), image);
@@ -136,5 +201,55 @@ impl BrowserState {
     /// Images are still on their way.
     pub fn has_deferred_loads(&self) -> bool {
         self.pending_images.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn came(url: &str) -> One {
+        One::Image(url.into(), None)
+    }
+
+    #[test]
+    fn a_slow_image_holds_back_none_that_came_before_it() {
+        let (tell, ones) = mpsc::channel();
+        let (sender, groups) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            group(&ones, |arrived| sender.send(arrived.urls).is_ok());
+        });
+        for url in ["a", "b", "c"] {
+            tell.send(came(url)).unwrap();
+        }
+        // The fourth is still out.
+        let patience = Duration::from_secs(10);
+        assert_eq!(groups.recv_timeout(patience).unwrap(), ["a", "b", "c"]);
+        let start = Instant::now();
+        tell.send(came("slow")).unwrap();
+        drop(tell);
+        assert_eq!(groups.recv_timeout(patience).unwrap(), ["slow"]);
+        // The last of them waits for no other.
+        assert!(start.elapsed() < FIRST_GROUP, "{:?}", start.elapsed());
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn images_that_come_one_by_one_come_in_a_few_groups() {
+        let (tell, ones) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            for i in 0..50 {
+                tell.send(came(&i.to_string())).unwrap();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let mut groups = Vec::new();
+        group(&ones, |arrived| {
+            groups.push(arrived.urls.len());
+            true
+        });
+        worker.join().unwrap();
+        assert_eq!(groups.iter().sum::<usize>(), 50);
+        assert!(groups.len() <= 3, "{groups:?}");
     }
 }

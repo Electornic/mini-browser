@@ -8,7 +8,6 @@ use std::cmp::Reverse;
 
 use selectors::context::{
     MatchingContext, MatchingForInvalidation, MatchingMode, NeedsSelectorFlags, QuirksMode,
-    SelectorCaches,
 };
 
 use crate::{
@@ -39,12 +38,10 @@ pub(super) fn specified_values(
     let mut matched = Vec::new();
     let element = MatchingElement::new(node_id, document, state);
 
-    // The selectors crate's `MatchingContext` carries caches that get
-    // mutated during a match (the nth-index cache, the relative-selector
-    // cache, etc.). We rebuild it once per node — the caches grow over
-    // the course of one styling pass which is exactly the reuse window
-    // the design intends; recreating per-rule would erase that benefit.
-    let mut caches = SelectorCaches::default();
+    // Kept for the whole pass, in which neither the tree nor the sheets
+    // change: with new ones for every node, `:nth-child` counted a long
+    // table's rows from the first at each of them.
+    let mut caches = cascade.selector_caches.take();
     // The ancestor Bloom filter (compat round 6 3b) holds the element
     // ancestors of `node_id` — `style_tree_inner` adds each element's
     // hashes before styling its children and `style_pass` puts the root's
@@ -196,6 +193,8 @@ pub(super) fn specified_values(
             has_important: inline_decls.iter().any(|d| d.important),
         });
     }
+
+    cascade.selector_caches.replace(caches);
 
     // Two passes in the spec's origin order (CSS Cascade 5 §6.1; no UA
     // `!important` or user sheets here): normal, then `!important`. Within
@@ -375,7 +374,6 @@ pub(super) fn match_generated<'a>(
         Some(element_data.tag_name.as_str()),
     );
     let element = MatchingElement::new(node_id, document, state);
-    let mut caches = None;
     let no_ranks = Vec::new();
     let no_media = Vec::new();
     let mut candidates = Vec::new();
@@ -415,12 +413,12 @@ pub(super) fn match_generated<'a>(
             }
             candidates.sort_unstable();
             candidates.dedup();
-            let caches = caches.get_or_insert_with(SelectorCaches::default);
+            let mut caches = cascade.selector_caches.borrow_mut();
             let ancestors = cascade.ancestor_filter.borrow();
             let mut ctx = MatchingContext::<MiniBrowserSelectorImpl>::new(
                 MatchingMode::ForStatelessPseudoElement,
                 cascade.bloom().then_some(&*ancestors),
-                caches,
+                &mut caches,
                 QuirksMode::NoQuirks,
                 NeedsSelectorFlags::No,
                 MatchingForInvalidation::No,

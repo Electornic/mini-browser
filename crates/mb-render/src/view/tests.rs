@@ -145,7 +145,7 @@ fn view_with_image(html_source: &str, css_source: &str) -> DocumentView {
         url: url::Url::parse("http://t/a.png").unwrap(),
         width: 2,
         height: 2,
-        pixels: std::sync::Arc::new(vec![0x0000_00ff; 4]),
+        pixels: crate::resource::Pixels::opaque(2, &[0x0000_00ff; 4]).unwrap(),
         access: Default::default(),
     };
     let images = HashMap::from([("http://t/a.png".to_string(), image)]);
@@ -1366,13 +1366,13 @@ fn painting_a_picture_shares_its_pixels() {
     .unwrap();
     let sheet = css::parse("img { width: 10px; height: 10px; }").unwrap();
     let base = url::Url::parse("http://t/").unwrap();
-    let pixels = std::sync::Arc::new(vec![0x0000_00ff; 4]);
+    let pixels = resource::Pixels::opaque(2, &[0x0000_00ff; 4]).unwrap();
     let image = resource::LoadedImage {
         natural: None,
         url: url::Url::parse("http://t/a.png").unwrap(),
         width: 2,
         height: 2,
-        pixels: std::sync::Arc::clone(&pixels),
+        pixels: pixels.clone(),
         access: Default::default(),
     };
     let images = HashMap::from([("http://t/a.png".to_string(), image)]);
@@ -1389,7 +1389,7 @@ fn painting_a_picture_shares_its_pixels() {
     let mut shared = 0;
     render::walk_commands(&view.commands, &mut |c| {
         if let DisplayCommand::Image(image) = c {
-            assert!(std::sync::Arc::ptr_eq(&image.pixels, &pixels));
+            assert!(image.pixels.is(&pixels));
             shared += 1;
         }
     });

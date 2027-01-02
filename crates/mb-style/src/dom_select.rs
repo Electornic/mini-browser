@@ -141,36 +141,13 @@ impl<'a> selectors::Element for MatchingElement<'a> {
     }
 
     fn prev_sibling_element(&self) -> Option<Self> {
-        let parent = self.parent_id()?;
-        let siblings = &self.doc.get(parent)?.children;
-        let pos = siblings.iter().position(|c| *c == self.id)?;
-        // Walk backwards skipping non-element nodes (text). The selectors
-        // crate uses this for adjacent (`+`) and general-sibling (`~`)
-        // combinators; both want the previous *element*, not text.
-        for &candidate in siblings[..pos].iter().rev() {
-            if matches!(
-                self.doc.get(candidate).map(|n| &n.node_type),
-                Some(NodeType::Element(_))
-            ) {
-                return Some(self.with_id(candidate));
-            }
-        }
-        None
+        let before = self.doc.previous_element_sibling(self.id)?;
+        Some(self.with_id(before))
     }
 
     fn next_sibling_element(&self) -> Option<Self> {
-        let parent = self.parent_id()?;
-        let siblings = &self.doc.get(parent)?.children;
-        let pos = siblings.iter().position(|c| *c == self.id)?;
-        for &candidate in siblings[pos + 1..].iter() {
-            if matches!(
-                self.doc.get(candidate).map(|n| &n.node_type),
-                Some(NodeType::Element(_))
-            ) {
-                return Some(self.with_id(candidate));
-            }
-        }
-        None
+        let after = self.doc.next_element_sibling(self.id)?;
+        Some(self.with_id(after))
     }
 
     fn first_element_child(&self) -> Option<Self> {

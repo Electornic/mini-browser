@@ -339,16 +339,14 @@ fn size_length(text: &str, viewport: &MediaContext) -> Option<f32> {
 /// size (an SVG's own).
 #[derive(Debug, Clone)]
 pub struct DataImage {
-    pub width: usize,
-    pub height: usize,
-    pub pixels: std::sync::Arc<Vec<u32>>,
+    pub pixels: crate::resource::Pixels,
     pub natural: Option<(f32, f32)>,
 }
 
 impl DataImage {
     pub fn natural_size(&self) -> (f32, f32) {
         self.natural
-            .unwrap_or((self.width as f32, self.height as f32))
+            .unwrap_or((self.pixels.width() as f32, self.pixels.height() as f32))
     }
 }
 
@@ -361,7 +359,7 @@ struct DataCache {
     pixels: usize,
 }
 
-const BUDGET_PIXELS: usize = 16 * 1024 * 1024; // 64 MB of `u32`s
+const BUDGET_PIXELS: usize = 16 * 1024 * 1024; // 64 MB
 
 thread_local! {
     static DATA_IMAGES: RefCell<DataCache> = RefCell::new(DataCache {
@@ -386,23 +384,18 @@ pub fn data_image(raw: &str) -> Option<DataImage> {
     }
     let decoded = crate::resource::data_url_bytes(raw)
         .and_then(|bytes| crate::resource::decode_image_pixels(&bytes).ok())
-        .map(|(width, height, pixels, natural)| DataImage {
-            width,
-            height,
-            pixels: std::sync::Arc::new(pixels),
-            natural,
-        });
+        .map(|(pixels, natural)| DataImage { pixels, natural });
     DATA_IMAGES.with(|cache| {
         let mut cache = cache.borrow_mut();
         let size = decoded
             .as_ref()
-            .map_or(0, |image| image.width * image.height);
+            .map_or(0, |image| image.pixels.pixels().len());
         while cache.pixels + size > BUDGET_PIXELS {
             let Some(old) = cache.order.pop_front() else {
                 break;
             };
             if let Some(Some(image)) = cache.entries.remove(&old) {
-                cache.pixels -= image.width * image.height;
+                cache.pixels -= image.pixels.pixels().len();
             }
         }
         cache.pixels += size;

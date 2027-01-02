@@ -8,9 +8,8 @@ fn rasterizes_image_pixels() {
             y: 0.0,
             width: 2.0,
             height: 2.0,
-            source_width: 2,
-            source_height: 2,
-            pixels: std::sync::Arc::new(vec![0xFF0000, 0x00FF00, 0x0000FF, 0xFFFFFF]),
+            pixels: crate::resource::Pixels::opaque(2, &[0xFF0000, 0x00FF00, 0x0000FF, 0xFFFFFF])
+                .unwrap(),
             source_x: 0.0,
             source_y: 0.0,
             tile: None,
@@ -34,9 +33,7 @@ fn an_image_command_paints_through_its_opacity() {
                 y: 0.0,
                 width: 1.0,
                 height: 1.0,
-                source_width: 1,
-                source_height: 1,
-                pixels: std::sync::Arc::new(vec![0xFF0000]),
+                pixels: crate::resource::Pixels::opaque(1, &[0xFF0000]).unwrap(),
                 source_x: 0.0,
                 source_y: 0.0,
                 tile: None,
@@ -484,4 +481,30 @@ fn inline_svg_raster_is_cached_across_frames() {
     assert_eq!(crate::render::raster::svg_renders_so_far(), after_first);
     let _ = rasterize(&render::scale_display_list(&commands, 2.0), 80, 80);
     assert_eq!(crate::render::raster::svg_renders_so_far(), after_first + 1);
+}
+
+/// A frame draws every picture that is on the screen.
+#[test]
+fn a_big_picture_drawn_small_costs_what_is_drawn() {
+    let big = crate::resource::Pixels::opaque(4000, &vec![0x336699; 4000 * 3000]).unwrap();
+    let command = DisplayCommand::Image(ImageCommand {
+        x: 0.0,
+        y: 0.0,
+        width: 40.0,
+        height: 30.0,
+        pixels: big,
+        source_x: 0.0,
+        source_y: 0.0,
+        tile: None,
+        tint: None,
+        repeat: false,
+        opacity: 1.0,
+    });
+    let start = std::time::Instant::now();
+    for _ in 0..50 {
+        let pixels = rasterize(std::slice::from_ref(&command), 40, 30);
+        assert!(pixels.iter().all(|&pixel| pixel == 0x336699));
+    }
+    let took = start.elapsed();
+    assert!(took.as_secs() < 2, "{took:?}");
 }

@@ -11,7 +11,7 @@ use crate::{
 // in `mb-dom::resource` so the engine can paint images without depending on
 // this fetcher; we re-export here so `crate::resource::LoadedImage` paths
 // keep resolving.
-pub use mb_dom::resource::{LoadedImage, ResourceError, decode_image};
+pub use mb_dom::resource::{LoadedImage, Pixels, ResourceError, decode_image};
 
 // Subresource loaders return plain collections, never `Result`: one bad
 // link, src or response skips that resource only and must not fail the
@@ -448,7 +448,8 @@ mod tests {
     use crate::{html, net::Url};
 
     use super::{
-        favicon_url, image_urls, load_images, load_scripts, load_stylesheets, stylesheet_links,
+        Pixels, favicon_url, image_urls, load_images, load_scripts, load_stylesheets,
+        stylesheet_links,
     };
 
     #[test]
@@ -835,6 +836,6 @@ mod tests {
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].width, 1);
         assert_eq!(images[0].height, 1);
-        assert_eq!(*images[0].pixels, vec![0xFF0000]);
+        assert_eq!(images[0].pixels, Pixels::opaque(1, &[0xFF0000]).unwrap());
     }
 }

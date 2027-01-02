@@ -542,9 +542,9 @@ impl ImageLoads {
             State::Done(Outcome::Loaded { .. }) => {}
         }
         let density = f64::from(node.density);
-        let source = |pixels, raster, (width, height): (f32, f32), clean| {
+        let source = |pixels, (width, height): (f32, f32), clean| {
             let size = (f64::from(width) / density, f64::from(height) / density);
-            Source::picture(pixels, raster, size, clean)
+            Source::picture(pixels, size, clean)
         };
         let source = if let Some(image) = self.pictures.get(key) {
             let from = image.access.redirected_to.as_ref().unwrap_or(&image.url);
@@ -555,17 +555,10 @@ impl ImageLoads {
                     .allow_origin
                     .as_deref()
                     .is_some_and(|allowed| allowed == "*" || Some(allowed) == page);
-            source(
-                image.pixels.clone(),
-                (image.width, image.height),
-                image.natural_size(),
-                same || shared,
-            )
+            source(image.pixels.clone(), image.natural_size(), same || shared)
         } else {
-            image_source::data_image(key).and_then(|image| {
-                let raster = (image.width, image.height);
-                source(image.pixels.clone(), raster, image.natural_size(), true)
-            })
+            image_source::data_image(key)
+                .and_then(|image| source(image.pixels.clone(), image.natural_size(), true))
         };
         source.map_or(Drawable::NotYet, Drawable::Ready)
     }

@@ -176,10 +176,9 @@ fn data_images_decode_with_their_natural_size() {
     let svg = "data:image/svg+xml,%3Csvg viewBox='0 0 200 400' width='50px' xmlns='http://www.w3.org/2000/svg' %3E%3Crect width='100%' height='100%' fill='green' /%3E%3C/svg%3E";
     let image = data_image(svg).expect("decodes");
     assert_eq!(image.natural_size(), (50.0, 100.0));
-    assert!(image.width > 0 && image.height > 0);
     // Cached: the same pixels come back.
     let again = data_image(svg).unwrap();
-    assert!(std::sync::Arc::ptr_eq(&image.pixels, &again.pixels));
+    assert!(image.pixels.is(&again.pixels));
     assert!(data_image("data:image/png;base64,bm90IGFuIGltYWdl").is_none());
     assert!(data_image("https://example.com/a.png").is_none());
 }
