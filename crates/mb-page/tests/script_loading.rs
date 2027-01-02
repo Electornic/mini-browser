@@ -613,6 +613,11 @@ const HTML: &str = "text/html";
 /// shell does (load + commit — the document's links pre-fetched).
 fn navigated(port: u16, path: &str) -> BrowserState {
     let mut browser = page_with_scripts("<html><body></body></html>", &[]);
+    navigate_to(&mut browser, port, path);
+    browser
+}
+
+fn navigate_to(browser: &mut BrowserState, port: u16, path: &str) {
     let url = format!("http://127.0.0.1:{port}{path}");
     let loaded = mb_page::navigation::load_remote_document(&url).expect("test page loads");
     browser.commit_navigation(HistoryEntry {
@@ -632,7 +637,6 @@ fn navigated(port: u16, path: &str) -> BrowserState {
         favicon: None,
         due: Default::default(),
     });
-    browser
 }
 
 fn fetches(seen: &Arc<Mutex<Vec<String>>>, path: &str) -> usize {
@@ -1785,25 +1789,7 @@ fn window_navigated(port: u16, path: &str) -> BrowserState {
 
 fn navigate_window(browser: &mut BrowserState, port: u16, path: &str) {
     browser.set_progressive_load(true);
-    let url = format!("http://127.0.0.1:{port}{path}");
-    let loaded = mb_page::navigation::load_remote_document(&url).expect("test page loads");
-    browser.commit_navigation(HistoryEntry {
-        address_input: url,
-        document_html: loaded.document_html,
-        stylesheet: loaded.stylesheet,
-        link_sheets: loaded.link_sheets,
-        images: loaded.images,
-        font_data: loaded.font_data,
-        font_files: loaded.font_files,
-        external_scripts: loaded.external_scripts,
-        current_url: Some(loaded.final_url),
-        status_text: "loaded".into(),
-        status_color: mb_page::palette::Tone::Muted,
-        content_language: loaded.content_language,
-        opener_policy: Default::default(),
-        favicon: None,
-        due: Default::default(),
-    });
+    navigate_to(browser, port, path);
 }
 
 /// Frames until `done` (at most ~5 s).
@@ -2015,6 +2001,63 @@ fn modules_that_import_each_other_come_once() {
     assert_eq!(log_of(&mut browser), "\"c b a c2 onload\"");
     let count = ["/a.js", "/b.js", "/c.js", "/c.js?2"].map(|path| fetches(&seen, path));
     assert_eq!(count, [1, 1, 1, 1]);
+}
+
+#[test]
+fn a_module_does_not_wait_for_what_is_too_deep() {
+    let name = |n: usize| format!("/m{n}.js");
+    let bodies: Vec<(String, String)> = (0..80)
+        .map(|n| (name(n), format!("import '.{}';", name(n + 1))))
+        .collect();
+    let mut routes: Vec<(&str, &str, &str)> = bodies
+        .iter()
+        .map(|(path, body)| (path.as_str(), JS, body.as_str()))
+        .collect();
+    routes.push((
+        "/page.html",
+        HTML,
+        "<html><body><script>var log = [];\
+         document.addEventListener('DOMContentLoaded', function () { log.push('dcl'); });\
+         </script><script type=module src=/m0.js onerror=\"log.push('error')\"></script></body></html>",
+    ));
+    let (port, seen, _release) = serve_gated(&routes, "/m70.js");
+    let mut browser = window_navigated(port, "/page.html");
+    frames_until(&mut browser, |b| log_of(b).contains("dcl"));
+    assert_eq!(log_of(&mut browser), "\"error dcl\"");
+    assert_eq!(fetches(&seen, "/m64.js"), 1);
+    assert_eq!(fetches(&seen, "/m65.js"), 0);
+}
+
+#[test]
+fn a_page_far_back_has_its_pictures_when_its_scripts_run() {
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='30' height='20'/>";
+    let (port, _) = serve(&[
+        ("/a.svg", "200 OK", "image/svg+xml", svg),
+        (
+            "/other.html",
+            "200 OK",
+            HTML,
+            "<html><body>other</body></html>",
+        ),
+        (
+            "/page.html",
+            "200 OK",
+            HTML,
+            "<html><body><img id=i src=/a.svg><script>var log = [];\
+             window.addEventListener('load', function () {\
+               log.push(document.getElementById('i').naturalWidth); });</script></body></html>",
+        ),
+    ]);
+    let mut browser = navigated(port, "/page.html");
+    frame(&mut browser);
+    assert_eq!(log_of(&mut browser), "\"30\"");
+    for _ in 0..7 {
+        navigate_to(&mut browser, port, "/other.html");
+    }
+    for _ in 0..7 {
+        browser.go_back();
+    }
+    assert_eq!(log_of(&mut browser), "\"30\"");
 }
 
 #[test]

@@ -893,6 +893,7 @@ fn snapshot_captures_visible_browser_state() {
 fn a_tab_remembers_so_many_pages_and_the_pictures_of_the_nearest() {
     let url = |n: usize| net::Url::parse(&format!("http://127.0.0.1:9/{n}")).unwrap();
     let mut state = make_state("<p>0</p>");
+    state.set_progressive_load(true);
     for n in 0..60 {
         let mut entry = state.error_entry("", "", "");
         entry.current_url = Some(url(n));

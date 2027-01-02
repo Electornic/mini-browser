@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use crate::navigation::{error_document, is_error_document};
+use crate::resource;
 
 use super::policy::{GatedAction, GatedKind, PolicyDecision, PolicyEvent, loggable};
 use super::{BrowserState, HistoryEntry, MovedBy};
@@ -76,7 +77,7 @@ impl BrowserState {
             .unwrap_or_default()
     }
 
-    pub(super) fn restore_entry(&mut self, entry: HistoryEntry) {
+    pub(super) fn restore_entry(&mut self, mut entry: HistoryEntry) {
         self.blank = entry.is_blank();
         self.address_input = entry.address_input;
         self.end_address_composition();
@@ -95,6 +96,14 @@ impl BrowserState {
         }
         self.content_language = entry.content_language;
         self.opener_policy = entry.opener_policy;
+        // Where the page's thread waits for its images, those a page further
+        // back didn't keep come before its scripts run, as they did at first.
+        if !self.progressive_load {
+            let images = std::mem::take(&mut entry.due.images);
+            let images = resource::parallel_fetch(&images, resource::load_image);
+            let by_url = images.into_iter().map(|it| (it.url.to_string(), it));
+            entry.images.extend(by_url);
+        }
         // The images too: the new document's `<img>` requests settle
         // against them while its scripts run (`js/images.rs`).
         self.images = entry.images;

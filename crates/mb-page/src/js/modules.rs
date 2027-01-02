@@ -85,8 +85,9 @@ pub(crate) struct ModuleHost {
     /// (compat round 7 4b): absolute URL → the worker's answer.
     inflight: HashMap<String, Download>,
     line: Line,
-    /// URLs loaded or started already (no second prefetch).
-    seen: HashSet<String>,
+    /// URLs loaded or started already (no second prefetch), and how deep
+    /// below its entry each was found.
+    seen: HashMap<String, usize>,
     /// The http(s) modules each one read so far imports (static imports):
     /// what its run waits for.
     imports: HashMap<String, Vec<String>>,
@@ -123,7 +124,7 @@ impl ModuleHost {
         if !matches!(self.prefetched.get(url), Some(Ok(_))) {
             self.prefetch(url, body.to_string());
             self.inflight.remove(url);
-            self.seen.insert(url.to_string());
+            self.seen.insert(url.to_string(), 0);
         }
     }
 
@@ -156,6 +157,8 @@ impl ModuleHost {
                 self.prefetched.insert(url, fetched);
             }
         }
+        // (What is too deep isn't loaded, so nothing waits for it: none of it
+        // was started.)
         let mut seen = HashSet::new();
         let mut next = vec![name];
         while let Some(name) = next.pop() {
@@ -201,6 +204,10 @@ impl ModuleHost {
         source: &str,
         imports: &mut Vec<String>,
     ) {
+        let depth = self.seen.get(importer).map_or(1, |above| above + 1);
+        if depth > MAX_MODULE_DEPTH {
+            return;
+        }
         for (specifier, is_sure) in static_import_specifiers(source) {
             if self.seen.len() >= MAX_PREFETCHES {
                 return;
@@ -223,9 +230,10 @@ impl ModuleHost {
             if is_sure {
                 imports.push(url.clone());
             }
-            if self.prefetched.contains_key(&url) || !self.seen.insert(url.clone()) {
+            if self.prefetched.contains_key(&url) || self.seen.contains_key(&url) {
                 continue;
             }
+            self.seen.insert(url.clone(), depth);
             let Ok(parsed) = net::Url::parse(&url) else {
                 continue;
             };
@@ -496,7 +504,7 @@ impl Loader for HostLoader {
                 ));
             }
             host.loaded += 1;
-            host.seen.insert(name.to_string());
+            host.seen.entry(name.to_string()).or_insert(depth);
             match host.prefetched.remove(name) {
                 Some(fetched) => Ok(fetched),
                 None => Err(host.inflight.remove(name)),
