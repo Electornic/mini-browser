@@ -46,6 +46,16 @@ impl CustomScope {
     /// under `parent`: each is substituted here, references to the node's
     /// other custom properties resolved first (cycles → invalid).
     pub(super) fn child(parent: &Rc<CustomScope>, own: PropertyMap) -> Rc<CustomScope> {
+        Self::with(parent, own, None)
+    }
+
+    /// As [`Self::child`] of the empty scope, with only what the `var()`s of
+    /// `text` come to read.
+    pub(super) fn read_by(text: &str, own: PropertyMap) -> Rc<CustomScope> {
+        Self::with(&Rc::default(), own, Some(text))
+    }
+
+    fn with(parent: &Rc<CustomScope>, own: PropertyMap, read_by: Option<&str>) -> Rc<CustomScope> {
         let mut raws: BTreeMap<String, Option<String>> = BTreeMap::new();
         for (name, value) in own {
             let Value::Unparsed { raw, .. } = value else {
@@ -72,8 +82,15 @@ impl CustomScope {
             too_deep_from: BTreeMap::new(),
             in_progress: Vec::new(),
         };
-        for name in raws.keys() {
-            own.resolve(name, 0, &Cell::new(false));
+        if let Some(text) = read_by {
+            substitute(text, 0, &Cell::new(false), &mut |reference, _| {
+                let text = own.resolve(reference, 0, &Cell::new(false));
+                text.map(|t| t.to_string())
+            });
+        } else {
+            for name in raws.keys() {
+                own.resolve(name, 0, &Cell::new(false));
+            }
         }
         let resolved = own.resolved;
         Rc::new(CustomScope {
@@ -116,6 +133,12 @@ impl CustomScope {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many custom properties have been substituted.
+    pub(crate) static SUBSTITUTED: Cell<usize> = const { Cell::new(0) };
+}
+
 /// A node's own custom properties while they are being substituted.
 struct OwnProperties<'a> {
     raws: &'a BTreeMap<String, Option<String>>,
@@ -154,6 +177,8 @@ impl OwnProperties<'_> {
             self.resolved.insert(name.to_string(), None);
             return None;
         };
+        #[cfg(test)]
+        SUBSTITUTED.with(|n| n.set(n.get() + 1));
         let (raws, parent) = (self.raws, self.parent);
         self.in_progress.push(name.to_string());
         let hit_cap = Cell::new(false);

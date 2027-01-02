@@ -442,8 +442,18 @@ impl PassSetup<'_> {
         // The root font-size feeds rem resolution for every descendant. Compute it up front,
         // the way the root's own pass does (`var()` and all, but nothing besides it).
         let mut raw_root = specified_values(document, root, &cascade, &matching_state);
-        raw_root.retain(|name, _| name == "font-size" || name.starts_with("--"));
-        let scope = Rc::new(CustomScope::default());
+        // Of its custom properties, only what a `var()` in the font size comes
+        // to read: a design system puts hundreds on `:root`, and every pass —
+        // one for a single node too — comes through here.
+        let font_size = raw_root.remove("font-size");
+        let scope = match &font_size {
+            Some(Value::Unparsed { raw, .. }) => CustomScope::read_by(raw, raw_root),
+            _ => Rc::default(),
+        };
+        let raw_root = font_size
+            .map(|value| ("font-size".to_string(), value))
+            .into_iter()
+            .collect();
         let (values, _) = computed_values(raw_root, None, &scope, DEFAULT_FONT_SIZE, &cascade);
         let root_font_size = match values.get("font-size") {
             Some(Value::Length(px, Unit::Px)) => *px,
