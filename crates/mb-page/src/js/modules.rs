@@ -40,6 +40,8 @@ use rquickjs::module::Declared;
 use rquickjs::{Ctx, Exception, Module, Object, Result, Value, qjs};
 
 use super::console::{self, ConsoleBuffer, ScriptSources};
+use super::wake::WakeSlot;
+use crate::async_runtime::Line;
 use crate::net;
 
 /// Modules one document may load (compat round 5 공통 규칙).
@@ -75,17 +77,30 @@ pub(crate) struct ModuleHost {
     depth: HashMap<String, usize>,
     loaded: usize,
     cap_reported: bool,
-    /// Entry bodies the host already has (absolute URL → source): the
-    /// navigation's pre-fetch, an inserted module's fetch.
-    prefetched: HashMap<String, String>,
+    /// What came before the loader asked for it (absolute URL → source): an
+    /// entry's body, from the navigation or an inserted module's fetch, and
+    /// the downloads of `inflight` that are over.
+    prefetched: HashMap<String, Fetched>,
     /// Static imports downloading ahead of the loader asking for them
     /// (compat round 7 4b): absolute URL → the worker's answer.
     inflight: HashMap<String, Download>,
-    /// URLs loaded or started already (no second prefetch).
-    seen: HashSet<String>,
+    line: Line,
+    /// URLs loaded or started already (no second prefetch), and how deep
+    /// below its entry each was found.
+    seen: HashMap<String, usize>,
+    /// The http(s) modules each one read so far imports (static imports):
+    /// what its run waits for.
+    imports: HashMap<String, Vec<String>>,
+    /// Rung for each download that is over.
+    wake: WakeSlot,
 }
 
-type Download = mpsc::Receiver<std::result::Result<String, net::NetworkError>>;
+type Fetched = std::result::Result<String, net::NetworkError>;
+type Download = mpsc::Receiver<Fetched>;
+
+fn worker_gone() -> net::NetworkError {
+    net::NetworkError::Io("download worker went away".into())
+}
 
 /// Prefetches one document may start (on top of what the loader asks).
 const MAX_PREFETCHES: usize = MAX_MODULES;
@@ -96,7 +111,71 @@ impl ModuleHost {
     /// Hand the loader an entry's body so `import`ing its URL doesn't fetch
     /// it again.
     pub(crate) fn prefetch(&mut self, url: &str, body: String) {
-        self.prefetched.insert(url.to_string(), body);
+        self.prefetched.insert(url.to_string(), Ok(body));
+    }
+
+    pub(crate) fn set_wake(&mut self, wake: WakeSlot) {
+        self.wake = wake;
+    }
+
+    /// The body of a module script from `url`, which waits for what it imports:
+    /// what imports it back has it here.
+    pub(crate) fn has_entry(&mut self, url: &str, body: &str) {
+        if !matches!(self.prefetched.get(url), Some(Ok(_))) {
+            self.prefetch(url, body.to_string());
+            self.inflight.remove(url);
+            self.seen.insert(url.to_string(), 0);
+        }
+    }
+
+    /// Whether the module `source`, which goes by `name`, can run with nothing
+    /// to wait for: all it imports, and what that imports, is in. Starts the
+    /// downloads of what isn't. (Static imports; an `import()` is asked for
+    /// when it runs.)
+    pub(crate) fn is_graph_in(&mut self, name: &str, source: &str) -> bool {
+        self.prefetch_imports(name, source);
+        loop {
+            let over: Vec<(String, Fetched)> = self
+                .inflight
+                .iter()
+                .filter_map(|(url, download)| match download.try_recv() {
+                    Ok(fetched) => Some((url.clone(), fetched)),
+                    Err(mpsc::TryRecvError::Empty) => None,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        Some((url.clone(), Err(worker_gone())))
+                    }
+                })
+                .collect();
+            if over.is_empty() {
+                break;
+            }
+            for (url, fetched) in over {
+                self.inflight.remove(&url);
+                if let Ok(source) = &fetched {
+                    self.prefetch_imports(&url, source);
+                }
+                self.prefetched.insert(url, fetched);
+            }
+        }
+        // (What is too deep isn't loaded, so nothing waits for it: none of it
+        // was started.)
+        let mut seen = HashSet::new();
+        let mut next = vec![name];
+        while let Some(name) = next.pop() {
+            if self.inflight.contains_key(name) {
+                return false;
+            }
+            if seen.insert(name) {
+                next.extend(
+                    self.imports
+                        .get(name)
+                        .into_iter()
+                        .flatten()
+                        .map(String::as_str),
+                );
+            }
+        }
+        true
     }
 
     /// Start downloading, on workers, the static imports `source` names
@@ -108,14 +187,32 @@ impl ModuleHost {
     /// loader. A wrong guess (an `import` inside a string) costs one
     /// download nobody uses.
     fn prefetch_imports(&mut self, importer: &str, source: &str) {
-        let Ok(base) = url::Url::parse(importer) else {
+        if self.imports.contains_key(importer) {
             return;
-        };
-        for specifier in static_import_specifiers(source) {
+        }
+        let mut imports = Vec::new();
+        if let Ok(base) = url::Url::parse(importer) {
+            self.prefetch_from(importer, &base, source, &mut imports);
+        }
+        self.imports.insert(importer.to_string(), imports);
+    }
+
+    fn prefetch_from(
+        &mut self,
+        importer: &str,
+        base: &url::Url,
+        source: &str,
+        imports: &mut Vec<String>,
+    ) {
+        let depth = self.seen.get(importer).map_or(1, |above| above + 1);
+        if depth > MAX_MODULE_DEPTH {
+            return;
+        }
+        for (specifier, is_sure) in static_import_specifiers(source) {
             if self.seen.len() >= MAX_PREFETCHES {
                 return;
             }
-            let as_url = url_like(&specifier, Some(&base));
+            let as_url = url_like(&specifier, Some(base));
             let normalized = as_url
                 .as_ref()
                 .map_or_else(|| specifier.clone(), |u| u.to_string());
@@ -127,18 +224,24 @@ impl ModuleHost {
                 },
                 Err(_) => continue,
             };
-            if !(url.starts_with("http://") || url.starts_with("https://"))
-                || self.prefetched.contains_key(&url)
-                || !self.seen.insert(url.clone())
-            {
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
                 continue;
             }
+            if is_sure {
+                imports.push(url.clone());
+            }
+            if self.prefetched.contains_key(&url) || self.seen.contains_key(&url) {
+                continue;
+            }
+            self.seen.insert(url.clone(), depth);
             let Ok(parsed) = net::Url::parse(&url) else {
                 continue;
             };
             let (sender, receiver) = mpsc::channel();
-            crate::async_runtime::handle().spawn_blocking(move || {
+            let wake = self.wake.clone();
+            self.line.run(move || {
                 let _ = sender.send(net::load_module_script(&parsed));
+                wake.ring();
             });
             self.inflight.insert(url, receiver);
         }
@@ -401,32 +504,26 @@ impl Loader for HostLoader {
                 ));
             }
             host.loaded += 1;
-            host.seen.insert(name.to_string());
+            host.seen.entry(name.to_string()).or_insert(depth);
             match host.prefetched.remove(name) {
-                Some(body) => Ok(body),
+                Some(fetched) => Ok(fetched),
                 None => Err(host.inflight.remove(name)),
             }
         };
-        let body = match prefetched {
+        let fetched = match prefetched {
+            Ok(fetched) => fetched,
+            Err(Some(download)) => download.recv().unwrap_or_else(|_| Err(worker_gone())),
+            Err(None) => net::Url::parse(name).and_then(|url| net::load_module_script(&url)),
+        };
+        let body = match fetched {
             Ok(body) => body,
-            Err(download) => {
-                let fetched = match download {
-                    Some(download) => download.recv().unwrap_or_else(|_| {
-                        Err(net::NetworkError::Io("download worker went away".into()))
-                    }),
-                    None => net::Url::parse(name).and_then(|url| net::load_module_script(&url)),
-                };
-                match fetched {
-                    Ok(body) => body,
-                    Err(err) => {
-                        page_log!("[module] {shown}: {err:?}");
-                        super::insertion::note_timeout(&self.console, &shown, &err);
-                        return Err(Exception::throw_type(
-                            ctx,
-                            &format!("{FETCH_FAILED} {shown}"),
-                        ));
-                    }
-                }
+            Err(err) => {
+                page_log!("[module] {shown}: {err:?}");
+                super::insertion::note_timeout(&self.console, &shown, &err);
+                return Err(Exception::throw_type(
+                    ctx,
+                    &format!("{FETCH_FAILED} {shown}"),
+                ));
             }
         };
         self.host.borrow_mut().prefetch_imports(name, &body);
@@ -441,12 +538,16 @@ impl Loader for HostLoader {
 /// and `export … from "x"` statements, found by a light scan (no parse):
 /// the keyword, then only import-clause characters (names, `{ } , *`,
 /// spaces) up to a quote, with `from` right before it (or nothing, for a
-/// bare `import "x"`). `import(` and `import.meta` are not imports.
-fn static_import_specifiers(source: &str) -> Vec<String> {
+/// bare `import "x"`). `import(` and `import.meta` are not imports. `false`
+/// beside one that stands in a comment or a text (see [`in_code`]).
+fn static_import_specifiers(source: &str) -> Vec<(String, bool)> {
     let bytes = source.as_bytes();
     let is_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
     let mut found = Vec::new();
     let mut at = 0;
+    // Where the last scan ended, and where the text before that ended but for
+    // spaces: a keyword in between comes to the same place.
+    let (mut i, mut end) = (0, 0);
     while let Some(offset) = source[at..].find("port") {
         let keyword_end = at + offset + 4;
         at = keyword_end;
@@ -462,23 +563,19 @@ fn static_import_specifiers(source: &str) -> Vec<String> {
         if start > 0 && (is_name(bytes[start - 1]) || bytes[start - 1] == b'.') {
             continue;
         }
-        let mut i = keyword_end;
-        let quote = loop {
-            let Some(&b) = bytes.get(i) else {
-                break None;
-            };
-            if b == b'"' || b == b'\'' {
-                break Some(b);
+        if i < keyword_end {
+            i = keyword_end;
+            while bytes.get(i).is_some_and(|&b| {
+                is_name(b) || b.is_ascii_whitespace() || matches!(b, b'{' | b'}' | b',' | b'*')
+            }) {
+                i += 1;
             }
-            if !(is_name(b) || b.is_ascii_whitespace() || matches!(b, b'{' | b'}' | b',' | b'*')) {
-                break None;
-            }
-            i += 1;
-        };
-        let Some(quote) = quote else {
+            end = keyword_end + source[keyword_end..i].trim_end().len();
+        }
+        let Some(&quote) = bytes.get(i).filter(|&&b| b == b'"' || b == b'\'') else {
             continue;
         };
-        let clause = source[keyword_end..i].trim();
+        let clause = &source[keyword_end..end.max(keyword_end)];
         let from = clause.ends_with("from")
             && (clause.len() == 4 || !is_name(clause.as_bytes()[clause.len() - 5]));
         if !(from || (clause.is_empty() && !export)) {
@@ -489,14 +586,127 @@ fn static_import_specifiers(source: &str) -> Vec<String> {
         };
         let specifier = &source[i + 1..i + 1 + len];
         if !specifier.is_empty() && !specifier.contains('\n') {
-            found.push(specifier.to_string());
+            found.push((specifier.to_string(), start));
         }
         at = i + 1 + len;
         if found.len() >= 256 {
             break;
         }
     }
-    found
+    let starts: Vec<usize> = found.iter().map(|(_, start)| *start).collect();
+    let sure = in_code(bytes, &starts);
+    let specifiers = found.into_iter().map(|(specifier, _)| specifier);
+    specifiers.zip(sure).collect()
+}
+
+/// Which of `places` (ascending) of a script's text are code, and not in a
+/// comment, a string, a template or a regular expression. Whether a `/`
+/// starts one of those last is told from what comes before it, which is a
+/// guess after a `)` or a `}`.
+fn in_code(bytes: &[u8], places: &[usize]) -> Vec<bool> {
+    // The end of a text that starts at `at`, past its `quote`.
+    let skip = |mut at: usize, quote: u8, one_line: bool| {
+        let mut in_class = false;
+        while let Some(&b) = bytes.get(at) {
+            at += 1;
+            match b {
+                b'\\' => at += 1,
+                b'\n' if one_line => break,
+                b'[' if quote == b'/' => in_class = true,
+                b']' => in_class = false,
+                _ if b == quote && !in_class => break,
+                b'$' if quote == b'`' && bytes.get(at) == Some(&b'{') => break,
+                _ => {}
+            }
+        }
+        at
+    };
+    // Past a template's text, or past the `${` in it (`false`).
+    let template = |at: usize, braces: &mut Vec<bool>| {
+        let end = skip(at, b'`', false);
+        let is_hole = bytes.get(end) == Some(&b'{') && bytes[end - 1] == b'$';
+        braces.extend(is_hole.then_some(true));
+        (end + usize::from(is_hole), !is_hole)
+    };
+    let is_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80;
+    let mut answers = Vec::with_capacity(places.len());
+    // Each open `{`: whether it is a template's `${`.
+    let mut braces: Vec<bool> = Vec::new();
+    // Whether a value ended last, so that a `/` divides it.
+    let mut after_value = false;
+    let mut at = 0;
+    while answers.len() < places.len() {
+        let Some(&b) = bytes.get(at) else {
+            answers.resize(places.len(), false);
+            break;
+        };
+        // Code from here on, as far as `at` gets by the end of this turn
+        // for a word; a text only starts here.
+        let start = at;
+        at += 1;
+        let is_word = is_name(b);
+        match b {
+            b'/' if bytes.get(at) == Some(&b'/') => {
+                while bytes.get(at).is_some_and(|&b| b != b'\n') {
+                    at += 1;
+                }
+            }
+            b'/' if bytes.get(at) == Some(&b'*') => {
+                at += 1;
+                while at < bytes.len() && !bytes[at..].starts_with(b"*/") {
+                    at += 1;
+                }
+                at += 2;
+            }
+            b'/' if !after_value => {
+                at = skip(at, b'/', true);
+                after_value = true;
+            }
+            b'"' | b'\'' => {
+                at = skip(at, b, true);
+                after_value = true;
+            }
+            b'`' => {
+                (at, after_value) = template(at, &mut braces);
+            }
+            b'{' => {
+                braces.push(false);
+                after_value = false;
+            }
+            b'}' if braces.pop() == Some(true) => {
+                (at, after_value) = template(at, &mut braces);
+            }
+            b')' | b']' => after_value = true,
+            _ if is_word => {
+                while bytes.get(at).is_some_and(|&b| is_name(b)) {
+                    at += 1;
+                }
+                after_value = !matches!(
+                    &bytes[start..at],
+                    b"return"
+                        | b"typeof"
+                        | b"case"
+                        | b"in"
+                        | b"of"
+                        | b"delete"
+                        | b"void"
+                        | b"new"
+                        | b"do"
+                        | b"else"
+                        | b"throw"
+                        | b"await"
+                        | b"yield"
+                        | b"instanceof"
+                );
+            }
+            _ if b.is_ascii_whitespace() => {}
+            _ => after_value = false,
+        }
+        while places.get(answers.len()).is_some_and(|&place| place < at) {
+            answers.push(is_word && places[answers.len()] == start);
+        }
+    }
+    answers
 }
 
 /// Compile `source` as the module `name` with `import.meta.url` =
@@ -585,6 +795,33 @@ unsafe extern "C" fn compile_pending(
 mod tests {
     use super::static_import_specifiers;
 
+    /// The ones a run waits for.
+    fn sure(source: &str) -> Vec<String> {
+        let found = static_import_specifiers(source);
+        let sure = found.into_iter().filter(|(_, is_sure)| *is_sure);
+        sure.map(|(specifier, _)| specifier).collect()
+    }
+
+    #[test]
+    fn an_import_in_a_comment_or_a_text_is_a_guess() {
+        let source = r#"
+            // import './comment.js'
+            /* import './block.js'; */
+            import './a.js'; // it's
+            const text = "import './text.js'", other = 'it\'s import "./other.js"';
+            const long = `import './template.js' ${ f({ a: `import './inner.js'` }) } import './rest.js'`;
+            const half = w / 2; const re = /['"`/]import '.\/re.js'/g.test(x) / 2;
+            if (x) return /'/;
+            export * from './b.js';
+        "#;
+        assert_eq!(sure(source), ["./a.js", "./b.js"]);
+        // (Each may still be fetched ahead.)
+        assert!(static_import_specifiers(source).len() > 5);
+        for cut in 0..source.len() {
+            static_import_specifiers(&source[..cut]);
+        }
+    }
+
     #[test]
     fn the_import_scan_finds_static_imports_only() {
         let source = "import a from './a.js';import{b as c,d}from\"./b.js\";import'./side.js';\
@@ -593,7 +830,7 @@ mod tests {
                       x.import('./prop.js'); export const s = './not.js'; reimport('./no.js');\
                       const from = 1; import g, { h } from 'https://cdn.example/g.js';";
         assert_eq!(
-            static_import_specifiers(source),
+            sure(source),
             [
                 "./a.js",
                 "./b.js",
@@ -604,5 +841,16 @@ mod tests {
                 "https://cdn.example/g.js"
             ]
         );
+    }
+
+    #[test]
+    fn the_import_scan_looks_at_a_long_text_once() {
+        // (A script with a long text of words in it took seconds.)
+        let source = format!("`{}` ; import x from './x.js'", "import ".repeat(100_000));
+        let started = std::time::Instant::now();
+        assert_eq!(sure(&source), ["./x.js"]);
+        assert!(started.elapsed().as_secs() < 2, "{:?}", started.elapsed());
+        let source = "import a import b from './b.js'; import import './c.js'";
+        assert_eq!(sure(source), ["./b.js", "./c.js"]);
     }
 }

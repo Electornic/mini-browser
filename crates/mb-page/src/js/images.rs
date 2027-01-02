@@ -54,6 +54,7 @@ use rquickjs::{Ctx, Result, convert::List, prelude::Func};
 use super::console::{self, ConsoleBuffer};
 use super::platform::SharedViewport;
 use super::wake::WakeSlot;
+use crate::async_runtime::Line;
 use crate::canvas2d::picture::Source;
 use crate::css::media::MediaContext;
 use crate::dom::{AttrMap, Document, NodeId};
@@ -178,6 +179,7 @@ pub(crate) struct ImageLoads {
     console: ConsoleBuffer,
     /// Rung by a worker when its download is in.
     wake: WakeSlot,
+    line: Line,
 }
 
 pub(crate) type SharedImageLoads = Rc<RefCell<ImageLoads>>;
@@ -201,6 +203,7 @@ impl ImageLoads {
             cap_reported: false,
             console,
             wake,
+            line: Line::default(),
         }
     }
 
@@ -397,7 +400,7 @@ impl ImageLoads {
         let (sender, receiver) = mpsc::channel();
         let target = key.to_string();
         let wake = self.wake.clone();
-        crate::async_runtime::handle().spawn_blocking(move || {
+        self.line.run(move || {
             let _ = sender.send(fetch(&target));
             wake.ring();
         });

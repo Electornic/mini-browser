@@ -639,6 +639,7 @@ impl BrowserState {
     pub(super) fn waits_for_downloads(&self) -> bool {
         self.pending_images.is_some()
             || self.js.has_downloads()
+            || self.after_parse.is_waiting()
             || self.frames.loading()
             || self.font_loads.loading()
     }

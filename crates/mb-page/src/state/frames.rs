@@ -690,6 +690,8 @@ impl BrowserState {
                 content_language: loaded.content_language,
                 link_sheets: loaded.link_sheets,
                 opener_policy: Default::default(),
+                favicon: None,
+                due: Default::default(),
             },
             (self.session.clone(), self.owner),
             self.js_options.clone(),
