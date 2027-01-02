@@ -103,6 +103,12 @@ impl BrowserState {
         self.system_fonts = on;
     }
 
+    /// Whether the fonts of its document are put in: a frame's document is
+    /// drawn with the page's.
+    fn brings_fonts(&self) -> bool {
+        self.system_fonts && !self.is_embedded()
+    }
+
     /// The page's fonts into the font system, if they aren't there. Asked
     /// every frame, so it compares keys; `font_set` is made once for a set.
     pub(super) fn sync_fonts(&mut self) {
@@ -119,8 +125,14 @@ impl BrowserState {
     /// The fonts asked for that came since the last frame, before this one is
     /// laid out.
     pub(super) fn poll_added_fonts(&mut self) {
-        // (Before the first layout nobody knows what they are for.)
-        if self.font_loads.loading() && self.font_loads.rules.is_some() {
+        if !self.font_loads.loading() {
+            return;
+        }
+        if !self.brings_fonts() {
+            // Files nothing will be drawn with.
+            self.font_loads.downloads = Downloads::default();
+        } else if self.font_loads.rules.is_some() {
+            // (Before the first layout nobody knows what they are for.)
             self.choose_fonts(false);
         }
     }
@@ -133,8 +145,7 @@ impl BrowserState {
         viewport_width: usize,
         viewport_height: usize,
     ) -> bool {
-        // A frame's document is drawn with the page's fonts.
-        if !self.system_fonts || self.is_embedded() {
+        if !self.brings_fonts() {
             return false;
         }
         let page_height = (viewport_height as f32 - CHROME_HEIGHT).max(0.0) as usize;
