@@ -3,8 +3,8 @@
 // (docs/font-family.md step 5). The navigation loads those of the document as
 // it came (`load_page_fonts`); `state/fonts.rs` those that scripts add.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use mb_render::font_system::{FontFile, PageFont, local_font, reads_font};
@@ -13,7 +13,7 @@ use crate::css::{self, FontFace, FontSource, Stylesheet, media::MediaContext};
 use crate::dom::{Document, NodeId, NodeType};
 use crate::js::{cssom::style_text, links::is_stylesheet_rel, wake::WakeSlot};
 use crate::net::{self, Url};
-use crate::resource::LinkSheet;
+use crate::resource::{LinkSheet, MAX_AT_ONCE};
 use crate::woff::{Room, unpacked};
 
 /// Font files one document may ask for as it came, and as many again for the
@@ -63,15 +63,36 @@ impl FontFiles {
     }
 }
 
-/// Font files on their way, each on a worker.
+/// Font files on their way, [`MAX_AT_ONCE`] of them each on a worker and the
+/// rest in line.
 #[derive(Debug)]
 pub(crate) struct Downloads {
     /// The addresses nobody answered for yet.
     out: HashSet<String>,
+    line: Arc<Mutex<Line>>,
     tell: mpsc::Sender<(String, Fetched)>,
     came: mpsc::Receiver<(String, Fetched)>,
     /// Rung for each that comes.
     wake: WakeSlot,
+}
+
+#[derive(Debug, Default)]
+struct Line {
+    waiting: VecDeque<(String, Room)>,
+    workers: usize,
+}
+
+impl Line {
+    /// The next for a worker, which is done when there is none.
+    fn next(&mut self) -> Option<(String, Room)> {
+        let next = self.waiting.pop_front();
+        self.workers -= usize::from(next.is_none());
+        next
+    }
+}
+
+fn hold(line: &Mutex<Line>) -> MutexGuard<'_, Line> {
+    line.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Default for Downloads {
@@ -79,6 +100,7 @@ impl Default for Downloads {
         let (tell, came) = mpsc::channel();
         Self {
             out: HashSet::new(),
+            line: Arc::default(),
             tell,
             came,
             wake: WakeSlot::default(),
@@ -102,14 +124,28 @@ impl Downloads {
 
     pub(crate) fn start(&mut self, url: &str, room: &Room) {
         self.out.insert(url.to_string());
-        let (url, room) = (url.to_string(), room.clone());
-        let (tell, wake) = (self.tell.clone(), self.wake.clone());
+        let mut line = hold(&self.line);
+        line.waiting.push_back((url.to_string(), room.clone()));
+        if line.workers == MAX_AT_ONCE {
+            return;
+        }
+        line.workers += 1;
+        drop(line);
+        let (line, tell, wake) = (self.line.clone(), self.tell.clone(), self.wake.clone());
         crate::async_runtime::handle().spawn_blocking(move || {
-            // (Somebody waits for an answer, whatever the file did.)
-            let file =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fetch(&url, &room)));
-            let _ = tell.send((url, file.unwrap_or(None)));
-            wake.ring();
+            loop {
+                let Some((url, room)) = hold(&line).next() else {
+                    return;
+                };
+                // (Somebody waits for an answer, whatever the file did.)
+                let file =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fetch(&url, &room)));
+                // The page is gone, and with it the line.
+                if tell.send((url, file.unwrap_or(None))).is_err() {
+                    return;
+                }
+                wake.ring();
+            }
         });
     }
 
@@ -325,6 +361,41 @@ fn document_rules(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_so_many_files_are_on_their_way_at_once() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut downloads = Downloads::default();
+        let asked = MAX_AT_ONCE + 6;
+        for k in 0..asked {
+            downloads.start(&format!("http://{site}/{k}.ttf"), &Room::default());
+        }
+        // Who comes while nobody is answered, for a second after the last.
+        let come = || {
+            let (mut callers, mut last) = (Vec::new(), Instant::now());
+            while last.elapsed() < Duration::from_secs(1) {
+                match listener.accept() {
+                    Ok((caller, _)) => {
+                        callers.push(caller);
+                        last = Instant::now();
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+            callers
+        };
+        let first = come();
+        assert_eq!(first.len(), MAX_AT_ONCE);
+        drop(first);
+        drop(come());
+        drop(listener);
+        let until = Instant::now() + Duration::from_secs(20);
+        while !downloads.is_empty() {
+            assert!(!downloads.arrived(Some(until)).is_empty());
+        }
+    }
 
     fn sources(src: &str) -> String {
         let css = format!("@font-face {{ font-family: x; src: {src} }}");
