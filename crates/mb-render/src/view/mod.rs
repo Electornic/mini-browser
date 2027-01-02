@@ -4,7 +4,7 @@
 // click rects + the layout root for hit testing). Chrome painting happens
 // separately in `crate::chrome`; this module only knows about the page area.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     chrome::CHROME_HEIGHT,
@@ -66,6 +66,11 @@ pub struct DocumentView {
     pub commands: Vec<render::DisplayCommand>,
     pub links: Vec<LinkTarget>,
     pub layout_root: layout::LayoutBox,
+    /// The styled tree the boxes were laid out from, as prepared for layout
+    /// ([`layout::prepare_owned`]). A box holds its node's own style, shared
+    /// with this; what is in a node is here alone. The next partial layout
+    /// compares its tree with this one (compat round 8 4b).
+    pub styled: Option<style::StyledNode>,
     /// Each box's effective overflow clip (compat round 3 step 3) — the one
     /// table paint, hit testing and the agent's click target read.
     pub clips: layout::ClipTable,
@@ -363,6 +368,7 @@ impl ViewInputs<'_> {
         let lap = split(lap, &mut times.layout_ms);
         let mut view = self.finish(
             layout,
+            styled,
             root_reads_viewport_height || layout_images_read_height,
             style_reads_viewport_height,
             times,
@@ -416,6 +422,7 @@ impl ViewInputs<'_> {
     pub(crate) fn finish(
         &self,
         layout: layout::LayoutBox,
+        styled: style::StyledNode,
         layout_reads_viewport_height: bool,
         style_reads_viewport_height: bool,
         times: &mut BuildTimes,
@@ -431,10 +438,10 @@ impl ViewInputs<'_> {
             crate::image_source::track_viewport_height_reads(|| {
                 paint(
                     &layout,
+                    Some(&styled),
                     &clips,
                     &scrolls,
-                    viewport_width,
-                    viewport_height,
+                    (viewport_width, viewport_height),
                     self.current_url,
                     self.images,
                 )
@@ -459,6 +466,7 @@ impl ViewInputs<'_> {
             commands,
             links,
             layout_root: layout,
+            styled: Some(styled),
             clips,
             scrolls,
             transforms,
@@ -503,9 +511,8 @@ fn split(lap: std::time::Instant, slot: &mut f64) -> std::time::Instant {
 /// the style and layout trees stand: the field's box gets the new value
 /// and the display list is built again from the same boxes — about 3 ms
 /// on daum against 65 for a full view. The caller decides that nothing a
-/// selector reads changed (`Selector::reads_control_value`). Copies of the
-/// field inside its ancestors' styled subtrees keep the old value; paint
-/// reads each box's own node only. `false` when no box shows `node`.
+/// selector reads changed (`Selector::reads_control_value`). `false` when no
+/// box shows `node`.
 pub fn repaint_field_value(
     view: &mut DocumentView,
     node: dom::NodeId,
@@ -515,25 +522,16 @@ pub fn repaint_field_value(
     current_url: Option<&url::Url>,
     images: &HashMap<String, resource::LoadedImage>,
 ) -> bool {
-    if !set_field_value(&mut view.layout_root, node, value) {
+    // (In the tree too: a partial layout compares the next one with it.)
+    if !set_field_value(view, node, value) {
         return false;
-    }
-    // The root box keeps the whole styled tree the view was laid out from:
-    // a partial layout compares the next one with it (compat round 8 4b),
-    // so it takes the value too.
-    if let layout::BoxType::BlockNode(root)
-    | layout::BoxType::FlexNode(root)
-    | layout::BoxType::GridNode(root)
-    | layout::BoxType::TableNode(root) = &mut view.layout_root.box_type
-    {
-        set_styled_value(root, node, value);
     }
     let (commands, scroll_height) = paint(
         &view.layout_root,
+        view.styled.as_ref(),
         &view.clips,
         &view.scrolls,
-        viewport_width,
-        viewport_height,
+        (viewport_width, viewport_height),
         current_url,
         images,
     );
@@ -542,49 +540,54 @@ pub fn repaint_field_value(
     true
 }
 
-/// Give `node` in the styled tree under `root` the value `value`.
-fn set_styled_value(root: &mut style::StyledNode, node: dom::NodeId, value: Option<&str>) {
-    let mut stack = vec![root];
-    while let Some(styled) = stack.pop() {
-        if styled.node_id == node
-            && styled.pseudo.is_none()
-            && let dom::NodeType::Element(element) = &mut styled.own_mut().node_type
-        {
-            match value {
-                Some(value) => {
-                    element.attributes.insert("value".into(), value.to_string());
-                }
-                None => {
-                    element.attributes.remove("value");
-                }
-            }
+/// `own` with the value `value` (`None` = no attribute).
+fn with_field_value(own: &style::NodeStyle, value: Option<&str>) -> Option<Arc<style::NodeStyle>> {
+    let mut own = own.clone();
+    let dom::NodeType::Element(element) = &mut own.node_type else {
+        return None;
+    };
+    match value {
+        Some(value) => {
+            element.attributes.insert("value".into(), value.to_string());
         }
-        stack.extend(styled.children.iter_mut());
+        None => {
+            element.attributes.remove("value");
+        }
     }
+    Some(Arc::new(own))
 }
 
-/// Give every box of `node` the value `value` (`None` = no attribute).
-fn set_field_value(layout: &mut layout::LayoutBox, node: dom::NodeId, value: Option<&str>) -> bool {
+/// Give `node` in the view's styled tree, and every box of it, the value
+/// `value`. `false` when no box is of it.
+fn set_field_value(view: &mut DocumentView, node: dom::NodeId, value: Option<&str>) -> bool {
+    let is_it = |own: &style::NodeStyle| own.node_id == node && own.pseudo.is_none();
+    // The one the boxes and the tree share.
+    let mut with_value = None;
     let mut found = false;
-    if let layout::BoxType::BlockNode(styled)
-    | layout::BoxType::FlexNode(styled)
-    | layout::BoxType::GridNode(styled)
-    | layout::BoxType::TableNode(styled) = &mut layout.box_type
-        && styled.node_id == node
-        && let dom::NodeType::Element(element) = &mut styled.own_mut().node_type
-    {
-        match value {
-            Some(value) => {
-                element.attributes.insert("value".into(), value.to_string());
+    let mut stack = vec![&mut view.layout_root];
+    while let Some(layout_box) = stack.pop() {
+        if let Some(own) = layout_box.styled_node_mut()
+            && is_it(own)
+        {
+            if with_value.is_none() {
+                with_value = with_field_value(own, value);
             }
-            None => {
-                element.attributes.remove("value");
+            if let Some(with_value) = &with_value {
+                *own = Arc::clone(with_value);
+                found = true;
             }
         }
-        found = true;
+        stack.extend(&mut layout_box.children);
     }
-    for child in &mut layout.children {
-        found |= set_field_value(child, node, value);
+    let Some(with_value) = with_value else {
+        return false;
+    };
+    let mut stack: Vec<_> = view.styled.as_mut().into_iter().collect();
+    while let Some(styled) = stack.pop() {
+        if is_it(styled) {
+            styled.own = Arc::clone(&with_value);
+        }
+        stack.extend(&mut styled.children);
     }
     found
 }
@@ -593,10 +596,10 @@ fn set_field_value(layout: &mut layout::LayoutBox, node: dom::NodeId, value: Opt
 /// and the scrollable height it measures.
 fn paint(
     layout: &layout::LayoutBox,
+    styled: Option<&style::StyledNode>,
     clips: &layout::ClipTable,
     scrolls: &layout::ScrollTable,
-    viewport_width: usize,
-    viewport_height: usize,
+    (viewport_width, viewport_height): (usize, usize),
     current_url: Option<&url::Url>,
     images: &HashMap<String, resource::LoadedImage>,
 ) -> (Vec<render::DisplayCommand>, f32) {
@@ -614,7 +617,7 @@ fn paint(
         .max(document_height(&commands))
         // `visibility: hidden` content still scrolls (step 1a).
         .max(document_height(&hidden_commands));
-    if let Some(color) = canvas_background(layout) {
+    if let Some(color) = styled.and_then(canvas_background) {
         // Cover the viewport and the whole document, under everything.
         let height = (viewport_height as f32).max(scroll_height);
         let canvas = layout::Rect {
@@ -633,12 +636,11 @@ fn paint(
 /// Only a colour propagates; a root background *image* still paints in its
 /// own box only (not modelled). The box itself keeps painting its colour on
 /// top — same colour, so only a translucent one shows twice.
-fn canvas_background(layout: &layout::LayoutBox) -> Option<css::Color> {
-    let opaque_color = |node: &style::StyledNode| match node.value("background-color") {
+fn canvas_background(html: &style::StyledNode) -> Option<css::Color> {
+    let opaque_color = |node: &style::NodeStyle| match node.value("background-color") {
         Some(css::Value::Color(color)) if color.a > 0 => Some(*color),
         _ => None,
     };
-    let html = layout.styled_node()?;
     if !matches!(&html.node_type, NodeType::Element(e) if e.tag_name.eq_ignore_ascii_case("html")) {
         return None;
     }

@@ -82,12 +82,13 @@ impl StyleChanges {
     }
 }
 
-/// What differs between two layout trees of the same document, box by box
+/// What differs between two views of the same document, box by box
 /// (keyed by [`layout::BoxKey`] — a node with several boxes compares them
 /// in tree order). Anonymous boxes have no key and are skipped; their
 /// changes show through their keyed neighbours' geometry.
-pub fn style_changes(old: &layout::LayoutBox, new: &layout::LayoutBox) -> StyleChanges {
-    let (old_boxes, new_boxes) = (boxes_by_key(old), boxes_by_key(new));
+pub fn style_changes(old: &DocumentView, new: &DocumentView) -> StyleChanges {
+    let old_boxes = boxes_by_key(&old.layout_root);
+    let new_boxes = boxes_by_key(&new.layout_root);
     let mut changes = StyleChanges::default();
     for (key, olds) in &old_boxes {
         let Some(news) = new_boxes.get(key) else {
@@ -104,7 +105,7 @@ pub fn style_changes(old: &layout::LayoutBox, new: &layout::LayoutBox) -> StyleC
                 .collect();
             changes.restyled.insert(*key, names);
         }
-        let dims = |boxes: &Vec<(&style::StyledNode, layout::Dimensions)>| {
+        let dims = |boxes: &Vec<(&style::NodeStyle, layout::Dimensions)>| {
             boxes.iter().map(|(_, d)| *d).collect::<Vec<_>>()
         };
         if dims(olds) != dims(news) {
@@ -117,11 +118,18 @@ pub fn style_changes(old: &layout::LayoutBox, new: &layout::LayoutBox) -> StyleC
         .copied()
         .collect();
     let old_keys = old_boxes.keys().copied().collect();
-    changes.boundaries = super::boundary::boundaries(old, new, &changes, &old_keys);
+    if let (Some(old_styled), Some(new_styled)) = (&old.styled, &new.styled) {
+        changes.boundaries = super::boundary::boundaries(
+            (&old.layout_root, old_styled),
+            (&new.layout_root, new_styled),
+            &changes,
+            &old_keys,
+        );
+    }
     changes
 }
 
-type KeyedBoxes<'a> = BTreeMap<layout::BoxKey, Vec<(&'a style::StyledNode, layout::Dimensions)>>;
+type KeyedBoxes<'a> = BTreeMap<layout::BoxKey, Vec<(&'a style::NodeStyle, layout::Dimensions)>>;
 
 fn boxes_by_key(root: &layout::LayoutBox) -> KeyedBoxes<'_> {
     fn walk<'a>(layout_box: &'a layout::LayoutBox, out: &mut KeyedBoxes<'a>) {

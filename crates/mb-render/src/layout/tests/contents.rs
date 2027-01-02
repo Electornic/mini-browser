@@ -106,7 +106,7 @@ fn display_contents_records_the_lifted_element() {
     let sheet = css::parse(".o, .i { display: contents; }").unwrap();
     let styled = style::style_tree(&document, root, &[sheet]);
     let layout = layout_tree_with_viewport(&styled, 800.0, None);
-    fn find_tag<'a>(b: &'a LayoutBox, tag: &str) -> Option<&'a crate::style::StyledNode> {
+    fn find_tag<'a>(b: &'a LayoutBox, tag: &str) -> Option<&'a crate::style::NodeStyle> {
         box_styled_node(b)
             .filter(
                 |n| matches!(&n.node_type, crate::dom::NodeType::Element(e) if e.tag_name == tag),

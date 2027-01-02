@@ -129,7 +129,7 @@ impl BrowserState {
     fn go_to_fragment(&mut self, view: &DocumentView) {
         let target = self.parsed_document.borrow().target();
         if let Some(target) = target {
-            if let Some((id, rect)) = view::fragment_place(&view.layout_root, target) {
+            if let Some((id, rect)) = view::fragment_place(view, target) {
                 self.scroll_rect_into_view(view, id, rect, ScrollAlign::Place);
             }
             return;

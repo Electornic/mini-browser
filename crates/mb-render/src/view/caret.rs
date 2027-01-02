@@ -17,8 +17,7 @@ use super::*;
 /// of the trailing line. That mirrors how the value-text paint code
 /// stacks lines top-to-bottom from the content origin.
 pub fn caret_commands_for_focused_input(
-    layout_root: &layout::LayoutBox,
-    transforms: &TransformTable,
+    view: &DocumentView,
     focused_node_id: Option<NodeId>,
     visible: bool,
 ) -> Vec<render::DisplayCommand> {
@@ -28,8 +27,8 @@ pub fn caret_commands_for_focused_input(
     if !visible {
         return Vec::new();
     }
-    match field_caret_local(layout_root, focused_id) {
-        Some(rect) => vec![bar_on_box(transforms, focused_id, rect)],
+    match field_caret_local(view, focused_id) {
+        Some(rect) => vec![bar_on_box(&view.transforms, focused_id, rect)],
         None => Vec::new(),
     }
 }
@@ -95,8 +94,8 @@ impl FieldText {
     }
 }
 
-fn field_text(layout_root: &layout::LayoutBox, node: NodeId) -> Option<FieldText> {
-    let input_box = find_focused_text_field_box(layout_root, node)?;
+fn field_text(view: &DocumentView, node: NodeId) -> Option<FieldText> {
+    let input_box = find_focused_text_field_box(&view.layout_root, node)?;
     let styled = match &input_box.box_type {
         layout::BoxType::BlockNode(node)
         | layout::BoxType::FlexNode(node)
@@ -115,11 +114,17 @@ fn field_text(layout_root: &layout::LayoutBox, node: NodeId) -> Option<FieldText
     let is_textarea = elem.tag_name == "textarea";
     let value = render::field_display_value(elem).unwrap_or_else(|| {
         // (Nothing typed yet: the text it came with.)
-        let texts = styled.children.iter().filter_map(|c| match &c.node_type {
-            NodeType::Text(text) if is_textarea => Some(text.as_str()),
-            _ => None,
-        });
-        texts.collect()
+        let Some(tree) = view.styled.as_ref().filter(|_| is_textarea) else {
+            return String::new();
+        };
+        let nodes = layout::Nodes::of(tree, |_| true);
+        let texts = nodes.get(styled).into_iter().flat_map(|n| &n.children);
+        texts
+            .filter_map(|c| match &c.node_type {
+                NodeType::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
     });
     let font_size = match styled.value("font-size") {
         Some(css::Value::Length(v, css::Unit::Px)) => *v,
@@ -137,8 +142,8 @@ fn field_text(layout_root: &layout::LayoutBox, node: NodeId) -> Option<FieldText
 
 /// The caret on the field's own box, before its transforms: a 1px bar
 /// after the value, on the value's glyph row.
-fn field_caret_local(layout_root: &layout::LayoutBox, node: NodeId) -> Option<layout::Rect> {
-    let field = field_text(layout_root, node)?;
+fn field_caret_local(view: &DocumentView, node: NodeId) -> Option<layout::Rect> {
+    let field = field_text(view, node)?;
     let (x, y) = field.end(&field.value);
     Some(layout::Rect {
         x: field.origin.0 + x,
@@ -154,12 +159,8 @@ fn field_caret_local(layout_root: &layout::LayoutBox, node: NodeId) -> Option<la
 /// unscrolled; its bounding box under a rotation). Also where the input
 /// method's candidate window goes (compat round 5 1e —
 /// `BrowserState::ime_request`).
-pub fn field_caret_rect(
-    layout_root: &layout::LayoutBox,
-    transforms: &TransformTable,
-    node: NodeId,
-) -> Option<layout::Rect> {
-    field_caret_local(layout_root, node).map(|rect| transforms.map_rect(node, rect))
+pub fn field_caret_rect(view: &DocumentView, node: NodeId) -> Option<layout::Rect> {
+    field_caret_local(view, node).map(|rect| view.transforms.map_rect(node, rect))
 }
 
 /// The underline under a composition in progress (compat round 5 1e, D8):
@@ -168,12 +169,11 @@ pub fn field_caret_rect(
 /// glyph row. Nothing for a password field (its value paints as bullets —
 /// the composition is never shown, and the IME is off there anyway).
 pub fn composition_underline_commands(
-    layout_root: &layout::LayoutBox,
-    transforms: &TransformTable,
+    view: &DocumentView,
     node: NodeId,
     composing: &str,
 ) -> Vec<render::DisplayCommand> {
-    let Some(field) = field_text(layout_root, node) else {
+    let Some(field) = field_text(view, node) else {
         return Vec::new();
     };
     let (value, origin) = (&field.value, field.origin);
@@ -186,7 +186,7 @@ pub fn composition_underline_commands(
     // A composition spanning a line break underlines its last line only.
     let start = if end_row > row { 0.0 } else { start };
     vec![bar_on_box(
-        transforms,
+        &view.transforms,
         node,
         layout::Rect {
             x: origin.0 + start,

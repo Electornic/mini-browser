@@ -35,7 +35,12 @@
 // breaking at all, as before), wrapping `pre-wrap` / `pre-line` text with
 // no newline, and vertical alignment other than top-aligned line boxes (as before).
 
-use crate::{dom::NodeType, style::StyledNode};
+use std::sync::Arc;
+
+use crate::{
+    dom::NodeType,
+    style::{NodeStyle, StyledNode},
+};
 
 use super::block::{FloatBox, FloatRoom};
 use super::floats::{self, FIT_EPSILON};
@@ -127,7 +132,7 @@ fn breakable_text(node: &StyledNode) -> bool {
 /// Leading white space a wrapped line drops: `normal` / `nowrap` text,
 /// one row tall. Not under `pre*` — preserved spaces stay, and a `pre-line`
 /// box keeps the rows its newlines give it.
-pub(super) fn collapsible_text(node: &StyledNode) -> bool {
+pub(super) fn collapsible_text(node: &NodeStyle) -> bool {
     match node.value("white-space") {
         None => true,
         Some(crate::css::Value::Keyword(kw)) => kw == "normal" || kw == "nowrap",
@@ -1065,8 +1070,7 @@ impl<'a> Packer<'a> {
 
     /// `text`, a part of `node`'s, as one box from an empty line.
     fn rest_in_one_box(&mut self, node: &'a StyledNode, text: &str) {
-        let mut part = node.clone();
-        part.own_mut().node_type = NodeType::Text(text.to_string());
+        let part = StyledNode::from(node.with_text(text.to_string()));
         let (x, y) = (self.left, self.line_y);
         let laid = layout_inline_or_inline_block(&part, x, y, self.room().max(0.0));
         let outer = outer_rect(&laid);
@@ -1167,12 +1171,12 @@ pub(super) fn rows(
 }
 
 /// Whether a word of `node`'s wider than its line sticks out of it.
-pub(super) fn stay_whole(node: &StyledNode) -> bool {
+pub(super) fn stay_whole(node: &NodeStyle) -> bool {
     !super::words_may_break(node)
 }
 
 pub(super) fn wrap_starts(
-    node: &StyledNode,
+    node: &NodeStyle,
     text: &str,
     width: f32,
     words_only: bool,
@@ -1460,10 +1464,8 @@ fn height_on_line(layout_box: &LayoutBox) -> f32 {
 /// A text node's box for one line: its styled node with that line's text, one
 /// row tall.
 fn text_fragment(node: &StyledNode, text: &str, x: f32, y: f32, width: f32) -> LayoutBox {
-    let mut fragment = node.without_children();
-    fragment.own_mut().node_type = NodeType::Text(text.to_string());
     LayoutBox {
-        box_type: BoxType::BlockNode(fragment),
+        box_type: BoxType::BlockNode(Arc::new(node.with_text(text.to_string()))),
         dimensions: Dimensions {
             content: Rect {
                 x,
@@ -1557,7 +1559,7 @@ impl<'a> Placer<'a> {
             children.push(child);
         }
         let mut element = LayoutBox {
-            box_type: super::line_piece(frame.node),
+            box_type: BoxType::BlockNode(Arc::clone(&frame.node.own)),
             dimensions: Dimensions {
                 content: Rect {
                     x: content_x,
