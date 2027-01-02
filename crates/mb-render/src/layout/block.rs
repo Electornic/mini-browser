@@ -291,8 +291,11 @@ fn used_content_width(
     // CSS auto-margin centering only applies when a width is specified.
     let specified_width = used_width
         .or_else(|| specified_content_width(node, parent_width, raw_margin, padding, border));
-    let left_auto = used_width.is_none() && is_auto(node, "margin-left");
-    let right_auto = used_width.is_none() && is_auto(node, "margin-right");
+    // They are 0 for a float (§10.3.5), and what is out of the flow shares
+    // the room between its own sides (`absolute.rs`).
+    let shares_room = used_width.is_none() && !has_float(node) && !is_out_of_flow(node);
+    let left_auto = shares_room && is_auto(node, "margin-left");
+    let right_auto = shares_room && is_auto(node, "margin-right");
     // min-/max-width (CSS 2.1 §10.4, step 5m): clamp the tentative width —
     // the specified one, or what `auto` would fill (auto margins as 0). A
     // clamped `auto` width is then used as if specified, so auto margins

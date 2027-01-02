@@ -458,11 +458,11 @@ fn position_absolute_inside_inline_flow_does_not_break_lines() {
             "#,
     );
     let layout = layout_tree(&styled, 800.0);
-    // children: chip0, abs (out of flow → pushed to end), chip1, chip2.
+    // Children in the order of the document, the absolute one among them.
     let chip0 = &layout.children[0];
-    let chip1 = &layout.children[1];
-    let chip2 = &layout.children[2];
-    let abs = &layout.children[3];
+    let abs = &layout.children[1];
+    let chip1 = &layout.children[2];
+    let chip2 = &layout.children[3];
 
     // Three in-flow chips occupy 0, 60, 120 on the same line.
     assert_eq!(chip0.dimensions.content.x, 0.0);

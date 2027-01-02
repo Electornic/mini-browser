@@ -81,7 +81,7 @@ pub(super) fn layout_grid_children<'a>(
         // One that isn't stretched over the box.
         column_axis.tracks.push(TrackSize::Auto);
     }
-    let row_axis = expand_axis(
+    let mut row_axis = expand_axis(
         container.value("grid-template-rows"),
         containing_block_height(),
         row_gap,
@@ -336,6 +336,9 @@ pub(super) fn layout_grid_children<'a>(
         .map(|&(area, _, _)| area.row_end)
         .max()
         .unwrap_or(0);
+    let more = implicit_tracks(container, "grid-auto-rows");
+    let missing = n_rows.saturating_sub(row_axis.tracks.len());
+    row_axis.tracks.extend(more.take(missing));
     let item_height = |box_idx: usize| {
         boxes[box_idx]
             .as_ref()
@@ -875,9 +878,7 @@ fn place_items<'a>(
         rows: true,
     };
 
-    let mut placed = Vec::new();
-    let mut occupancy = Occupancy::new(n_cols);
-    let mut cursor = (0usize, 0usize);
+    let mut asking = Vec::new();
 
     for child in children {
         if is_display_none(child) || is_out_of_flow(child) {
@@ -907,21 +908,47 @@ fn place_items<'a>(
         }
         // grid-area: <name> wins over both auto-flow and grid-column/-row when
         // the container declares a matching template-area rectangle.
-        let template_area = grid_area_from_template(container, child);
-        let area = if let Some(rect) = template_area {
-            occupancy.mark(
-                rect.row_start,
-                rect.row_end - rect.row_start,
-                rect.col_start,
-                rect.col_end - rect.col_start,
-            );
-            rect
-        } else {
-            place_grid_item(&mut occupancy, &mut cursor, n_cols, col_hint, row_hint)
-        };
-        placed.push((area, child));
+        if let Some(rect) = grid_area_from_template(container, child) {
+            let hint = |start: usize, end: usize| AxisHint {
+                explicit_start: Some(start),
+                span: end - start,
+            };
+            row_hint = hint(rect.row_start, rect.row_end);
+            col_hint = hint(rect.col_start, rect.col_end);
+        }
+        asking.push((row_hint, col_hint, child));
     }
-    placed
+
+    // Those that say both their row and their column have it, then those
+    // that say their row, and the others go around them (css-grid §8.5).
+    let mut occupancy = Occupancy::new(n_cols);
+    let mut cursor = (0usize, 0usize);
+    let mut areas: Vec<Option<GridArea>> = vec![None; asking.len()];
+    let turn = |(rows, columns, _): &(AxisHint, AxisHint, &StyledNode)| match (
+        rows.explicit_start,
+        columns.explicit_start,
+    ) {
+        (Some(_), Some(_)) => 0,
+        (Some(_), None) => 1,
+        (None, _) => 2,
+    };
+    for now in 0..3 {
+        for (area, item) in areas.iter_mut().zip(&asking) {
+            if turn(item) == now {
+                *area = Some(place_grid_item(
+                    &mut occupancy,
+                    &mut cursor,
+                    n_cols,
+                    item.1,
+                    item.0,
+                ));
+            }
+        }
+    }
+    let items = areas.into_iter().zip(asking);
+    items
+        .filter_map(|(area, (_, _, child))| Some((area?, child)))
+        .collect()
 }
 
 /// The in-flow items with the columns each is in, where the width isn't
@@ -976,7 +1003,11 @@ pub(super) fn items_in_auto_columns(
 pub(super) fn has_rows_of_their_own(container: &StyledNode) -> bool {
     use TrackBreadth as B;
     let rows = expand_axis(container.value("grid-template-rows"), None, 0.0);
-    rows.tracks.iter().any(|row| {
+    let more = match container.value("grid-auto-rows") {
+        Some(Value::TrackList(list)) => list.tracks.as_slice(),
+        _ => &[],
+    };
+    rows.tracks.iter().chain(more).any(|row| {
         matches!(
             row,
             TrackSize::Length(..)
@@ -1402,9 +1433,10 @@ fn last_column(item: &StyledNode) -> usize {
     .max(start)
 }
 
-/// The columns that `grid-auto-columns` says of, over and over.
-fn implicit_columns(container: &StyledNode) -> impl Iterator<Item = TrackSize> {
-    let own = match container.value("grid-auto-columns") {
+/// The tracks that `grid-auto-columns` or `grid-auto-rows` says of, over and
+/// over.
+fn implicit_tracks(container: &StyledNode, name: &str) -> impl Iterator<Item = TrackSize> + use<> {
+    let own = match container.value(name) {
         Some(Value::TrackList(list)) if list.calcs.is_empty() && !list.tracks.is_empty() => {
             list.tracks.clone()
         }
@@ -1461,7 +1493,7 @@ fn effective_column_tracks(container: &StyledNode, available: f32, gap: f32) -> 
         0
     };
     if count > tracks.len().max(1) {
-        let more = implicit_columns(container).take(count - tracks.len());
+        let more = implicit_tracks(container, "grid-auto-columns").take(count - tracks.len());
         tracks.extend(more);
         axis.collapsible.resize(count, false);
         return axis;

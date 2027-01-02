@@ -14,6 +14,7 @@ mod images;
 mod layout_values;
 mod margins_lines_floats;
 mod percent_heights;
+mod places;
 mod position;
 mod reuse;
 mod robustness;

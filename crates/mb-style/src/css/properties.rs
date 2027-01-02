@@ -485,7 +485,7 @@ const PROPERTIES: &[(&str, ValueKind)] = &[
         "grid-auto-flow",
         ValueKind::Keywords(&["row", "column", "row dense", "column dense"]),
     ),
-    ("grid-auto-rows", ValueKind::Other),
+    ("grid-auto-rows", ValueKind::Dedicated),
     ("grid-column", ValueKind::Dedicated),
     ("grid-column-end", ValueKind::Other),
     ("grid-column-gap", ValueKind::Length(NORMAL)),

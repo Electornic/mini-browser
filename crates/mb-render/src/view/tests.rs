@@ -2722,3 +2722,23 @@ fn an_absolute_box_laid_out_for_its_containing_block_follows_it() {
         );
     }
 }
+
+#[test]
+fn a_fixed_box_out_of_sight_scrolls_nothing_into_view() {
+    let html = |around: &str| {
+        format!(
+            "<html><body><div class=p>x</div><div style='{around}'>\
+             <div class=f><p>menu</p><b>in it</b></div></div></body></html>"
+        )
+    };
+    let css = "body { margin: 0 } .p { height: 50px }
+        .f { position: fixed; top: 900px; height: 100px; width: 50px; background: red;
+             visibility: VIS }";
+    for visibility in ["visible", "hidden"] {
+        let css = css.replace("VIS", visibility);
+        assert_eq!(page_view(&html(""), &css).document_height, 50.0);
+        // (A box that holds it scrolls with the page.)
+        let held = page_view(&html("transform: translateX(0)"), &css);
+        assert_eq!(held.document_height, 1050.0);
+    }
+}
