@@ -6,7 +6,7 @@
     var WeakMapCtor = WeakMap;
     var weakGet = WeakMap.prototype.get, weakSet = WeakMap.prototype.set;
     var PromiseCtor = Promise;
-    var promiseResolve = Promise.resolve, promiseReject = Promise.reject;
+    var promiseReject = Promise.reject;
     var promiseThen = Promise.prototype.then;
     var TypeErrorCtor = TypeError;
     var RangeErrorCtor = RangeError;
@@ -21,9 +21,14 @@
     // `Infinity` would make "should call pull" true forever).
     var MAX_HIGH_WATER_MARK = 65536;
 
-    function resolved(v) { return apply(promiseResolve, PromiseCtor, [v]); }
+    function resolved(v) { return new PromiseCtor(function (res) { res(v); }); }
     function rejected(e) { return apply(promiseReject, PromiseCtor, [e]); }
-    function then(p, onOk, onErr) { return apply(promiseThen, p, [onOk, onErr]); }
+    // `p` is one of ours. What it makes is a plain promise, whatever the page
+    // did to `Promise.prototype.constructor` (read by `then`, only here).
+    function then(p, onOk, onErr) {
+        defineProperty(p, 'constructor', { value: undefined, configurable: true });
+        try { return apply(promiseThen, p, [onOk, onErr]); } finally { delete p.constructor; }
+    }
     function noop() {}
     function deferred() {
         var d = {};
@@ -262,26 +267,28 @@
     };
     // All its text, given to `use`.
     responseBody.readAll = function (stream, use) {
-        var st = apply(weakGet, streams, [stream]), chunks = [], size = 0;
+        var st = apply(weakGet, streams, [stream]), chunks = [], size = 0, all = deferred();
         new ReadableStreamDefaultReader(stream);
-        function next() {
-            return then(readFrom(st), function (r) {
-                if (r.done) {
-                    var all = new Uint8ArrayCtor(size);
-                    for (var i = 0, at = 0; i < chunks.length; at += chunks[i++].length) apply(setBytes, all, [chunks[i], at]);
-                    return use(apply(decode, decoder, [all]));
-                }
-                if (!(r.value instanceof Uint8ArrayCtor)) {
-                    var e = new TypeErrorCtor('Received non-Uint8Array chunk');
-                    cancelStream(st, e);
-                    throw e;
-                }
-                apply(push, chunks, [r.value]);
-                size += r.value.length;
-                return next();
-            });
+        function came(r) {
+            if (r.done) {
+                var bytes = new Uint8ArrayCtor(size);
+                for (var i = 0, at = 0; i < chunks.length; at += chunks[i++].length) apply(setBytes, bytes, [chunks[i], at]);
+                try { all.resolve(use(apply(decode, decoder, [bytes]))); } catch (e) { all.reject(e); }
+                return;
+            }
+            if (!(r.value instanceof Uint8ArrayCtor)) {
+                var wrong = new TypeErrorCtor('Received non-Uint8Array chunk');
+                quiet({ promise: cancelStream(st, wrong) });
+                all.reject(wrong);
+                return;
+            }
+            apply(push, chunks, [r.value]);
+            size += r.value.length;
+            next();
         }
-        return next();
+        function next() { then(readFrom(st), came, all.reject); }
+        next();
+        return all.promise;
     };
     var NULL_BODY_STATUS = [101, 204, 205, 304];
     var indexOf = Array.prototype.indexOf;

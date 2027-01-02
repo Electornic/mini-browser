@@ -4204,6 +4204,12 @@ fn a_page_s_own_stream_is_the_body_of_a_response() {
            }).catch(e => { out.push(e.name); });
            var s = new ReadableStream({ start(c) { c.enqueue(bytes); } }), two = [new Response(s), new Response(s)], reader = s.getReader();
            reader.read(); reader.releaseLock(); out.push(two[0].bodyUsed, two[1].bodyUsed);
+           // (Nor does what the page did to promises since.)
+           var late = new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('ok')); c.close(); } }));
+           var was = Object.getOwnPropertyDescriptor(Promise.prototype, 'constructor');
+           Object.defineProperty(Promise.prototype, 'constructor', { get() { throw 1; }, configurable: true });
+           try { var text = late.text(); } finally { Object.defineProperty(Promise.prototype, 'constructor', was); }
+           text.then(t => { late = t + text.hasOwnProperty('constructor'); });
            var taken = source(); taken.getReader();
            for (var f of [() => new Response(taken), () => new Request('/', { method: 'POST', body: source() })])
              try { f(); out.push('no'); } catch (e) { out.push(e.name); }
@@ -4211,8 +4217,8 @@ fn a_page_s_own_stream_is_the_body_of_a_response() {
     );
     b.js.drain_pending_jobs();
     assert_eq!(
-        run(&mut b, "out.join()"),
-        "\"true,true,TypeError,TypeError,true,true,가,TypeError\""
+        run(&mut b, "out.push(late), out.join()"),
+        "\"true,true,TypeError,TypeError,true,true,가,TypeError,okfalse\""
     );
 }
 

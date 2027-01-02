@@ -127,13 +127,13 @@
             // addEventListener registrations.
             var prop = 'on' + type;
             if (typeof self[prop] === 'function') {
-                try { self[prop].call(self, event); } catch (e) { report('XMLHttpRequest ' + type, e); }
+                try { apply(self[prop], self, [event]); } catch (e) { report('XMLHttpRequest ' + type, e); }
             }
             var arr = listeners[type];
             if (!arr) return;
             var snapshot = arr.slice();
             for (var i = 0; i < snapshot.length; i++) {
-                try { snapshot[i].call(self, event); } catch (e) { report('XMLHttpRequest ' + type, e); }
+                try { apply(snapshot[i], self, [event]); } catch (e) { report('XMLHttpRequest ' + type, e); }
             }
         }
 
