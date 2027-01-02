@@ -660,6 +660,37 @@ fn a_page_waits_only_so_long_for_its_fonts() {
     );
 }
 
+/// A server that takes a font's request and says nothing held the page back
+/// until the request timed out, 30 s, not [`FONT_WAIT`].
+#[test]
+fn a_font_that_never_answers_holds_a_page_only_so_long() {
+    let _turn = turn();
+    let rules = "@font-face{font-family:A;src:url(a.ttf?slow)}";
+    let (site, asked, release) = serve(vec![
+        ("/", page_in("A", &format!("<style>{rules}</style>"))),
+        ("/later", page_in("A", "")),
+        ("/a.ttf?slow", file(2)),
+    ]);
+    // (Should it wait for the font: that comes, late.)
+    let late = release.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(8));
+        let _ = late.send(());
+        std::thread::sleep(std::time::Duration::from_secs(8));
+        let _ = late.send(());
+    });
+    for progressive in [true, false] {
+        let started = std::time::Instant::now();
+        let mut browser = visit(&format!("{site}/"), progressive, true);
+        assert!(!widths(&mut browser).ends_with(",80"));
+        let took = started.elapsed().as_secs_f32();
+        assert!((3.0..6.0).contains(&took), "{took}");
+        // The one that was asked for is the one that comes.
+        until_wide(&mut browser);
+        assert_eq!(hold_sorted(&asked), "/ /a.ttf?slow");
+    }
+}
+
 #[test]
 fn a_rule_tries_only_so_many_sources() {
     let _turn = turn();

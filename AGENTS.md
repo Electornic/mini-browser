@@ -265,6 +265,7 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 - [ureq](docs/gotchas/network.md#ureq)
 - [주소는 `Url::from_page` 로 푼다](docs/gotchas/network.md#주소는-urlfrom_page-로-푼다) — `contains("://")` 로 완전한 주소인지 가르지 않는다.
 - [창의 그림은 몇 번에 나눠 온다](docs/gotchas/network.md#창의-그림은-몇-번에-나눠-온다-전수-점검-b34-2027-01-02)
+- [받기의 한도](docs/gotchas/network.md#받기의-한도-2027-01-02-전수-점검-7번b28b30b31) — 한 종류를 한 번에 64개, 글꼴은 3초. 주소마다 스레드를 만들지 않는다.
 
 **에이전트·MCP** — [docs/gotchas/agent.md](docs/gotchas/agent.md)
 

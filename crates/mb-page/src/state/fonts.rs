@@ -10,8 +10,8 @@
 // The page is laid out again in the frame that has them. The probe, the agent
 // and tests wait for them there, up to `FONT_WAIT`; a window goes on drawing.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, mpsc};
+use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mb_render::font_system::{WantedFonts, font_set_key, hold, install_font_set, want_fonts_into};
@@ -19,7 +19,7 @@ use mb_render::font_system::{WantedFonts, font_set_key, hold, install_font_set, 
 use super::BrowserState;
 use super::CHROME_HEIGHT;
 use crate::css::media::MediaContext;
-use crate::fonts::{self, FONT_WAIT, Fetched, FontFiles, FontRule, MAX_FONTS};
+use crate::fonts::{self, Downloads, FONT_WAIT, FontFiles, FontRule, MAX_FONTS};
 use crate::input::WindowInput;
 use crate::js::wake::WakeSlot;
 use crate::net::Url;
@@ -42,7 +42,7 @@ pub(super) struct FontLoads {
     needed: WantedFonts,
     /// All that it had one of.
     wanted: HashSet<Arc<str>>,
-    pending: HashMap<String, mpsc::Receiver<Fetched>>,
+    downloads: Downloads,
     /// How many were asked for: a page that makes up addresses forever stops
     /// at `MAX_FONTS`.
     started: usize,
@@ -52,12 +52,16 @@ pub(super) struct FontLoads {
 
 impl FontLoads {
     pub(super) fn loading(&self) -> bool {
-        !self.pending.is_empty()
+        !self.downloads.is_empty()
     }
 
-    /// Those of a document that is landing with `files`.
-    pub(super) fn after(files: &mut FontFiles) -> Self {
+    /// Those of a document that is landing with `files`, in the window `wake`
+    /// wakes.
+    pub(super) fn after(files: &mut FontFiles, wake: &WakeSlot) -> Self {
+        let downloads = files.take_still_out();
+        downloads.wake(wake);
         Self {
+            downloads,
             waited: std::mem::take(&mut files.waited),
             ..Self::default()
         }
@@ -65,11 +69,11 @@ impl FontLoads {
 
     /// The same, in the place of another document of the same browser. What
     /// that one's text needed is of no use.
-    pub(super) fn next(&self, files: &mut FontFiles) -> Self {
+    pub(super) fn next(&self, files: &mut FontFiles, wake: &WakeSlot) -> Self {
         hold(&self.needed).clear();
         Self {
             needed: self.needed.clone(),
-            ..Self::after(files)
+            ..Self::after(files, wake)
         }
     }
 
@@ -77,40 +81,16 @@ impl FontLoads {
         self.media = None;
     }
 
-    /// The files that are in; every one of them, waiting, with `wait`.
-    fn arrived(&mut self, wait: bool) -> Vec<(String, Fetched)> {
-        let mut arrived = Vec::new();
-        self.pending.retain(|url, receiver| {
-            let file = if wait {
-                receiver.recv().unwrap_or(None)
-            } else {
-                match receiver.try_recv() {
-                    Err(mpsc::TryRecvError::Empty) => return true,
-                    file => file.unwrap_or(None),
-                }
-            };
-            arrived.push((url.clone(), file));
-            false
-        });
-        arrived
-    }
-
     /// Ask for a file, once. `false`: no more of them.
-    fn ask(&mut self, url: &str, wake: &WakeSlot, room: &Room) -> bool {
-        if self.pending.contains_key(url) {
+    fn ask(&mut self, url: &str, room: &Room) -> bool {
+        if self.downloads.contains(url) {
             return true;
         }
         if self.started >= MAX_FONTS {
             return false;
         }
         self.started += 1;
-        let (sender, receiver) = mpsc::channel();
-        let (asked, wake, room) = (url.to_string(), wake.clone(), room.clone());
-        crate::async_runtime::handle().spawn_blocking(move || {
-            let _ = sender.send(fonts::fetch(&asked, &room));
-            wake.ring();
-        });
-        self.pending.insert(url.to_string(), receiver);
+        self.downloads.start(url, room);
         true
     }
 }
@@ -139,7 +119,8 @@ impl BrowserState {
     /// The fonts asked for that came since the last frame, before this one is
     /// laid out.
     pub(super) fn poll_added_fonts(&mut self) {
-        if !self.font_loads.pending.is_empty() {
+        // (Before the first layout nobody knows what they are for.)
+        if self.font_loads.loading() && self.font_loads.rules.is_some() {
             self.choose_fonts(false);
         }
     }
@@ -204,7 +185,16 @@ impl BrowserState {
             let loads = &mut self.font_loads;
             let wait = !self.progressive_load && loads.waited < FONT_WAIT;
             let since = Instant::now();
-            let arrived = loads.arrived(wait);
+            let until = wait.then(|| since + (FONT_WAIT - loads.waited));
+            let mut arrived = loads.downloads.arrived(until);
+            // All of them at once: each round is a new font set.
+            while wait && !loads.downloads.is_empty() {
+                let more = loads.downloads.arrived(until);
+                if more.is_empty() {
+                    break;
+                }
+                arrived.extend(more);
+            }
             loads.waited += since.elapsed();
             if arrived.is_empty() && !stale {
                 break;
@@ -213,10 +203,9 @@ impl BrowserState {
             self.font_files.by_address.extend(arrived);
             // Taken out: asking adds to the loads.
             let rules = loads.rules.take().unwrap_or_default();
-            let wake = self.session.wake();
             let wanted = std::mem::take(&mut loads.wanted);
             let fonts = fonts::choose(&rules, &self.font_files, true, &wanted, |url| {
-                loads.ask(url, wake, &self.font_files.room)
+                loads.ask(url, &self.font_files.room)
             });
             loads.wanted = wanted;
             loads.rules = Some(rules);
