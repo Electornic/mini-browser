@@ -1,5 +1,6 @@
 // CSS table layout — `display: table` / `table-row` / `table-cell` plus the
-// row-group transparency for thead/tbody/tfoot. The algorithm is the
+// row groups (thead/tbody/tfoot): a box for each group and row, around the
+// boxes of its cells. The algorithm is the
 // auto-table flavour: column widths come from per-cell max-content
 // measurements (with explicit `width` declarations contributing as a
 // hint), then proportionally scaled to fit the table's content width.
@@ -17,6 +18,8 @@
 //   - table-cell vertical-align (cells stretched to row height paint
 //     their content from the top)
 
+use std::{collections::HashSet, sync::Arc};
+
 use crate::{
     css::Value,
     dom::NodeType,
@@ -28,8 +31,9 @@ use super::inline::{
     memoized_size, text_never_wraps,
 };
 use super::{
-    LayoutBox, collapsed_text, content_width_value, edge_sizes, intrinsic_width, is_auto,
-    is_display_none, is_out_of_flow, length_like, length_value, outer_rect, with_intrinsic_probe,
+    BoxType, Dimensions, LayoutBox, Rect, apply_relative_offset, collapsed_text,
+    content_width_value, edge_sizes, intrinsic_width, is_auto, is_display_none, is_out_of_flow,
+    length_like, length_value, outer_rect, with_intrinsic_probe,
 };
 
 // Per-table call counters/accumulators. thread_local because layout is
@@ -52,7 +56,7 @@ pub(super) fn is_table_container(node: &NodeStyle) -> bool {
     matches!(node.value("display"), Some(Value::Keyword(kw)) if kw == "table")
 }
 
-fn is_table_row(node: &StyledNode) -> bool {
+fn is_table_row(node: &NodeStyle) -> bool {
     matches!(node.value("display"), Some(Value::Keyword(kw)) if kw == "table-row")
 }
 
@@ -60,7 +64,53 @@ pub(super) fn is_table_cell(node: &NodeStyle) -> bool {
     matches!(node.value("display"), Some(Value::Keyword(kw)) if kw == "table-cell")
 }
 
-fn is_table_row_group(node: &StyledNode) -> bool {
+/// Whether `node` is a row or a group of rows: a box that only holds cells.
+/// Its background shows in them, not between them (CSS 2.1 §17.6.1), and it
+/// has no border or padding and cuts nothing that is in it.
+pub(crate) fn is_row_or_group(node: &NodeStyle) -> bool {
+    is_table_row(node) || is_table_row_group(node)
+}
+
+/// The boxes under `root` of the rows and groups of every table there.
+pub(crate) fn rows_of_tables(root: &LayoutBox) -> HashSet<*const LayoutBox> {
+    let mut rows = HashSet::new();
+    let mut boxes = vec![(root, false)];
+    while let Some((layout_box, in_table)) = boxes.pop() {
+        let is_row = in_table && layout_box.styled_node().is_some_and(is_row_or_group);
+        if is_row {
+            rows.insert(std::ptr::from_ref(layout_box));
+        }
+        let holds_rows = is_row || matches!(layout_box.box_type, BoxType::TableNode(_));
+        boxes.extend(layout_box.children.iter().map(|child| (child, holds_rows)));
+    }
+    rows
+}
+
+/// The box of a row or a group, `width` wide at `x`, around `children` from
+/// `top` to `bottom`.
+fn strip(
+    node: &StyledNode,
+    (x, width): (f32, f32),
+    (top, bottom): (f32, f32),
+    children: Vec<LayoutBox>,
+) -> LayoutBox {
+    let content = Rect {
+        x,
+        y: top,
+        width,
+        height: (bottom - top).max(0.0),
+    };
+    LayoutBox {
+        box_type: BoxType::BlockNode(Arc::clone(&node.own)),
+        dimensions: Dimensions {
+            content,
+            ..Dimensions::default()
+        },
+        children,
+    }
+}
+
+fn is_table_row_group(node: &NodeStyle) -> bool {
     matches!(
         node.value("display"),
         Some(Value::Keyword(kw))
@@ -84,9 +134,8 @@ pub(super) fn layout_table_children(
     MEASURE_CELL_NANOS.with(|n| n.set(0));
     LAYOUT_CELL_CALLS.with(|c| c.set(0));
     LAYOUT_CELL_NANOS.with(|n| n.set(0));
-    // Pass A: harvest rows, descending transparently through row-group
-    // children (thead / tbody / tfoot) so any <tr> that lives under a group
-    // becomes a sibling of <tr>s that sit directly under the table. Hidden
+    // Pass A: harvest rows, those in a row group (thead / tbody / tfoot)
+    // among those that sit directly under the table. Hidden
     // rows (display:none) are dropped here so they never contribute to
     // column or row sizing.
     let rows = collect_rows(children);
@@ -334,8 +383,8 @@ pub(super) fn layout_table_children(
     // background colour bleeds beyond the visible row outline.
     let mut all_children: Vec<LayoutBox> = Vec::new();
     let mut cursor_y = content_y + border_spacing;
-    // The group each row is in: neither has a box, but a new look of theirs is
-    // one of what is in the cells too.
+    // The group each row is in. (A new look of a row or a group is one of what
+    // is in the cells too.)
     let groups: std::collections::HashMap<*const StyledNode, &StyledNode> = children
         .iter()
         .flat_map(|group| {
@@ -345,10 +394,17 @@ pub(super) fn layout_table_children(
                 .map(move |row| (&raw const *row, group))
         })
         .collect();
+    // Where a row starts and how wide it is: from its first cell to its last.
+    let across = {
+        let start = column_x_starts[0];
+        let end = column_x_starts[column_count] - border_spacing;
+        (start, (end - start).max(0.0))
+    };
+    let mut open_group: Option<(&StyledNode, f32)> = None;
     for (row, cells) in rows.iter().zip(&row_cells) {
         let row: &StyledNode = row;
         let group = groups.get(&(&raw const *row)).copied().unwrap_or(row);
-        let row_start = all_children.len();
+        let mut cell_boxes: Vec<LayoutBox> = Vec::with_capacity(cells.len());
         let mut col_idx = 0usize;
         let mut row_outer_height = 0.0_f32;
         for cell in cells {
@@ -371,13 +427,28 @@ pub(super) fn layout_table_children(
             if outer_h > row_outer_height {
                 row_outer_height = outer_h;
             }
-            all_children.push(cell_box);
+            cell_boxes.push(cell_box);
             col_idx += span;
         }
-        for cell_box in &mut all_children[row_start..] {
+        for cell_box in &mut cell_boxes {
             grow_cell_to_row_height(cell_box, row_outer_height);
         }
+        let ends = (cursor_y, cursor_y + row_outer_height);
+        let row_box = strip(row, across, ends, cell_boxes);
         cursor_y += row_outer_height + border_spacing;
+        if !is_table_row_group(group) {
+            all_children.push(row_box);
+            continue;
+        }
+        if open_group.is_none_or(|(open, _)| !std::ptr::eq(open, group)) {
+            all_children.push(strip(group, across, ends, Vec::new()));
+            open_group = Some((group, ends.0));
+        }
+        let (Some(group_box), Some((_, top))) = (all_children.last_mut(), open_group) else {
+            continue;
+        };
+        group_box.dimensions.content.height = ends.1 - top;
+        group_box.children.push(row_box);
     }
 
     let pass_e_ms = _pass_e.elapsed().as_secs_f64() * 1000.0;
@@ -400,6 +471,21 @@ pub(super) fn layout_table_children(
 
     let auto_height = (cursor_y - content_y).max(0.0);
     (all_children, auto_height)
+}
+
+/// Moves the rows and groups of a table laid out `width` wide that are
+/// `position: relative`. (After the table knows how wide its columns are: that
+/// is where they would have been.)
+pub(super) fn move_relative_rows(children: &mut [LayoutBox], width: f32) {
+    for child in children {
+        let Some(node) = super::box_styled_node(child).cloned() else {
+            continue;
+        };
+        if is_table_row_group(&node) {
+            move_relative_rows(&mut child.children, width);
+        }
+        apply_relative_offset(child, &node, width);
+    }
 }
 
 fn collect_rows(children: &[StyledNode]) -> Vec<&StyledNode> {
@@ -1015,7 +1101,17 @@ fn grow_cell_to_row_height(cell_box: &mut LayoutBox, row_outer_height: f32) {
 
 #[cfg(test)]
 mod tests {
-    use crate::{css, html, layout::layout_tree, style};
+    use crate::layout::{LayoutBox, box_styled_node, layout_tree};
+    use crate::{css, html, style};
+
+    /// The cells of the one table in `layout`, in order.
+    fn cells(layout: &LayoutBox) -> Vec<&LayoutBox> {
+        let is_cell = |it: &LayoutBox| box_styled_node(it).is_some_and(super::is_table_cell);
+        let inside = layout.children.iter();
+        inside
+            .flat_map(|it| if is_cell(it) { vec![it] } else { cells(it) })
+            .collect()
+    }
 
     fn styled_root(html_source: &str, css_source: &str) -> style::StyledNode {
         let document = html::parse(html_source).unwrap();
@@ -1035,9 +1131,9 @@ mod tests {
             r#"table { border-spacing: 0; } td { padding: 0; }"#,
         );
         let layout = layout_tree(&styled, 400.0);
-        assert_eq!(layout.children.len(), 2);
-        let cell0 = &layout.children[0];
-        let cell1 = &layout.children[1];
+        assert_eq!(cells(&layout).len(), 2);
+        let cell0 = cells(&layout)[0];
+        let cell1 = cells(&layout)[1];
         assert_eq!(cell0.dimensions.content.width, 40.0);
         assert_eq!(cell1.dimensions.content.width, 80.0);
         assert_eq!(cell0.dimensions.content.y, cell1.dimensions.content.y);
@@ -1061,11 +1157,11 @@ mod tests {
             r#"table { border-spacing: 0; } td { padding: 0; }"#,
         );
         let layout = layout_tree(&styled, 400.0);
-        assert_eq!(layout.children.len(), 4);
-        let row0_col0 = &layout.children[0];
-        let row0_col1 = &layout.children[1];
-        let row1_col0 = &layout.children[2];
-        let row1_col1 = &layout.children[3];
+        assert_eq!(cells(&layout).len(), 4);
+        let row0_col0 = cells(&layout)[0];
+        let row0_col1 = cells(&layout)[1];
+        let row1_col0 = cells(&layout)[2];
+        let row1_col1 = cells(&layout)[3];
         assert_eq!(row0_col0.dimensions.content.width, 60.0);
         assert_eq!(row1_col0.dimensions.content.width, 60.0);
         assert_eq!(row0_col1.dimensions.content.width, 100.0);
@@ -1083,8 +1179,8 @@ mod tests {
 
     #[test]
     fn flattens_tbody_rows_into_the_table_directly() {
-        // <tbody>'s only job at layout time is to be transparent —
-        // rows under it become first-class table children. Without that
+        // <tbody>'s only job at layout time is to hold its rows, which are
+        // rows of the table. Without that
         // transparency, the table would see one "row" (the tbody) with
         // no cells and bail out at column_count == 0.
         let styled = styled_root(
@@ -1097,10 +1193,10 @@ mod tests {
             r#"table { border-spacing: 0; } td { padding: 0; }"#,
         );
         let layout = layout_tree(&styled, 400.0);
-        assert_eq!(layout.children.len(), 2);
+        assert_eq!(cells(&layout).len(), 2);
         // Column max is 50, so both cells share that width.
-        assert_eq!(layout.children[0].dimensions.content.width, 50.0);
-        assert_eq!(layout.children[1].dimensions.content.width, 50.0);
+        assert_eq!(cells(&layout)[0].dimensions.content.width, 50.0);
+        assert_eq!(cells(&layout)[1].dimensions.content.width, 50.0);
     }
 
     #[test]
@@ -1120,9 +1216,9 @@ mod tests {
             r#"table { border-spacing: 0; } td { padding: 0; }"#,
         );
         let layout = layout_tree(&styled, 400.0);
-        assert_eq!(layout.children.len(), 3);
+        assert_eq!(cells(&layout).len(), 3);
         // Column 0 max-content = max(20, 40, 60) = 60.
-        for cell in &layout.children {
+        for cell in cells(&layout) {
             assert_eq!(cell.dimensions.content.width, 60.0);
         }
     }
@@ -1140,8 +1236,8 @@ mod tests {
         );
         let layout = layout_tree(&styled, 400.0);
         let table_x = layout.dimensions.content.x;
-        let cell0 = &layout.children[0];
-        let cell1 = &layout.children[1];
+        let cell0 = cells(&layout)[0];
+        let cell1 = cells(&layout)[1];
         assert_eq!(cell0.dimensions.content.x, table_x + 10.0);
         assert_eq!(
             cell1.dimensions.content.x,
@@ -1160,8 +1256,8 @@ mod tests {
             r#"table { border-spacing: 0; } td { padding: 0; }"#,
         );
         let layout = layout_tree(&styled, 400.0);
-        let cell0 = &layout.children[0];
-        let cell1 = &layout.children[1];
+        let cell0 = cells(&layout)[0];
+        let cell1 = cells(&layout)[1];
         // Cell 0 already at 100 (its image height); cell 1 grew from 20
         // to 100. Both should report the same content height.
         assert_eq!(cell0.dimensions.content.height, 100.0);
@@ -1177,8 +1273,8 @@ mod tests {
             r#"table { border-spacing: 0; } td { padding: 0; }"#,
         );
         let layout = layout_tree(&styled, 400.0);
-        assert_eq!(layout.children.len(), 2);
-        for cell in &layout.children {
+        assert_eq!(cells(&layout).len(), 2);
+        for cell in cells(&layout) {
             assert!(cell.dimensions.content.width.is_finite());
             assert!(cell.dimensions.content.x.is_finite());
         }
@@ -1200,10 +1296,10 @@ mod tests {
         );
         let layout = layout_tree(&styled, 400.0);
         // 3 cells laid out: row0 col0, row0 col1, row1 colspan-2.
-        assert_eq!(layout.children.len(), 3);
-        let row0_col0 = &layout.children[0];
-        let row0_col1 = &layout.children[1];
-        let span_cell = &layout.children[2];
+        assert_eq!(cells(&layout).len(), 3);
+        let row0_col0 = cells(&layout)[0];
+        let row0_col1 = cells(&layout)[1];
+        let span_cell = cells(&layout)[2];
         assert_eq!(row0_col0.dimensions.content.width, 60.0);
         assert_eq!(row0_col1.dimensions.content.width, 40.0);
         // Spanning cell occupies columns 0..2, so its outer width is the
@@ -1230,8 +1326,8 @@ mod tests {
         );
         let layout = layout_tree(&styled, 800.0);
         let table = &layout.children[0];
-        assert_eq!(table.children.len(), 2);
-        for cell in &table.children {
+        assert_eq!(cells(table).len(), 2);
+        for cell in cells(table) {
             assert_eq!(cell.dimensions.content.width, 600.0, "{cell:?}");
         }
     }
@@ -1249,9 +1345,9 @@ mod tests {
             r#"table { border-spacing: 0; } td { padding: 0; }"#,
         );
         let layout = layout_tree(&styled, 800.0);
-        assert_eq!(layout.children[0].dimensions.content.width, 110.0);
-        assert_eq!(layout.children[1].dimensions.content.width, 90.0);
-        assert_eq!(layout.children[2].dimensions.content.width, 200.0);
+        assert_eq!(cells(&layout)[0].dimensions.content.width, 110.0);
+        assert_eq!(cells(&layout)[1].dimensions.content.width, 90.0);
+        assert_eq!(cells(&layout)[2].dimensions.content.width, 200.0);
     }
 
     #[test]
@@ -1270,9 +1366,9 @@ mod tests {
         );
         let layout = layout_tree(&styled, 400.0);
         // 4 cells: row0 has 3, row1 has 2 (the colspan-2 + the subtext).
-        assert_eq!(layout.children.len(), 5);
-        let row0_col2 = &layout.children[2];
-        let row1_subtext = &layout.children[4];
+        assert_eq!(cells(&layout).len(), 5);
+        let row0_col2 = cells(&layout)[2];
+        let row1_subtext = cells(&layout)[4];
         // Title and subtext share the same column-2 x-coordinate.
         assert_eq!(
             row1_subtext.dimensions.content.x, row0_col2.dimensions.content.x,
@@ -1295,7 +1391,7 @@ mod tests {
             r#"td { padding: 0; }"#,
         );
         let layout = layout_tree(&styled, 400.0);
-        let span_cell = &layout.children[2];
+        let span_cell = cells(&layout)[2];
         assert_eq!(span_cell.dimensions.content.width, 90.0);
     }
 
@@ -1315,8 +1411,8 @@ mod tests {
         let layout = layout_tree(&styled, 400.0);
         // Two visible rows × two columns = 4 cells. The hidden row's
         // 500px cells should not influence column widths.
-        assert_eq!(layout.children.len(), 4);
-        for cell in &layout.children {
+        assert_eq!(cells(&layout).len(), 4);
+        for cell in cells(&layout) {
             // Column max-content (across visible rows only) is 40, not 500.
             assert_eq!(cell.dimensions.content.width, 40.0);
         }
@@ -1371,5 +1467,40 @@ mod tests {
              td { display: table-cell; aspect-ratio: 1 } .own { height: 20px }",
         );
         assert_eq!(height, 20.0);
+    }
+
+    #[test]
+    fn rows_and_groups_are_around_their_cells() {
+        let styled = styled_root(
+            r#"<table><thead><tr><th class="c"></th></tr></thead>
+               <tr id="b"><td class="c"></td><td class="c"></td></tr>
+               <tr id="d"><td class="c tall"></td></tr></table>"#,
+            "table { border-spacing: 2px } .c { width: 50px; height: 20px }
+             .tall { height: 30px }",
+        );
+        let layout = layout_tree(&styled, 400.0);
+        fn rects(it: &LayoutBox, out: &mut Vec<(String, [f32; 4])>) {
+            if let Some(node) = box_styled_node(it)
+                && let crate::dom::NodeType::Element(element) = &node.node_type
+                && super::is_row_or_group(node)
+            {
+                let r = it.dimensions.border_box();
+                out.push((element.tag_name.clone(), [r.x, r.y, r.width, r.height]));
+            }
+            it.children.iter().for_each(|child| rects(child, out));
+        }
+        let mut found = Vec::new();
+        rects(&layout, &mut found);
+        let at = |tag: &str, y, height| (tag.to_string(), [2.0, y, 102.0, height]);
+        assert_eq!(
+            found,
+            [
+                at("thead", 2.0, 20.0),
+                at("tr", 2.0, 20.0),
+                at("tbody", 24.0, 52.0),
+                at("tr", 24.0, 20.0),
+                at("tr", 46.0, 30.0),
+            ]
+        );
     }
 }
