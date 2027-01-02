@@ -663,20 +663,23 @@ fn radio_group(document: &Document, radio: NodeId) -> Vec<NodeId> {
         Some(form) => form_controls(document, form),
         None => {
             let mut all = tree_order(document);
-            all.retain(|&id| closest_form(document, id).is_none());
+            all.retain(|&id| is_radio(document, id, name) && form_owner(document, id).is_none());
             all
         }
     };
     among
         .into_iter()
-        .filter(|&id| {
-            document.element_data(id).is_some_and(|e| {
-                e.tag_name == "input"
-                    && input_type(e) == "radio"
-                    && e.attributes.get("name").is_some_and(|n| n == name)
-            })
-        })
+        .filter(|&id| is_radio(document, id, name))
         .collect()
+}
+
+/// Whether `id` is a radio named `name`.
+fn is_radio(document: &Document, id: NodeId, name: &str) -> bool {
+    document.element_data(id).is_some_and(|e| {
+        e.tag_name == "input"
+            && input_type(e) == "radio"
+            && e.attributes.get("name").is_some_and(|n| n == name)
+    })
 }
 
 /// The popover a `popovertarget` button invokes, and how (0 toggle, 1

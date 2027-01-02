@@ -97,6 +97,31 @@ impl Document {
         }
     }
 
+    /// Called before all that is in `node` leaves it, as if its children went
+    /// one by one.
+    pub(super) fn children_leave(&mut self, node: NodeId) {
+        for at in 0..self.iterators.kept.len() {
+            let Kept { root, place, .. } = self.iterators.kept[at];
+            let holds = |inner: Option<NodeId>| {
+                inner.is_some_and(|inner| inner != node && self.is_inclusive_ancestor(node, inner))
+            };
+            if !holds(place.node) || holds(root) {
+                continue;
+            }
+            let next = place.before.then(|| self.after_subtree(node, root));
+            self.iterators.kept[at].place = match next.flatten() {
+                Some(next) => Place {
+                    node: Some(next),
+                    before: true,
+                },
+                None => Place {
+                    node: Some(node),
+                    before: false,
+                },
+            };
+        }
+    }
+
     fn is_inclusive_ancestor(&self, node: NodeId, inner: NodeId) -> bool {
         let mut at = Some(inner);
         while let Some(id) = at {

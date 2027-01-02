@@ -1149,10 +1149,7 @@ impl Document {
         if self.depth(id) >= MAX_DOM_DEPTH {
             return Err(TreeError::TooDeep);
         }
-        // (One by one, as each would leave.)
-        for child in kids.iter().copied() {
-            self.leaves(child);
-        }
+        self.children_leave(id);
         if let Some(node) = self.get_mut(id) {
             node.children.clear();
         }

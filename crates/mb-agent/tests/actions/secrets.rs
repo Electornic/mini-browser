@@ -24,6 +24,9 @@ pub(super) fn page(path: &str, other_origin: &str) -> (&'static str, String, Str
         "jump" => format!(
             "<input aria-label=Code oninput=\"{pw}.focus()\">{field}<input aria-label=Fixed readonly value=7>"
         ),
+        "jump-shown" => format!(
+            "<input aria-label=Code oninput=\"{pw}.type='text';{pw}.focus()\">{field}"
+        ),
         "form" => form("/secret/next"),
         "gone" => form("/gone"),
         "away" => form(&format!("{other_origin}/secret/next")),
@@ -172,6 +175,16 @@ fn an_agents_keys_stop_before_a_password() {
         after.contains("name=\"Password\" value=(hidden, 0 chars)"),
         "{after}"
     );
+    // Nor into one that the handler shows as plain text first.
+    let shown = b.navigate(&server.url("/secret/jump-shown")).unwrap();
+    let code = find(&shown, Role::Textbox, "Code");
+    let after = b.type_text(code, "123", false, true).unwrap().to_text();
+    assert!(after.contains("name=\"Code\" value=\"1\""), "{after}");
+    assert!(
+        after.contains("name=\"Password\" value=(hidden, 0 chars)"),
+        "{after}"
+    );
+    let seen = b.navigate(&server.url("/secret/jump")).unwrap();
     // A read-only one takes none at all.
     let fixed = find(&seen, Role::Textbox, "Fixed");
     let err = b.type_text(fixed, "1", false, false).unwrap_err();

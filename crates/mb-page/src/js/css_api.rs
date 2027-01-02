@@ -34,9 +34,9 @@ pub(super) fn register_css_api(ctx: &Ctx<'_>) -> Result<()> {
     let globals = ctx.globals();
     globals.set(
         "__mb_css_supports",
-        Func::from(|Text(first): Text, value: Option<String>| -> bool {
+        Func::from(|Text(first): Text, value: Option<Text>| -> bool {
             match value {
-                Some(value) => declaration_supported(&first, &value),
+                Some(Text(value)) => declaration_supported(&first, &value),
                 None => condition_supported(&first),
             }
         }),

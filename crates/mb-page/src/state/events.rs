@@ -17,7 +17,6 @@ use crate::{
     view::{LinkTarget, point_in_clip, point_in_rect},
 };
 
-use super::editing::has_type;
 use super::{
     BrowserState, keyboard_kind, page_step, pop_char_from_input_value, push_char_to_input_value,
 };
@@ -181,7 +180,7 @@ impl BrowserState {
         let document = self.parsed_document.borrow();
         let secret = document
             .element_data(now)
-            .is_some_and(|element| has_type(element, "password"));
+            .is_some_and(crate::dom::ElementData::is_secret);
         (now == last || !(self.input_from_agent && secret)).then_some(now)
     }
 

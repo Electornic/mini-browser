@@ -3921,6 +3921,14 @@ fn a_form_sends_the_controls_that_name_it() {
         n.innerHTML = '<form><p><input name=a value=1></p></form><input name=b value=2>';
         all(n.firstChild)";
     assert_eq!(run(&mut b, apart), "\"a=1\"");
+    // Radios go together by the form each is of, wherever it is.
+    let mut b = page(
+        "<html><body><form id=f><input type=radio id=lost name=x form=none checked></form>
+         <input type=radio id=named name=x form=f checked><input type=radio id=free name=x>",
+    );
+    let radios = "document.getElementById('free').click();
+        ['lost', 'named', 'free'].map(i => document.getElementById(i).checked).join()";
+    assert_eq!(run(&mut b, radios), "\"false,true,true\"");
 }
 
 #[test]
@@ -3949,11 +3957,12 @@ fn half_an_emoji_is_text_too() {
         p.title = cut; out.push(p.title); p.setAttribute('data-a', cut); out.push(p.dataset.a);
         i.value = cut; out.push(i.value); p.insertAdjacentHTML('beforeend', cut);
         out.push(p.textContent);
+        out.push(CSS.supports('content', cut));
         out.push(new URLSearchParams([['q', cut]]) == 'q=a%EF%BF%BD', new URL('/' + cut, 'http://a.test').pathname);
         out.join().replaceAll('\\ufffd', '?')";
     assert_eq!(
         run(&mut b, source),
-        "\"a?,a?b,a?ba?a?,a?,a?,a?,a?,a?a?,true,/a%EF%BF%BD\""
+        "\"a?,a?b,a?ba?a?,a?,a?,a?,a?,a?a?,false,true,/a%EF%BF%BD\""
     );
 }
 
@@ -4046,6 +4055,10 @@ fn a_node_iterator_goes_on_past_what_was_taken_out() {
           for (n = 0; n < steps; n++) it.nextNode(); for (n = 0; n < back; n++) it.previousNode(); };
         var out = [];
         start(3, 0); r.textContent = ''; out.push(p());
+        start(5, 0); r.textContent = 'x'; out.push(p());
+        it = document.createNodeIterator(r, 5); it.nextNode(); it.nextNode();
+        r.innerHTML = '<a></a><b></b>'; for (n = 0; n < 2; n++) it.nextNode(); r.textContent = 'y';
+        out.push(p(), it.nextNode().data);
         start(5, 0); r.insertBefore(r.children[1], r.firstChild); out.push(p(), it.nextNode().nodeName);
         start(4, 0); r.replaceChild(document.createElement('q'), r.children[1]); out.push(p(), it.nextNode().nodeName);
         start(3, 1); r.firstChild.firstChild.remove(); out.push(p());
@@ -4056,7 +4069,10 @@ fn a_node_iterator_goes_on_past_what_was_taken_out() {
         for (n = 0; n < 40; n++) { var one = document.createNodeIterator(r, 1); one.nextNode(); one.nextNode(); many.push(one); }
         r.firstChild.remove(); out.push(many[39].nextNode().nodeName, many[0].referenceNode.nodeName);
         out.join()";
-    assert_eq!(run(&mut b, places), "\"DIV>,B>,S,B>,Q,I<,U>,B>,B,A\"");
+    assert_eq!(
+        run(&mut b, places),
+        "\"DIV>,DIV>,DIV>,y,B>,S,B>,Q,I<,U>,B>,B,A\""
+    );
 }
 
 #[test]
