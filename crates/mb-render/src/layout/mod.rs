@@ -400,6 +400,17 @@ pub(super) fn outer_rect(layout_box: &LayoutBox) -> Rect {
     }
 }
 
+/// What the box of an inline box on a line keeps: the node alone, as there
+/// is one for each line it is on. A 200 KB paragraph in one `<span>` with its
+/// 5,000 links held all of them at every line (9.8 GB).
+///
+/// (Out-of-flow boxes are laid out again from the node they keep. Of those
+/// only a picture, which holds nothing, comes this way.)
+pub(super) fn line_piece(node: &StyledNode) -> BoxType {
+    debug_assert!(!is_out_of_flow(node) || node.children.is_empty());
+    BoxType::BlockNode(node.without_children())
+}
+
 pub(super) fn container_box_type(node: &StyledNode) -> BoxType {
     if is_flex_container(node) {
         BoxType::FlexNode(node.clone())
