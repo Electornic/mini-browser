@@ -4141,6 +4141,7 @@ fn an_inline_style_is_changed_one_declaration_at_a_time() {
         s.color = 'blue'; out.push(s.cssText);
         s.margin = ''; out.push(s.cssText);
         s.color = 'red; margin: 1px'; out.push(s.cssText);
+        s.cssText = 'margin-top: 5px; font-family: A/**/B'; s.margin = 'nonsense'; out.push(s.cssText);
         s.cssText = 'border-collapse: collapse; border-top-color: red'; s.border = '0'; out.push(s.cssText);
         out.join('|')";
     assert_eq!(
@@ -4149,7 +4150,7 @@ fn an_inline_style_is_changed_one_declaration_at_a_time() {
          background: url(data:image/png;base64,AA==); color: red; margin: 0px|\
          background: url(data:image/png;base64,AA==); color: red; margin: 1px|\
          margin: 2px; color: red; margin-top: 9px|margin: 2px; color: blue; margin-top: 9px|\
-         color: blue|color: blue|border-collapse: collapse; border: 0\""
+         color: blue|color: blue|margin-top: 5px; font-family: A/**/B|border-collapse: collapse; border: 0\""
     );
 }
 
@@ -4201,6 +4202,8 @@ fn a_page_s_own_stream_is_the_body_of_a_response() {
              return new Response(source()).json(); }).then(j => { out.push(j.a);
              return new Response(new ReadableStream({ start(c) { c.enqueue('text'); } })).text();
            }).catch(e => { out.push(e.name); });
+           var s = new ReadableStream({ start(c) { c.enqueue(bytes); } }), two = [new Response(s), new Response(s)], reader = s.getReader();
+           reader.read(); reader.releaseLock(); out.push(two[0].bodyUsed, two[1].bodyUsed);
            var taken = source(); taken.getReader();
            for (var f of [() => new Response(taken), () => new Request('/', { method: 'POST', body: source() })])
              try { f(); out.push('no'); } catch (e) { out.push(e.name); }
@@ -4209,7 +4212,7 @@ fn a_page_s_own_stream_is_the_body_of_a_response() {
     b.js.drain_pending_jobs();
     assert_eq!(
         run(&mut b, "out.join()"),
-        "\"TypeError,TypeError,true,true,가,TypeError\""
+        "\"true,true,TypeError,TypeError,true,true,가,TypeError\""
     );
 }
 
@@ -4225,6 +4228,7 @@ fn an_xhr_answers_in_the_type_it_was_asked_for() {
             let body: &[u8] = match &asked[..read.min(6)] {
                 b"GET /b" => &[0, 255, 65, 10],
                 b"GET /j" => "{\"v\":\"한\"}".as_bytes(),
+                b"GET /m" => "\u{feff}{\"v\":1}".as_bytes(),
                 _ => b"<p>not json</p>",
             };
             let head = format!(
@@ -4246,6 +4250,7 @@ fn an_xhr_answers_in_the_type_it_was_asked_for() {
          x = get('b', 'arraybuffer').response; out.push(x instanceof ArrayBuffer, [...new Uint8Array(x)].join(' '));
          out.push([...new Uint8Array(get('j', 'arraybuffer').response)].length);
          x = get('b', 'blob').response; out.push(x instanceof Blob, x.size, x.type);
+         out.push(get('m', 'json').response.v, get('m', '').responseText.length, get('m', 'arraybuffer').response.byteLength);
          out.push(get('p', 'document').response.querySelector('p').textContent);
          x = new XMLHttpRequest(); x.onload = () => {{ throw new Error('mine'); }};
          x.addEventListener('load', () => out.push('still')); x.open('GET', 'http://127.0.0.1:{port}/j', false); x.send();
@@ -4254,7 +4259,7 @@ fn an_xhr_answers_in_the_type_it_was_asked_for() {
     assert_eq!(
         run(&mut b, &source),
         "\"한|true|json|InvalidStateError|InvalidStateError||<p>not json</p>|15|\
-         true|0 255 65 10|11|true|4|x/y|not json|still\""
+         true|0 255 65 10|11|true|4|x/y|1|7|10|not json|still\""
     );
     let lines = b.js.take_console_messages();
     assert!(lines[0].text.contains("mine"), "{:?}", lines);

@@ -2,9 +2,13 @@
 //! declaration of the text ends, and which properties a shorthand is short
 //! for.
 
+use super::Value;
+use super::properties::{self, ValueKind};
+
 /// The declarations of a `style` attribute's text, each as it is written. A
 /// `;` in brackets, in quotes or in a `url(…)` ends none (`data:` addresses
-/// have one), and comments are left out.
+/// have one). A comment is left out, or is an empty one where it is all that
+/// keeps two words apart.
 pub fn declaration_texts(text: &str) -> Vec<String> {
     let mut all = Vec::new();
     let mut one = String::new();
@@ -28,7 +32,15 @@ pub fn declaration_texts(text: &str) -> Vec<String> {
             }
             _ if in_address => {}
             '/' if rest.starts_with("/*") => {
-                rest = rest[2..].split_once("*/").map_or("", |(_, after)| after);
+                while let Some(inside) = rest.strip_prefix("/*") {
+                    rest = inside.split_once("*/").map_or("", |(_, after)| after);
+                }
+                let is_apart = |ch: Option<char>| {
+                    ch.is_none_or(|ch| ch.is_whitespace() || matches!(ch, ':' | ';'))
+                };
+                if !is_apart(one.chars().next_back()) && !is_apart(rest.chars().next()) {
+                    one.push_str("/**/");
+                }
                 continue;
             }
             '"' | '\'' => quote = Some(ch),
@@ -61,6 +73,27 @@ pub fn declaration_texts(text: &str) -> Vec<String> {
 pub fn longhands_of<'a>(name: &'a &'a str) -> &'a [&'a str] {
     let of = SHORTHANDS.iter().find(|(shorthand, _)| shorthand == name);
     of.map_or(std::slice::from_ref(name), |(_, longhands)| longhands)
+}
+
+/// Whether `value` is one that the shorthand `name` takes, as far as the
+/// engine knows: a wrong one sets none of what it is short for.
+pub fn is_shorthand_value(name: &str, value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    // (What these are is only known later.)
+    if lower.contains("var(") || lower.contains("env(") {
+        return true;
+    }
+    super::parse_property_value(name, value).is_some_and(|all| {
+        all.iter().all(|one| {
+            match (properties::lookup(&one.name), &one.value) {
+                (Some(ValueKind::Other) | None, _) => true,
+                // (A word that the property doesn't have, kept as it was.)
+                (Some(kind), Value::Keyword(word)) => kind.accepts_keyword(word),
+                (Some(kind), Value::Color(_)) => !matches!(kind, ValueKind::Length(_)),
+                _ => true,
+            }
+        })
+    })
 }
 
 const SHORTHANDS: &[(&str, &[&str])] = &[
@@ -318,11 +351,40 @@ mod tests {
             ("c: ';' \"a\\\";b\"; d: e", "c: ';' \"a\\\";b\"| d: e"),
             ("a: [x;{y;}]; b: 1", "a: [x;{y;}]| b: 1"),
             ("/* a;b */ a: 1 /*", " a: 1 "),
+            (
+                "a/**/: A/*;*//**/B; b:/**/1/*x*/px/**/",
+                "a: A/**/B| b:1/**/px",
+            ),
             ("a: 'x\n; b: 1", "a: 'x\n| b: 1"),
             ("가: url(나;) 다\\", "가: url(나;) 다\\"),
             ("a: ); b: 1", "a: )| b: 1"),
         ] {
             assert_eq!(declaration_texts(text).join("|"), parts, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_shorthand_takes_only_its_values() {
+        for (name, value, takes) in [
+            ("margin", "1px auto", true),
+            ("margin", "inherit", true),
+            ("margin", "calc(1px + 2%)", true),
+            ("margin", "var(--space)", true),
+            ("margin", "nonsense", false),
+            ("margin", "1px !important", false),
+            ("margin-block", "1px auto", true),
+            ("margin-block", "nonsense", false),
+            ("margin-block", "red", false),
+            ("border", "1px solid red", true),
+            ("border", "0", true),
+            ("border", "1px nonsense", false),
+            ("background", "url(a.png) no-repeat", true),
+            ("font", "bold 12px/1.5 serif", true),
+            ("flex", "1 1 0%", true),
+            // (Not read by the engine, so it can't tell.)
+            ("transition", "all 1s", true),
+        ] {
+            assert_eq!(is_shorthand_value(name, value), takes, "{name}: {value}");
         }
     }
 

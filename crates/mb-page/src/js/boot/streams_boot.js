@@ -84,9 +84,14 @@
         while (r.requests.length) apply(shift, r.requests, []).reject(e);
         r.closed.reject(e);
     }
-    function cancelStream(st, reason) {
+    // (Each response that it is the body of is used from then on.)
+    function disturb(st) {
         st.disturbed = true;
-        if (st.onDisturb) st.onDisturb();
+        for (var i = 0; i < st.bodies.length; i++) st.bodies[i].used = true;
+        st.bodies = [];
+    }
+    function cancelStream(st, reason) {
+        disturb(st);
         if (st.state === 'closed') return resolved(undefined);
         if (st.state === 'errored') return rejected(st.storedError);
         st.queue = [];
@@ -98,8 +103,7 @@
         return then(p, function () { return undefined; });
     }
     function readFrom(st) {
-        st.disturbed = true;
-        if (st.onDisturb) st.onDisturb();
+        disturb(st);
         if (st.queue.length) {
             var chunk = apply(shift, st.queue, []);
             if (st.closeRequested && !st.queue.length) closeStream(st);
@@ -206,7 +210,7 @@
             state: 'readable', queue: [], reader: null, disturbed: false, storedError: undefined,
             closeRequested: false, started: false, pulling: false, pullAgain: false,
             highWaterMark: hwm > MAX_HIGH_WATER_MARK ? MAX_HIGH_WATER_MARK : hwm,
-            source: source, pull: source.pull, cancel: source.cancel, controller: null, onDisturb: null,
+            source: source, pull: source.pull, cancel: source.cancel, controller: null, bodies: [],
         };
         var controller = objectCreate(controllerProto);
         st.controller = controller;
@@ -253,7 +257,7 @@
         if (st.reader || st.disturbed) {
             throw new TypeErrorCtor("Failed to construct 'Response': Response body object should not be disturbed or locked");
         }
-        st.onDisturb = function () { body.used = true; };
+        apply(push, st.bodies, [body]);
         body.isLocked = function () { return !!st.reader; };
     };
     // All its text, given to `use`.
@@ -290,7 +294,7 @@
             start: function (c) { c.enqueue(bytes); c.close(); },
         });
         var st = apply(weakGet, streams, [stream]);
-        st.onDisturb = function () { b.used = true; };
+        apply(push, st.bodies, [b]);
         b.isLocked = function () { return !!st.reader; };
         // Already read through `text()` / `json()`: the stream is locked
         // and disturbed, as in browsers.

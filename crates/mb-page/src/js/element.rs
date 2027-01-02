@@ -1537,6 +1537,10 @@ fn style_set(style_attr: &str, prop: &str, value: &str) -> String {
     }
     let name = prop.as_str();
     let all = css::longhands_of(&name);
+    // (A wrong value changes nothing; for a shorthand that is more than one.)
+    if all.len() > 1 && !value.is_empty() && !css::is_shorthand_value(name, value) {
+        return serialize_style_decls(&decls);
+    }
     let covered = |name: &str| {
         css::longhands_of(&name)
             .iter()

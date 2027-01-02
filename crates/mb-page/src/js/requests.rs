@@ -137,7 +137,14 @@ pub(super) fn response_tuple(result: net::FetchResult) -> ResponseTuple {
         .flat_map(|(n, v)| [n.clone(), v.clone()])
         .collect();
     let (text, bytes) = match String::from_utf8(result.response.body) {
-        Ok(text) => (text, None),
+        // (A mark that says it is UTF-8 is no part of the text.)
+        Ok(text) => match text.strip_prefix('\u{feff}') {
+            Some(rest) => (
+                rest.to_string(),
+                Some(text.bytes().map(char::from).collect()),
+            ),
+            None => (text, None),
+        },
         Err(other) => (
             String::from_utf8_lossy(other.as_bytes()).into_owned(),
             Some(other.as_bytes().iter().copied().map(char::from).collect()),
