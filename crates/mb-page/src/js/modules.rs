@@ -41,6 +41,7 @@ use rquickjs::{Ctx, Exception, Module, Object, Result, Value, qjs};
 
 use super::console::{self, ConsoleBuffer, ScriptSources};
 use super::wake::WakeSlot;
+use crate::async_runtime::Line;
 use crate::net;
 
 /// Modules one document may load (compat round 5 공통 규칙).
@@ -83,6 +84,7 @@ pub(crate) struct ModuleHost {
     /// Static imports downloading ahead of the loader asking for them
     /// (compat round 7 4b): absolute URL → the worker's answer.
     inflight: HashMap<String, Download>,
+    line: Line,
     /// URLs loaded or started already (no second prefetch).
     seen: HashSet<String>,
     /// The http(s) modules each one read so far imports (static imports):
@@ -113,6 +115,16 @@ impl ModuleHost {
 
     pub(crate) fn set_wake(&mut self, wake: WakeSlot) {
         self.wake = wake;
+    }
+
+    /// The body of a module script from `url`, which waits for what it imports:
+    /// what imports it back has it here.
+    pub(crate) fn has_entry(&mut self, url: &str, body: &str) {
+        if !matches!(self.prefetched.get(url), Some(Ok(_))) {
+            self.prefetch(url, body.to_string());
+            self.inflight.remove(url);
+            self.seen.insert(url.to_string());
+        }
     }
 
     /// Whether the module `source`, which goes by `name`, can run with nothing
@@ -219,7 +231,7 @@ impl ModuleHost {
             };
             let (sender, receiver) = mpsc::channel();
             let wake = self.wake.clone();
-            crate::async_runtime::handle().spawn_blocking(move || {
+            self.line.run(move || {
                 let _ = sender.send(net::load_module_script(&parsed));
                 wake.ring();
             });

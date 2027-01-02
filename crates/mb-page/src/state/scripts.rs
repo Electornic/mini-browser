@@ -211,9 +211,8 @@ impl BrowserState {
     fn is_script_in(&self, script: &ScriptSource) -> bool {
         let (url, source) = (&script.url, &script.source);
         match script.kind {
-            ScriptKind::ModuleExternal { fetched: true } | ScriptKind::ModuleInline => {
-                self.js.is_module_in(url, source)
-            }
+            ScriptKind::ModuleExternal { fetched: true } => self.js.is_module_in(url, source, true),
+            ScriptKind::ModuleInline => self.js.is_module_in(url, source, false),
             _ => true,
         }
     }

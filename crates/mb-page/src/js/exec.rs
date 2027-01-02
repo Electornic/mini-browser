@@ -294,7 +294,11 @@ impl JsRuntime {
                     return task.body.arrived();
                 }
                 let source = task.body.text().unwrap_or_default();
-                modules.borrow_mut().is_graph_in(&task.label, source)
+                let mut modules = modules.borrow_mut();
+                if task.external && task.body.text().is_some() {
+                    modules.has_entry(&task.label, source);
+                }
+                modules.is_graph_in(&task.label, source)
             };
             if let Some(first) = tasks.iter_mut().position(|task| !is_in(task)) {
                 let later = tasks.split_off(first);

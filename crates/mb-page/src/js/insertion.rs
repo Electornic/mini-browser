@@ -67,6 +67,7 @@ use rquickjs::{Ctx, Result, prelude::Func};
 use super::console::{self, ConsoleBuffer, ScriptSources};
 use super::links::{self, LinkTask, SharedLinkSheets};
 use super::wake::WakeSlot;
+use crate::async_runtime::Line;
 use crate::dom::{Document, NodeId, NodeType};
 use crate::net;
 
@@ -105,8 +106,9 @@ pub(super) enum Body {
 }
 
 impl Body {
-    /// Start downloading `url` with `load` on a worker.
+    /// Start downloading `url` with `load` on a worker of `line`.
     fn fetch(
+        line: &Line,
         url: net::Url,
         tag: &'static str,
         load: fn(&net::Url) -> std::result::Result<String, net::NetworkError>,
@@ -114,7 +116,7 @@ impl Body {
     ) -> Self {
         let shown = super::error_location::display_url(&url.to_string());
         let (sender, receiver) = mpsc::channel();
-        crate::async_runtime::handle().spawn_blocking(move || {
+        line.run(move || {
             let _ = sender.send(load(&url));
             wake.ring();
         });
@@ -185,6 +187,7 @@ impl Body {
 #[derive(Default)]
 pub(super) struct DynamicScripts {
     tasks: VecDeque<ScriptTask>,
+    line: Line,
     next_inline: usize,
     started: usize,
     cap_reported: bool,
@@ -334,6 +337,7 @@ fn prepare(ctx: &Ctx<'_>, env: &Env, id: NodeId) -> i32 {
                 let url = super::util::resolve_against_document(&document_url, src.trim());
                 let body = match net::Url::parse(&url) {
                     Ok(parsed) if !src.trim().is_empty() => Body::fetch(
+                        &env.dynamic.borrow().line,
                         parsed,
                         "[module]",
                         net::load_module_script,
@@ -368,7 +372,8 @@ fn prepare(ctx: &Ctx<'_>, env: &Env, id: NodeId) -> i32 {
     let (label, body) = match crate::state::data_script_body(&src) {
         Some(body) => (next_dynamic_label(env), Body::Ready(body)),
         None => {
-            let body = fetch_script(&document_url, &src, env.wake.clone());
+            let line = &env.dynamic.borrow().line;
+            let body = fetch_script(line, &document_url, &src, env.wake.clone());
             (src, body)
         }
     };
@@ -425,14 +430,14 @@ fn next_dynamic_label(env: &Env) -> String {
 /// never gets here, `prepare` reads it);
 /// a failed or non-200 fetch is `None` when the task waits for it. The
 /// same cache as every other subresource.
-fn fetch_script(document_url: &str, src: &str, wake: WakeSlot) -> Body {
+fn fetch_script(line: &Line, document_url: &str, src: &str, wake: WakeSlot) -> Body {
     let src = src.trim();
     if src.is_empty() {
         return Body::Ready(None);
     }
     let url = super::util::resolve_against_document(document_url, src);
     match net::Url::parse(&url) {
-        Ok(url) => Body::fetch(url, "[script]", net::load_script, wake),
+        Ok(url) => Body::fetch(line, url, "[script]", net::load_script, wake),
         Err(_) => Body::Ready(None),
     }
 }
@@ -483,7 +488,10 @@ fn prepare_link(env: &Env, id: NodeId) -> i32 {
     // http(s) only, like a script (`net::load_css`: a non-200 answer or one
     // that isn't `text/css` is no sheet).
     let css = match net::Url::parse(&url) {
-        Ok(url) => Body::fetch(url, "[css]", net::load_css, env.wake.clone()),
+        Ok(url) => {
+            let line = &env.links.borrow().line;
+            Body::fetch(line, url, "[css]", net::load_css, env.wake.clone())
+        }
         Err(_) => Body::Ready(None),
     };
     env.links.borrow_mut().push_task(LinkTask {

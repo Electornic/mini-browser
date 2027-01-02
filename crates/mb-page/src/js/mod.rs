@@ -973,9 +973,14 @@ impl JsRuntime {
         self.dynamic_scripts.borrow().has_tasks() || self.link_sheets.borrow().has_tasks()
     }
 
-    /// [`modules::ModuleHost::is_graph_in`].
-    pub(crate) fn is_module_in(&self, name: &str, source: &str) -> bool {
-        self.modules.borrow_mut().is_graph_in(name, source)
+    /// [`modules::ModuleHost::is_graph_in`], of one that came from `name` or
+    /// of an inline one.
+    pub(crate) fn is_module_in(&self, name: &str, source: &str, is_external: bool) -> bool {
+        let mut modules = self.modules.borrow_mut();
+        if is_external {
+            modules.has_entry(name, source);
+        }
+        modules.is_graph_in(name, source)
     }
 
     pub fn has_pending_work(&self) -> bool {

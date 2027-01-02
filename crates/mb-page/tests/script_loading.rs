@@ -1978,6 +1978,46 @@ fn a_window_does_not_stand_still_for_what_a_module_imports() {
 }
 
 #[test]
+fn modules_that_import_each_other_come_once() {
+    let (port, seen, _release) = serve_gated(
+        &[
+            ("/a.js", JS, "import './b.js'; log.push('a');"),
+            (
+                "/b.js",
+                JS,
+                "import './a.js'; import './c.js'; log.push('b');",
+            ),
+            (
+                "/c.js",
+                JS,
+                "import './c.js'; import './b.js'; log.push('c');",
+            ),
+            (
+                "/page.html",
+                HTML,
+                "<html><body><script>var log = [];\
+                 document.addEventListener('DOMContentLoaded', function () {\
+                   var s = document.createElement('script'); s.type = 'module'; s.src = '/c.js?2';\
+                   s.onload = function () { log.push('onload'); };\
+                   document.body.appendChild(s); });</script>\
+                 <script type=module src=/a.js></script></body></html>",
+            ),
+            (
+                "/c.js?2",
+                JS,
+                "import '/c.js?2'; import './a.js'; log.push('c2');",
+            ),
+        ],
+        "/none",
+    );
+    let mut browser = window_navigated(port, "/page.html");
+    frames_until(&mut browser, |b| log_of(b).contains("onload"));
+    assert_eq!(log_of(&mut browser), "\"c b a c2 onload\"");
+    let count = ["/a.js", "/b.js", "/c.js", "/c.js?2"].map(|path| fetches(&seen, path));
+    assert_eq!(count, [1, 1, 1, 1]);
+}
+
+#[test]
 fn a_module_does_not_wait_for_an_import_in_a_comment() {
     let (port, seen, _release) = serve_gated(
         &[

@@ -25,6 +25,7 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use super::insertion::Body;
+use crate::async_runtime::Line;
 use crate::dom::{Document, NodeId, NodeType};
 
 /// Link fetches a page's scripts may start per document (compat round 5
@@ -73,6 +74,7 @@ pub(crate) struct LinkSheets {
     /// parsing ends.
     document_links: Vec<(u32, bool)>,
     tasks: VecDeque<LinkTask>,
+    pub(super) line: Line,
     started: usize,
     cap_reported: bool,
     /// `<style>` sheets' CSSOM rule lists (compat round 7 2f —
