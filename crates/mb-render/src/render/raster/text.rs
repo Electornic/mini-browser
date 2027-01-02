@@ -12,6 +12,7 @@
 //     fonts
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use cosmic_text::{Buffer, FontSystem, LayoutGlyph, Metrics, PhysicalGlyph, SwashContent};
@@ -23,9 +24,9 @@ use crate::font_system::{fonts_key, hold, one_paragraph};
 use crate::layout::Rect;
 
 use super::super::{Affine, TextCommand};
-use super::Scissor;
 use super::blend::{blend_pixel_bytes, paint_through};
 use super::shapes::fill_solid_rect;
+use super::{Scissor, device_rect};
 
 /// The height of a shaped glyph row, in font sizes. cosmic-text centres the
 /// glyphs in it, and `TextCommand::y` is its top.
@@ -80,14 +81,51 @@ struct MeasureKey {
 // shape pass we'd otherwise be doing anyway.
 const MEASURE_CACHE_MAX: usize = 16_384;
 
-/// What is kept of a text, with the fonts it wants: those are asked for again
+/// The most bytes each of these caches keeps: a few texts of a megabyte are
+/// few, too.
+const KEPT_BYTES: usize = 32 * 1024 * 1024;
+
+/// What is kept of texts, with the fonts each wants: those are asked for again
 /// each time it is used.
-type Kept<K, V> = Mutex<HashMap<K, (V, Wants)>>;
+struct Texts<K, V> {
+    map: HashMap<K, (V, Wants)>,
+    bytes: usize,
+}
+
+type Kept<K, V> = Mutex<Texts<K, V>>;
+
+impl<K: std::hash::Hash + Eq, V: Clone> Texts<K, V> {
+    fn slot(capacity: usize) -> Kept<K, V> {
+        Mutex::new(Self {
+            map: HashMap::with_capacity(capacity),
+            bytes: 0,
+        })
+    }
+
+    fn get(&self, key: &K) -> Option<(V, Wants)> {
+        self.map.get(key).cloned()
+    }
+
+    /// Keeps `value`, `bytes` large with its text. One that is too large goes
+    /// when the next comes.
+    fn insert(&mut self, key: K, value: (V, Wants), bytes: usize, most: usize) {
+        if self.map.len() >= most || self.bytes + bytes > KEPT_BYTES {
+            self.clear();
+        }
+        self.bytes += bytes;
+        self.map.insert(key, value);
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.bytes = 0;
+    }
+}
 
 static MEASURE_CACHE: OnceLock<Kept<MeasureKey, (f32, u32)>> = OnceLock::new();
 
 fn measure_cache() -> &'static Kept<MeasureKey, (f32, u32)> {
-    MEASURE_CACHE.get_or_init(|| Mutex::new(HashMap::with_capacity(1024)))
+    MEASURE_CACHE.get_or_init(|| Texts::slot(1024))
 }
 
 /// Drop every cached measurement and shaped run.
@@ -187,7 +225,15 @@ pub fn measure_text_wrap_with_family(
 /// way to it (a flex line's) can lose that bit: the text still fits. The
 /// same everywhere, so layout counts the rows that paint draws.
 fn wrap_limit(width: f32) -> f32 {
-    width + 0.01
+    width + WRAP_SLACK
+}
+
+const WRAP_SLACK: f32 = 0.01;
+
+/// The width to break text at that is painted `scale` times as large as it was
+/// laid out, in a box `width` wide: its rows are the same ones.
+pub(crate) fn scaled_wrap_width(width: f32, scale: f32) -> f32 {
+    wrap_limit(width) * scale
 }
 
 fn measure_with_cosmic(
@@ -215,7 +261,7 @@ fn measure_with_cosmic(
         && let Some((result, wants)) = map.get(&key)
     {
         wants.say();
-        return Some(*result);
+        return Some(result);
     }
 
     let slot = crate::font_system::shared_font_system()?;
@@ -247,10 +293,8 @@ fn measure_with_cosmic(
     let wants = runs.wants();
     wants.say();
     if let Ok(mut map) = measure_cache().lock() {
-        if map.len() >= MEASURE_CACHE_MAX {
-            map.clear();
-        }
-        map.insert(key, (result, wants));
+        let bytes = text.len();
+        map.insert(key, (result, wants), bytes, MEASURE_CACHE_MAX);
     }
     Some(result)
 }
@@ -294,7 +338,7 @@ pub fn wrap_line_starts(
         && let Some((starts, wants)) = map.get(&key)
     {
         wants.say();
-        return Some(starts.clone());
+        return Some(starts);
     }
     let slot = crate::font_system::shared_font_system()?;
     let mut fs = hold(slot);
@@ -362,10 +406,8 @@ pub fn wrap_line_starts(
     drop(fs);
     wants.say();
     if let Ok(mut map) = wrap_cache().lock() {
-        if map.len() >= MEASURE_CACHE_MAX {
-            map.clear();
-        }
-        map.insert(key, (starts.clone(), wants));
+        let bytes = text.len() + size_of_val(&*starts);
+        map.insert(key, (starts.clone(), wants), bytes, MEASURE_CACHE_MAX);
     }
     Some(starts)
 }
@@ -658,7 +700,7 @@ struct WrapKey {
 static WRAP_CACHE: OnceLock<Kept<WrapKey, Vec<usize>>> = OnceLock::new();
 
 fn wrap_cache() -> &'static Kept<WrapKey, Vec<usize>> {
-    WRAP_CACHE.get_or_init(|| Mutex::new(HashMap::with_capacity(256)))
+    WRAP_CACHE.get_or_init(|| Texts::slot(256))
 }
 
 /// The largest font size (device px) we rasterize. Glyphs are rendered as
@@ -689,15 +731,13 @@ pub(super) fn draw_text(
 
 fn draw_text_aligned(pixmap: &mut Pixmap, text: &TextCommand, scissor: Scissor) {
     // When no shared FontSystem is installed (tests, or before
-    // `state::install_fonts` has run), `shape_and_images` returns `None` and
+    // `state::install_fonts` has run), `each_glyph` returns `None` and
     // we hand off to the 7x7 bitmap fallback so the test surface stays
     // deterministic without loading any host font.
-    let Some(physicals_and_images) = shape_and_images(text) else {
-        draw_text_bitmap(pixmap, text, scissor);
-        return;
-    };
-    for (physical, image) in &physicals_and_images {
-        match image.content {
+    let drawn = each_glyph(
+        text,
+        |area| scissor.narrow(area).is_some(),
+        |physical, image| match image.content {
             SwashContent::Mask => {
                 blit_swash_mask(pixmap, image, physical, text.color, scissor);
             }
@@ -708,7 +748,10 @@ fn draw_text_aligned(pixmap: &mut Pixmap, text: &TextCommand, scissor: Scissor) 
             // blend; cosmic-text's default Metrics shaping pipeline does
             // not emit them so this branch is currently unreachable.
             SwashContent::SubpixelMask => {}
-        }
+        },
+    );
+    if drawn.is_none() {
+        draw_text_bitmap(pixmap, text, scissor);
     }
 }
 
@@ -722,87 +765,120 @@ fn draw_text_through(pixmap: &mut Pixmap, text: &TextCommand, transform: Affine,
     // No bitmap fallback under transform: the 7x7 toy font has no notion of
     // rotation, so when no shared FontSystem is installed (test paths) we
     // simply skip the run rather than paint glyphs at the wrong orientation.
-    let Some(physicals_and_images) = shape_and_images(text) else {
-        return;
-    };
     let Some(inverse) = transform.inverse() else {
         return;
     };
-    for (physical, image) in &physicals_and_images {
-        // Color glyphs (emoji) under transform are uncommon and would need a
-        // bespoke premultiplied source-over inverse-mapped blend; defer them
-        // by skipping rather than painting wrong colours.
-        if !matches!(image.content, SwashContent::Mask) {
-            continue;
-        }
-        let img_w = image.placement.width as usize;
-        let img_h = image.placement.height as usize;
-        let dx0 = (physical.x + image.placement.left) as f32;
-        let dy0 = (physical.y - image.placement.top) as f32;
-        let glyph_bounds = Rect {
-            x: dx0,
-            y: dy0,
-            width: img_w as f32,
-            height: img_h as f32,
-        };
-        let color = text.color;
-        let data = &image.data;
-        paint_through(
-            pixmap,
-            glyph_bounds,
-            transform,
-            inverse,
-            scissor,
-            |lx, ly| {
+    let color = text.color;
+    each_glyph(
+        text,
+        |area| scissor.narrow(device_rect(area, transform)).is_some(),
+        |physical, image| {
+            let img_w = image.placement.width as usize;
+            let img_h = image.placement.height as usize;
+            let dx0 = (physical.x + image.placement.left) as f32;
+            let dy0 = (physical.y - image.placement.top) as f32;
+            let glyph_bounds = Rect {
+                x: dx0,
+                y: dy0,
+                width: img_w as f32,
+                height: img_h as f32,
+            };
+            // (A picture, an emoji, has colours of its own.)
+            let pixels: Vec<Color> = match image.content {
+                SwashContent::Mask => Vec::new(),
+                SwashContent::Color => color_glyph_pixels(image).collect(),
+                SwashContent::SubpixelMask => return,
+            };
+            let at = |lx: f32, ly: f32| {
                 let gx = (lx - dx0).floor() as i32;
                 let gy = (ly - dy0).floor() as i32;
                 if gx < 0 || gy < 0 || gx as usize >= img_w || gy as usize >= img_h {
                     return None;
                 }
-                let alpha = data[gy as usize * img_w + gx as usize];
-                if alpha == 0 {
-                    return None;
-                }
-                let coverage = (alpha as u32 * color.a as u32) / 255;
-                if coverage == 0 {
-                    return None;
-                }
-                Some(Color {
-                    r: color.r,
-                    g: color.g,
-                    b: color.b,
-                    a: coverage as u8,
-                })
-            },
-        );
-    }
+                let at = gy as usize * img_w + gx as usize;
+                let painted = match image.content {
+                    SwashContent::Color => *pixels.get(at)?,
+                    _ => Color {
+                        a: (u32::from(*image.data.get(at)?) * u32::from(color.a) / 255) as u8,
+                        ..color
+                    },
+                };
+                (painted.a > 0).then_some(painted)
+            };
+            paint_through(pixmap, glyph_bounds, transform, inverse, scissor, at);
+        },
+    );
 }
 
-// Shape `text.text` through cosmic-text and resolve every glyph to its swash
-// image, returning `(physical_glyph, image)` pairs ready to blit. Both the
-// FontSystem and SwashCache live in shared `Mutex` slots — we acquire each
-// lock for the smallest possible scope. Returning `None` signals the caller
-// to fall back to the bitmap path (e.g. the shared slots have not been
-// initialised yet). Empty placements (whitespace,
-// non-printing glyphs) are dropped here so the paint loop only iterates real
-// pixel-bearing glyphs.
-fn shape_and_images(text: &TextCommand) -> Option<Vec<(PhysicalGlyph, cosmic_text::SwashImage)>> {
+/// Glyphs larger than this (px) are drawn anew each time: one alone is a
+/// picture of up to megabytes, and there are never many in sight.
+const MAX_KEPT_GLYPH: f32 = 256.0;
+
+/// The most bytes of glyph pictures kept for all texts together. (Looked at
+/// every [`GLYPHS_BETWEEN_LOOKS`] new ones, each at most a quarter of a
+/// megabyte or so.)
+const MAX_GLYPH_BYTES: usize = 64 * 1024 * 1024;
+const GLYPHS_BETWEEN_LOOKS: usize = 128;
+
+/// Starts the kept glyph pictures anew when they are too many bytes.
+fn bound_glyphs(swash: &mut cosmic_text::SwashCache) {
+    static LOOKED_AT: AtomicUsize = AtomicUsize::new(0);
+    let (kept, looked_at) = (swash.image_cache.len(), LOOKED_AT.load(Ordering::Relaxed));
+    // (Fewer than then: they are another font set's.)
+    if (looked_at..looked_at + GLYPHS_BETWEEN_LOOKS).contains(&kept) {
+        return;
+    }
+    let images = swash.image_cache.values().flatten();
+    if images.map(|image| image.data.len()).sum::<usize>() > MAX_GLYPH_BYTES {
+        swash.image_cache.clear();
+    }
+    LOOKED_AT.store(swash.image_cache.len(), Ordering::Relaxed);
+}
+
+/// Shapes `text` through cosmic-text and hands `draw` the picture of each
+/// glyph that may be in sight, one after the other: `in_sight` is asked with
+/// an area its picture is within. `None`, drawing nothing, without the shared
+/// font system (the caller falls back to the bitmap path). Glyphs without a
+/// picture (white space) are left out.
+fn each_glyph(
+    text: &TextCommand,
+    in_sight: impl Fn(Rect) -> bool,
+    mut draw: impl FnMut(&PhysicalGlyph, &cosmic_text::SwashImage),
+) -> Option<()> {
     let fs_slot = crate::font_system::shared_font_system()?;
     let swash_slot = crate::font_system::shared_swash_cache()?;
     let mut fs = hold(fs_slot);
     let mut swash = hold(swash_slot);
-
-    let physicals = shape_to_physicals(&mut fs, text);
-    let mut out = Vec::with_capacity(physicals.len());
-    for physical in physicals {
-        if let Some(image) = swash.get_image(&mut fs, physical.cache_key).clone()
+    let size = painted_font_size(text.font_size);
+    // (How far a glyph reaches out of its own width and line: accents on
+    // accents, swashes. Generous.)
+    let reach = 4.0 * size;
+    for (physical, width) in shape_to_physicals(&mut fs, text) {
+        let area = Rect {
+            x: physical.x as f32 - reach,
+            y: physical.y as f32 - reach,
+            width: width + 2.0 * reach,
+            height: 2.0 * reach,
+        };
+        if !in_sight(area) {
+            continue;
+        }
+        let large;
+        let image = if size > MAX_KEPT_GLYPH {
+            large = swash.get_image_uncached(&mut fs, physical.cache_key);
+            large.as_ref()
+        } else {
+            bound_glyphs(&mut swash);
+            swash.get_image(&mut fs, physical.cache_key).as_ref()
+        };
+        if let Some(image) = image
             && image.placement.width != 0
             && image.placement.height != 0
         {
-            out.push((physical, image));
+            draw(&physical, image);
         }
     }
-    Some(out)
+    Some(())
 }
 
 // ----- shape cache (compat round 7 4a) ------------------------------------
@@ -826,10 +902,11 @@ const SHAPE_CACHE_MAX: usize = 8_192;
 static SHAPE_CACHE: OnceLock<Kept<MeasureKey, ShapedRun>> = OnceLock::new();
 
 fn shape_cache() -> &'static Kept<MeasureKey, ShapedRun> {
-    SHAPE_CACHE.get_or_init(|| Mutex::new(HashMap::with_capacity(1024)))
+    SHAPE_CACHE.get_or_init(|| Texts::slot(1024))
 }
 
-fn shape_to_physicals(fs: &mut FontSystem, text: &TextCommand) -> Vec<PhysicalGlyph> {
+/// The glyphs of `text` where it is drawn, each with its width.
+fn shape_to_physicals(fs: &mut FontSystem, text: &TextCommand) -> Vec<(PhysicalGlyph, f32)> {
     let key = MeasureKey {
         fonts: fonts_key(),
         text: text.text.clone(),
@@ -838,18 +915,13 @@ fn shape_to_physicals(fs: &mut FontSystem, text: &TextCommand) -> Vec<PhysicalGl
         family: text.font_family.clone(),
         weight: text.font_weight,
     };
-    let cached = shape_cache()
-        .lock()
-        .ok()
-        .and_then(|map| map.get(&key).cloned());
+    let cached = shape_cache().lock().ok().and_then(|map| map.get(&key));
     let (run, wants) = cached.unwrap_or_else(|| {
         let (run, wants) = shape_run(fs, text);
         let shaped = (ShapedRun::new(run), wants);
         if let Ok(mut map) = shape_cache().lock() {
-            if map.len() >= SHAPE_CACHE_MAX {
-                map.clear();
-            }
-            map.insert(key, shaped.clone());
+            let bytes = text.text.len() + size_of_val(&**shaped.0);
+            map.insert(key, shaped.clone(), bytes, SHAPE_CACHE_MAX);
         }
         shaped
     });
@@ -869,7 +941,7 @@ fn shape_to_physicals(fs: &mut FontSystem, text: &TextCommand) -> Vec<PhysicalGl
             // the run to absolute screen coordinates with the baseline
             // aligned where `draw_text_bitmap` would have placed it.
             let baseline = text.y + line_y + *row as f32 * row_shift;
-            glyph.physical((text.x, baseline), 1.0)
+            (glyph.physical((text.x, baseline), 1.0), glyph.w)
         })
         .collect()
 }
@@ -1217,5 +1289,29 @@ pub(crate) fn glyph_pattern(ch: char) -> [&'static str; 7] {
         _ => [
             "#####", "#   #", "   # ", "  #  ", "  #  ", "     ", "  #  ",
         ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_kept_of_texts_is_bounded_by_bytes_too() {
+        let slot = Texts::slot(0);
+        let mut texts = slot.lock().unwrap();
+        let most = 1000;
+        for n in 0..100_u32 {
+            texts.insert(n, (n, Wants::default()), KEPT_BYTES / 10, most);
+            assert!(texts.bytes <= KEPT_BYTES);
+        }
+        assert!(texts.map.len() <= 10 && texts.get(&99).is_some());
+        // One that is too large alone is there until the next one.
+        texts.insert(100, (100, Wants::default()), 2 * KEPT_BYTES, most);
+        assert!(texts.map.len() == 1 && texts.get(&100).is_some());
+        for n in 0..5000 {
+            texts.insert(n, (n, Wants::default()), 1, most);
+        }
+        assert!(texts.map.len() <= most && texts.get(&4999).is_some());
     }
 }

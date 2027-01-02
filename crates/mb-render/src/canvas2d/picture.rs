@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -98,7 +98,7 @@ impl Staged {
 
 /// The part of a source a call shows, halved until it is drawn at more than
 /// half its size (bilinear sampling skips pixels below that).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Cut {
     /// Raster pixels: left, top, width, height.
     area: [u32; 4],
@@ -112,9 +112,19 @@ const STAGED_PIXELS: usize = 16 * 1024 * 1024;
 /// many times a frame.
 #[derive(Debug, Default)]
 pub(super) struct StagedPictures {
-    /// The longest unused first.
-    entries: VecDeque<(Pixels, Cut, Rc<Pixmap>)>,
+    /// By the picture's address, which is its own while an entry holds it.
+    entries: HashMap<(usize, Cut), StagedPicture>,
+    /// When each was last used: the longest unused first.
+    uses: BTreeMap<u64, (usize, Cut)>,
+    last_use: u64,
     pixels: usize,
+}
+
+#[derive(Debug)]
+struct StagedPicture {
+    _of: Pixels,
+    pixmap: Rc<Pixmap>,
+    used: u64,
 }
 
 impl StagedPictures {
@@ -131,14 +141,13 @@ impl StagedPictures {
             }
             SourcePixels::Picture(pixels) if cut == whole => Some(Staged::Picture(pixels.clone())),
             SourcePixels::Picture(pixels) => {
-                let found = self
-                    .entries
-                    .iter()
-                    .position(|(of, at, _)| *at == cut && of.is(pixels));
-                if let Some(entry) = found.and_then(|at| self.entries.remove(at)) {
-                    let pixmap = entry.2.clone();
-                    self.entries.push_back(entry);
-                    return Some(Staged::Own(pixmap));
+                let key = (pixels.address(), cut);
+                if let Some(entry) = self.entries.get_mut(&key) {
+                    self.last_use += 1;
+                    self.uses.remove(&entry.used);
+                    self.uses.insert(self.last_use, key);
+                    entry.used = self.last_use;
+                    return Some(Staged::Own(entry.pixmap.clone()));
                 }
                 let pixmap = Rc::new(cut_out((**pixels).as_ref(), cut)?);
                 self.keep(pixels.clone(), cut, pixmap.clone());
@@ -148,14 +157,25 @@ impl StagedPictures {
     }
 
     fn keep(&mut self, of: Pixels, cut: Cut, pixmap: Rc<Pixmap>) {
-        let count = |pixmap: &Pixmap| pixmap.width() as usize * pixmap.height() as usize;
+        // (A tiny one takes more room than its pixels.)
+        let count = |pixmap: &Pixmap| (pixmap.width() as usize * pixmap.height() as usize).max(64);
         self.pixels += count(&pixmap);
-        self.entries.push_back((of, cut, pixmap));
+        self.last_use += 1;
+        let (key, used) = ((of.address(), cut), self.last_use);
+        self.uses.insert(used, key);
+        let entry = StagedPicture {
+            _of: of,
+            pixmap,
+            used,
+        };
+        self.entries.insert(key, entry);
         while self.pixels > STAGED_PIXELS {
-            let Some((_, _, old)) = self.entries.pop_front() else {
+            let Some((_, old)) = self.uses.pop_first() else {
                 break;
             };
-            self.pixels -= count(&old);
+            if let Some(old) = self.entries.remove(&old) {
+                self.pixels -= count(&old.pixmap);
+            }
         }
     }
 }

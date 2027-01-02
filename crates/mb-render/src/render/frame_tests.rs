@@ -22,7 +22,7 @@ fn display_list(body: &str, css_source: &str) -> Vec<DisplayCommand> {
     let images = std::collections::HashMap::new();
     let (clips, scrolls) = layout::compute_clips_and_scrolls(&layout);
     let ctx = render::PaintContext::empty(&images);
-    render::build_display_list_with_hidden(&layout, &ctx, &clips, &scrolls).0
+    render::build_display_list_with_hidden(&layout, &ctx, &clips, &scrolls, &Default::default()).0
 }
 
 fn slots(commands: &[DisplayCommand]) -> Vec<FrameSlot> {

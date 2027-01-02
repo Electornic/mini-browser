@@ -2722,3 +2722,36 @@ fn an_absolute_box_laid_out_for_its_containing_block_follows_it() {
         );
     }
 }
+
+#[test]
+fn the_line_of_a_link_is_painted_with_its_text() {
+    let painted = |css: &str| {
+        let css = format!(
+            "body {{ margin: 0 }} a {{ font-size: 20px }} {css}
+             .over {{ position: fixed; inset: 0; background: red }}"
+        );
+        let html = "<body><p><a href=/a>link</a></p><div class=over></div></body>";
+        let view = page_view(html, &css);
+        let mut solid = Vec::new();
+        render::walk_commands(&view.commands, &mut |command| {
+            if let DisplayCommand::SolidRect(color, rect) = command {
+                solid.push((*color, rect.height));
+            }
+        });
+        solid
+    };
+    let is_line = |(color, height): &(css::Color, f32)| color.b > 200 && *height == 1.0;
+    // What is over the link is over its line too.
+    let all = painted("");
+    assert!(
+        all.len() == 2 && is_line(&all[0]) && !is_line(&all[1]),
+        "{all:?}"
+    );
+    assert_eq!(painted("a { opacity: 0.5 }")[0].0.a, 127);
+    assert!(
+        !painted("p { opacity: 0 }")
+            .iter()
+            .any(|c| is_line(c) && c.0.a > 0)
+    );
+    assert!(!painted("a { text-decoration: none }").iter().any(is_line));
+}

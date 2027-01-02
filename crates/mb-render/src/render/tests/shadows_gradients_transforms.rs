@@ -586,3 +586,30 @@ fn box_shadow_hole_follows_rounded_corners() {
     // spread shadow shows there.
     assert_eq!(pixels[5 * 32 + 5], 0x00FF0000);
 }
+
+#[test]
+fn a_box_that_is_scaled_has_corners_as_large_and_where_it_has_them() {
+    let corners = |css: &str| {
+        let css = format!(
+            "div {{ width: 40px; height: 40px; border-radius: 8px 2px 4px 0; background: red;
+             transform: {css} }}"
+        );
+        match display_list("<div></div>", &css).as_slice() {
+            [DisplayCommand::RoundedRect(_, _, r)] => [r.tl, r.tr, r.br, r.bl],
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(corners("scale(2)"), [16.0, 4.0, 8.0, 0.0]);
+    assert_eq!(corners("scaleX(-1)"), [2.0, 8.0, 0.0, 4.0]);
+    assert_eq!(corners("scaleY(-1)"), [0.0, 4.0, 2.0, 8.0]);
+    // A mirrored frame has its sides on the other side.
+    let frame =
+        "div { width: 40px; height: 40px; border: 1px solid red; border-left: 6px solid blue;
+        border-radius: 8px; transform: scaleX(-1) }";
+    let commands = display_list("<div></div>", frame);
+    let [DisplayCommand::RoundedBorder(border)] = commands.as_slice() else {
+        panic!("{commands:?}");
+    };
+    assert_eq!(border.widths, [1.0, 6.0, 1.0, 1.0]);
+    assert_eq!(border.colors[1].b, 255);
+}

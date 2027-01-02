@@ -64,6 +64,21 @@ impl ClipMask {
         clip
     }
 
+    /// What `clip` lets through is forgotten: nothing is drawn through it.
+    pub(super) fn shut(clip: &mut Option<Rc<Self>>) {
+        if let Some(clip) = clip {
+            *clip = Rc::new(Self {
+                mask: None,
+                pixels: 0,
+                held: clip.held.clone(),
+            });
+        }
+    }
+
+    pub(super) fn holds_pixels(&self) -> bool {
+        self.pixels > 0
+    }
+
     pub(super) fn mask(&self) -> Option<&Mask> {
         self.mask.as_ref()
     }

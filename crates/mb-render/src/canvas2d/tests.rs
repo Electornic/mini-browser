@@ -152,6 +152,66 @@ fn scratch_canvases_outside_the_document_give_way_the_longest_unused_first() {
     assert!(!store.take_first_refusal());
 }
 
+/// Canvases that a page made, clipped and forgot hold no clip that another
+/// one needs.
+#[test]
+fn clips_of_canvases_outside_the_document_give_way() {
+    let mut document = Document::new();
+    let mut store = CanvasStore::default();
+    let path = |size: f64| {
+        let mut path = CanvasPath::default();
+        path.rect(&Matrix::IDENTITY, (0.0, 0.0), (size, size));
+        path
+    };
+    let many = 2 * MAX_CLIP_PIXELS / MAX_CANVAS_PIXELS;
+    let shown = document.create_element("canvas", Default::default());
+    document.append_root(shown);
+    let mut all = vec![shown];
+    for _ in 0..many {
+        all.push(document.create_element("canvas", Default::default()));
+    }
+    for &id in &all {
+        store.open(id, (4096, 4096), false);
+        store.make_room(&document, id);
+        store.make_clip_room(&document, id);
+        let canvas = store.surface(id).unwrap();
+        canvas.save();
+        canvas.clip(&path(10.0), false);
+        canvas.fill_rect(0.0, 0.0, 20.0, 20.0);
+        assert_eq!(pixel(canvas, 5, 5), [0, 0, 0, 255]);
+        assert_eq!(pixel(canvas, 15, 5), [0; 4]);
+    }
+    // Nothing is drawn through one that gave way, until it is taken back.
+    store.make_room(&document, all[1]);
+    let canvas = store.surface(all[1]).unwrap();
+    canvas.fill_rect(0.0, 0.0, 20.0, 20.0);
+    assert_eq!(pixel(canvas, 5, 5), [0; 4]);
+    canvas.restore();
+    canvas.fill_rect(0.0, 0.0, 20.0, 20.0);
+    assert_eq!(pixel(canvas, 15, 5), [0, 0, 0, 255]);
+    // The one on the page keeps its own.
+    let canvas = store.surface(shown).unwrap();
+    canvas.clear_rect(0.0, 0.0, 20.0, 20.0);
+    canvas.fill_rect(0.0, 0.0, 20.0, 20.0);
+    assert_eq!(pixel(canvas, 5, 5), [0, 0, 0, 255]);
+    assert_eq!(pixel(canvas, 15, 5), [0; 4]);
+}
+
+#[test]
+fn many_pieces_of_a_picture_are_found_again_at_once() {
+    let sheet = picture(512, 512, |x, y| (x * y) as u32);
+    let mut store = store(16, 16);
+    let started = std::time::Instant::now();
+    for _ in 0..2 {
+        for n in 0..60_000_u32 {
+            let (x, y) = (f64::from(n % 500), f64::from(n / 500));
+            store.draw_image(node(), &sheet, [x, y, 2.0, 2.0], [0.0, 0.0, 2.0, 2.0]);
+        }
+    }
+    let took = started.elapsed();
+    assert!(took.as_secs() < 12, "{took:?}");
+}
+
 #[test]
 fn nested_clips_past_the_budget_let_nothing_through() {
     let mut store = store(4096, 4096);

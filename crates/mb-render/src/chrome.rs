@@ -32,6 +32,8 @@ pub const ADDRESS_BOX_Y: f32 = NAV_BUTTON_Y;
 pub const ADDRESS_BOX_HEIGHT: f32 = 36.0;
 const ADDRESS_RADIUS: f32 = 10.0;
 pub const ADDRESS_TEXT_X: f32 = ADDRESS_BOX_X + 12.0;
+/// Between the end of the address's text and the field's edge.
+const ADDRESS_TEXT_PAD: f32 = 12.0;
 pub const ADDRESS_FONT_SIZE: f32 = 14.0;
 pub const ADDRESS_TEXT_Y: f32 =
     ADDRESS_BOX_Y + (ADDRESS_BOX_HEIGHT - ADDRESS_FONT_SIZE * 1.2) / 2.0;
@@ -284,6 +286,27 @@ pub fn chrome_commands(chrome: ChromeState<'_>) -> Vec<render::DisplayCommand> {
         border_color,
         field_color,
     ));
+    // What the field shows of an address: all of it when it fits, else its
+    // start — its end, where the caret is, while it is typed in.
+    let right = address_box.x + address_box.width - ADDRESS_TEXT_PAD;
+    let inside = layout::Rect {
+        x: address_text_x - 2.0,
+        width: (right - address_text_x + 2.0).max(0.0),
+        ..address_box
+    };
+    let typed_in = chrome.address_bar_focused && !chrome.address_bar_selected;
+    let caret_offset = if typed_in && !input_empty {
+        palette::text_width(&address_display, ADDRESS_FONT_SIZE, true, 400)
+    } else {
+        0.0
+    };
+    let address_text_x = address_text_x
+        + if typed_in {
+            (right - 1.0 - address_text_x - caret_offset).min(0.0)
+        } else {
+            0.0
+        };
+    let mut field = Vec::new();
     // At rest a non-https page shows its scheme as a chip and the rest of
     // the address after it; editing shows the raw text the person types.
     let chip = (!editing && !chrome.is_https && !input_empty)
@@ -298,13 +321,13 @@ pub fn chrome_commands(chrome: ChromeState<'_>) -> Vec<render::DisplayCommand> {
             width: chip_width,
             height: SCHEME_CHIP_HEIGHT,
         };
-        commands.extend(framed_rect(
+        field.extend(framed_rect(
             chip_rect,
             6.0,
             palette::line(),
             palette::page(),
         ));
-        commands.push(label(
+        field.push(label(
             scheme,
             chip_rect.x + SCHEME_CHIP_PAD,
             palette::centered_text_y(chip_rect.y, chip_rect.height, SCHEME_CHIP_FONT),
@@ -313,7 +336,7 @@ pub fn chrome_commands(chrome: ChromeState<'_>) -> Vec<render::DisplayCommand> {
             true,
             600,
         ));
-        commands.push(label(
+        field.push(label(
             rest,
             chip_rect.x + chip_rect.width + 10.0,
             ADDRESS_TEXT_Y,
@@ -328,7 +351,7 @@ pub fn chrome_commands(chrome: ChromeState<'_>) -> Vec<render::DisplayCommand> {
         } else {
             address_display.as_str()
         };
-        commands.push(label(
+        field.push(label(
             shown,
             address_text_x,
             ADDRESS_TEXT_Y,
@@ -362,7 +385,7 @@ pub fn chrome_commands(chrome: ChromeState<'_>) -> Vec<render::DisplayCommand> {
 
     if chrome.address_bar_selected {
         let measured = palette::text_width(&address_display, ADDRESS_FONT_SIZE, true, 400);
-        commands.push(render::DisplayCommand::SolidRect(
+        field.push(render::DisplayCommand::SolidRect(
             palette::agent_border(),
             layout::Rect {
                 x: address_text_x - 2.0,
@@ -371,7 +394,7 @@ pub fn chrome_commands(chrome: ChromeState<'_>) -> Vec<render::DisplayCommand> {
                 height: ADDRESS_FONT_SIZE * 1.2 + 2.0,
             },
         ));
-        commands.push(label(
+        field.push(label(
             address_display,
             address_text_x,
             ADDRESS_TEXT_Y,
@@ -384,12 +407,7 @@ pub fn chrome_commands(chrome: ChromeState<'_>) -> Vec<render::DisplayCommand> {
         // Caret position is measured from the *actual input* (empty when only the
         // placeholder is showing), and uses cosmic-text's shaped advance in the
         // same monospace face so it lines up with where the text actually ends.
-        let caret_offset = if input_empty {
-            0.0
-        } else {
-            palette::text_width(&address_display, ADDRESS_FONT_SIZE, true, 400)
-        };
-        commands.push(render::DisplayCommand::SolidRect(
+        field.push(render::DisplayCommand::SolidRect(
             palette::ink(),
             layout::Rect {
                 x: address_text_x + caret_offset,
@@ -399,6 +417,8 @@ pub fn chrome_commands(chrome: ChromeState<'_>) -> Vec<render::DisplayCommand> {
             },
         ));
     }
+
+    commands.push(render::DisplayCommand::ClipGroup(inside, field));
 
     if chrome.is_https {
         commands.extend(lock_icon_commands(address_box, palette::muted()));
@@ -903,6 +923,56 @@ mod tests {
         assert_eq!(field.x + field.width + 6.0, pill.x);
         assert_eq!(pill.x + pill.width + 6.0, menu.x);
         assert_eq!(address_bar_rect_with(900.0, 0.0), plain);
+    }
+
+    #[test]
+    fn a_long_address_stays_in_its_field_and_shows_the_caret() {
+        let address = format!("https://example.com/{}", "long/".repeat(60));
+        let shown = |focused: bool, caret: bool| {
+            let commands = chrome_commands(ChromeState {
+                viewport_width: 500,
+                address_input: &address,
+                status_text: "",
+                status_color: palette::Tone::Muted,
+                address_bar_focused: focused,
+                address_bar_selected: false,
+                show_caret: caret,
+                can_go_back: false,
+                can_go_forward: false,
+                hovered_action: None,
+                tab_title: "",
+                is_https: true,
+                tab_favicon: None,
+                strip: None,
+                extras: ChromeExtras::default(),
+            });
+            let field = address_bar_rect(500.0);
+            let inside = commands.iter().find_map(|command| match command {
+                render::DisplayCommand::ClipGroup(clip, inside) => Some((*clip, inside.clone())),
+                _ => None,
+            });
+            let (clip, inside) = inside.expect("the address is clipped");
+            assert!(clip.x >= field.x && clip.x + clip.width <= field.x + field.width);
+            let mut text = None;
+            let mut caret = None;
+            for command in inside {
+                match command {
+                    render::DisplayCommand::Text(t) => text = Some(t.x),
+                    render::DisplayCommand::SolidRect(_, r) => caret = Some(r.x),
+                    _ => {}
+                }
+            }
+            if let Some(x) = caret {
+                assert!(x > clip.x && x + 1.0 <= clip.x + clip.width, "{x}");
+            }
+            (text.unwrap(), caret)
+        };
+        let (at_rest, none) = shown(false, false);
+        assert_eq!((at_rest, none), (HTTPS_ADDRESS_TEXT_X, None));
+        let (typed, caret) = shown(true, true);
+        assert!(typed < at_rest && caret.is_some());
+        // The text stays where it is while the caret is out.
+        assert_eq!(shown(true, false).0, typed);
     }
 
     #[test]
