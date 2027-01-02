@@ -46,7 +46,7 @@ pub(super) use properties::{
     shift_layout_subtree, with_containing_block_height, with_intrinsic_probe, words_may_break,
 };
 use table::is_table_container;
-pub(crate) use table::{is_row_or_group, is_table_cell};
+pub(crate) use table::{is_row_or_group, rows_of_tables};
 
 pub use clip::{
     BoxKey, ClipTable, Frame, Inset, Link, Pin, PinKind, ScrollBox, ScrollMember, ScrollTable,

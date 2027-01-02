@@ -10,7 +10,9 @@ use super::inline::{
     BlockChild, group_block_children, inline_block_shrink_to_fit_width, layout_inline_children,
     layout_inline_run, line_style_for, shrink_to_fit_width, uses_inline_flow,
 };
-use super::table::{grown_table_shift, is_table_container, layout_table_children};
+use super::table::{
+    grown_table_shift, is_table_container, layout_table_children, move_relative_rows,
+};
 use super::{
     Dimensions, EdgeSizes, LayoutBox, Rect, apply_relative_offset, child_height, clamp_height,
     clamp_width, container_box_type, content_width_value, definite_height, edge_sizes, has_float,
@@ -213,6 +215,7 @@ pub(super) fn layout_block_box(
             outer.x + outer.width + spacing - content_x
         };
         let needed = children.iter().map(right).fold(0.0, f32::max);
+        move_relative_rows(&mut children, content_width);
         if needed > content_width + 0.01 {
             needed
         } else {

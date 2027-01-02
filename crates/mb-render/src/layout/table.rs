@@ -18,7 +18,7 @@
 //   - table-cell vertical-align (cells stretched to row height paint
 //     their content from the top)
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use crate::{
     css::Value,
@@ -60,7 +60,7 @@ fn is_table_row(node: &NodeStyle) -> bool {
     matches!(node.value("display"), Some(Value::Keyword(kw)) if kw == "table-row")
 }
 
-pub(crate) fn is_table_cell(node: &NodeStyle) -> bool {
+pub(super) fn is_table_cell(node: &NodeStyle) -> bool {
     matches!(node.value("display"), Some(Value::Keyword(kw)) if kw == "table-cell")
 }
 
@@ -69,6 +69,21 @@ pub(crate) fn is_table_cell(node: &NodeStyle) -> bool {
 /// has no border or padding and cuts nothing that is in it.
 pub(crate) fn is_row_or_group(node: &NodeStyle) -> bool {
     is_table_row(node) || is_table_row_group(node)
+}
+
+/// The boxes under `root` of the rows and groups of every table there.
+pub(crate) fn rows_of_tables(root: &LayoutBox) -> HashSet<*const LayoutBox> {
+    let mut rows = HashSet::new();
+    let mut boxes = vec![(root, false)];
+    while let Some((layout_box, in_table)) = boxes.pop() {
+        let is_row = in_table && layout_box.styled_node().is_some_and(is_row_or_group);
+        if is_row {
+            rows.insert(std::ptr::from_ref(layout_box));
+        }
+        let holds_rows = is_row || matches!(layout_box.box_type, BoxType::TableNode(_));
+        boxes.extend(layout_box.children.iter().map(|child| (child, holds_rows)));
+    }
+    rows
 }
 
 /// The box of a row or a group, `width` wide at `x`, around `children` from
@@ -419,8 +434,7 @@ pub(super) fn layout_table_children(
             grow_cell_to_row_height(cell_box, row_outer_height);
         }
         let ends = (cursor_y, cursor_y + row_outer_height);
-        let mut row_box = strip(row, across, ends, cell_boxes);
-        apply_relative_offset(&mut row_box, row, content_width);
+        let row_box = strip(row, across, ends, cell_boxes);
         cursor_y += row_outer_height + border_spacing;
         if !is_table_row_group(group) {
             all_children.push(row_box);
@@ -435,13 +449,6 @@ pub(super) fn layout_table_children(
         };
         group_box.dimensions.content.height = ends.1 - top;
         group_box.children.push(row_box);
-    }
-    for group_box in &mut all_children {
-        if let Some(group) = super::box_styled_node(group_box).cloned()
-            && is_table_row_group(&group)
-        {
-            apply_relative_offset(group_box, &group, content_width);
-        }
     }
 
     let pass_e_ms = _pass_e.elapsed().as_secs_f64() * 1000.0;
@@ -464,6 +471,21 @@ pub(super) fn layout_table_children(
 
     let auto_height = (cursor_y - content_y).max(0.0);
     (all_children, auto_height)
+}
+
+/// Moves the rows and groups of a table laid out `width` wide that are
+/// `position: relative`. (After the table knows how wide its columns are: that
+/// is where they would have been.)
+pub(super) fn move_relative_rows(children: &mut [LayoutBox], width: f32) {
+    for child in children {
+        let Some(node) = super::box_styled_node(child).cloned() else {
+            continue;
+        };
+        if is_table_row_group(&node) {
+            move_relative_rows(&mut child.children, width);
+        }
+        apply_relative_offset(child, &node, width);
+    }
 }
 
 fn collect_rows(children: &[StyledNode]) -> Vec<&StyledNode> {

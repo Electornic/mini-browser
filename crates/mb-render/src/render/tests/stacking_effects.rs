@@ -449,6 +449,39 @@ fn a_row_outside_a_table_is_a_block_with_its_background() {
             "{html}"
         );
     }
+    // Whatever is in it, as large as it says to be.
+    let css = "div { display: table-row; width: 100px; height: 90px; background: red }
+        p { display: table-cell; width: 20px; height: 10px }";
+    for html in ["<div><p></p></div>", "<div><p>a</p><p>b</p></div>"] {
+        let commands = display_list(html, css);
+        let sizes = commands.iter().filter_map(|command| match command {
+            DisplayCommand::SolidRect(_, r) => Some((r.width, r.height)),
+            _ => None,
+        });
+        assert_eq!(sizes.collect::<Vec<_>>(), [(100.0, 90.0)], "{html}");
+    }
+}
+
+#[test]
+fn a_table_is_as_wide_as_before_its_rows_are_moved() {
+    for moved in ["tbody", "tr", "tbody, tr"] {
+        let css = format!(
+            "table {{ width: 100px; border-spacing: 0; background: blue }}
+             td {{ width: 100px; height: 20px; background: red }}
+             {moved} {{ position: relative; left: 30px }}"
+        );
+        let commands = display_list("<table><tbody><tr><td></td></tr></tbody></table>", &css);
+        let rects = commands.iter().filter_map(|command| match command {
+            DisplayCommand::SolidRect(_, r) => Some((r.x, r.width)),
+            _ => None,
+        });
+        let x = if moved == "tbody, tr" { 60.0 } else { 30.0 };
+        assert_eq!(
+            rects.collect::<Vec<_>>(),
+            [(0.0, 100.0), (x, 100.0)],
+            "{moved}"
+        );
+    }
 }
 
 #[test]
