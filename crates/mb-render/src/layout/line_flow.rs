@@ -1066,7 +1066,7 @@ impl<'a> Packer<'a> {
     /// `text`, a part of `node`'s, as one box from an empty line.
     fn rest_in_one_box(&mut self, node: &'a StyledNode, text: &str) {
         let mut part = node.clone();
-        part.node_type = NodeType::Text(text.to_string());
+        part.own_mut().node_type = NodeType::Text(text.to_string());
         let (x, y) = (self.left, self.line_y);
         let laid = layout_inline_or_inline_block(&part, x, y, self.room().max(0.0));
         let outer = outer_rect(&laid);
@@ -1460,8 +1460,8 @@ fn height_on_line(layout_box: &LayoutBox) -> f32 {
 /// A text node's box for one line: its styled node with that line's text, one
 /// row tall.
 fn text_fragment(node: &StyledNode, text: &str, x: f32, y: f32, width: f32) -> LayoutBox {
-    let mut fragment = node.clone();
-    fragment.node_type = NodeType::Text(text.to_string());
+    let mut fragment = node.without_children();
+    fragment.own_mut().node_type = NodeType::Text(text.to_string());
     LayoutBox {
         box_type: BoxType::BlockNode(fragment),
         dimensions: Dimensions {

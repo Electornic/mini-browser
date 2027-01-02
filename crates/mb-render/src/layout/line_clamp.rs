@@ -272,7 +272,7 @@ fn add_ellipsis(
         content.width
     };
     let mut node = node.clone();
-    node.node_type = NodeType::Text(clipped);
+    node.own_mut().node_type = NodeType::Text(clipped);
     text_box.box_type = BoxType::BlockNode(node);
     text_box.dimensions.content.width = width;
     if continues {

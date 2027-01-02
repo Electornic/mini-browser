@@ -30,6 +30,7 @@
 // such view with a whole build (D5).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::*;
 use crate::layout::{BoxKey, LayoutBox};
@@ -185,6 +186,7 @@ pub fn update_document_view(
     for (new, paths) in patches {
         for path in paths {
             if let Some(node) = box_at_mut(&mut layout_root, &path).and_then(styled_node_mut) {
+                let node = node.own_mut();
                 node.specified_values = new.specified_values.clone();
                 // A text box holds its line's text: only an element's
                 // attributes are taken.
@@ -443,7 +445,9 @@ fn sites<'o, 'n>(
         if hidden_both_times(old, new, &chain) {
             continue;
         }
-        if own_differs(old, new) {
+        // (A node the style pass kept is the same one, shared.)
+        let kept = Arc::ptr_eq(&old.own, &new.own);
+        if !kept && own_differs(old, new) {
             out.push(Site {
                 chain: chain.clone(),
                 old_chain: old_chain.clone(),
@@ -451,7 +455,8 @@ fn sites<'o, 'n>(
             });
             continue;
         }
-        if old.specified_values != new.specified_values || old.node_type != new.node_type {
+        if !kept && (old.specified_values != new.specified_values || old.node_type != new.node_type)
+        {
             if values_reach_layout(&old.specified_values, &new.specified_values) {
                 out.push(Site {
                     chain: chain.clone(),
@@ -868,8 +873,9 @@ fn lay_out_alone(
         ]);
     }
     let mut alone = node.clone();
+    let values = &mut alone.own_mut().specified_values;
     for (name, value) in overrides {
-        alone.specified_values.insert(name.to_string(), value);
+        values.insert(name.to_string(), value);
     }
     // A subtree of a prepared tree: not prepared again.
     inputs.with_layout_context(|| {
@@ -1010,7 +1016,7 @@ fn relay_out(
         // Its own node as styled (the overrides were for this layout only)
         // and its margins as its parent placed it.
         if let Some(own) = styled_node_mut(&mut laid) {
-            own.specified_values = boundary.new.specified_values.clone();
+            own.own = Arc::clone(&boundary.new.own);
         }
         laid.dimensions.margin = old_box.dimensions.margin;
         let (dx, dy) = (old_border.x - new_border.x, old_border.y - new_border.y);

@@ -1328,3 +1328,32 @@ fn random_frames_under_arguments_with_combinators_match_a_whole_pass() {
         assert!(partial > 120, "{partial}");
     }
 }
+
+#[test]
+fn what_a_partial_pass_keeps_is_shared_with_the_last_one() {
+    let mut page = Page::new(
+        "<html><body><div id=a><p>x</p></div><div id=b><p>y</p></div></body></html>",
+        ".on { color: red }",
+    );
+    let root = root_of(&page.document);
+    page.class("a", "on");
+    let (before, _, kept) =
+        style_tree_kept(&page.document, root, &page.sheets, page.state, &page.media);
+    page.document.mark_changes();
+    page.class("a", "");
+    let (after, _, _, outcome) = restyle_tree(
+        &page.document,
+        root,
+        &page.sheets,
+        page.state,
+        &page.media,
+        kept,
+    );
+    assert!(outcome.is_partial(), "{outcome:?}");
+    let shared = |div: usize| {
+        let p = |tree: &StyledNode| tree.children[1].children[div].children[0].own.clone();
+        std::sync::Arc::ptr_eq(&p(&before), &p(&after))
+    };
+    assert!(!shared(0), "its colour moved");
+    assert!(shared(1));
+}

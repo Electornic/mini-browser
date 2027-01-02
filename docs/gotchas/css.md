@@ -25,6 +25,7 @@
 - 높이는 뷰 캐시 키에 직접 안 들어간다: 키는 `media_results`(블록 결과 비트셋)·`vh_height`(스타일 패스가 `vh`/`vmin`/`vmax` 를 풀었을 때만 페이지 높이, 아니면 0 — `style_tree_reading_viewport` → `DocumentView::style_reads_viewport_height`, 5a). 스타일이 높이를 새 경로로 읽게 되면 `Viewport::read_height` 를 세울 것.
 
 ### 노드의 속성 값 (`PropertyMap`)
+- **`StyledNode` 는 제 것(`own: Arc<NodeStyle>`)과 자식으로 나뉜다**(2027-01-02 전수 점검 6번 2단계). 제 것은 나무의 사본들, 지난 패스, 상자가 나눠 갖는다 — 나무를 베껴도 값은 안 베낀다. 읽기는 `Deref` 로 그대로(`node.value(…)`), **쓰기는 `own_mut()`** 이고 나눠 갖던 것이면 그때 베낀다. 그러니 바꿀 것이 없을 때는 부르지 말 것(`box_tree::unset` 처럼 있는지 먼저 본다): 모든 노드에서 부르면 프레임마다 나무를 통째로 베낀다. 부분 레이아웃은 `Arc::ptr_eq` 로 안 바뀐 노드를 값 비교 없이 지나간다(`partial::sites`).
 - `StyledNode::specified_values` 는 `BTreeMap` 을 감싼 `PropertyMap` 이다(2026-12-26): 있던 이름을 비트로 적어 두어 없는 속성은 맵을 안 뒤지고, 복사본끼리 맵을 나눠 갖다가 쓸 때 갈라진다. 레이아웃 시간의 절반이 이 둘이었다. 이름을 넣는 길은 이 타입의 메서드뿐이어야 한다(`Deref` 는 읽기만).
 
 ### `calc()` 와 뷰포트 단위 (호환성 3차 5a)
