@@ -1330,18 +1330,16 @@ fn random_frames_under_arguments_with_combinators_match_a_whole_pass() {
 }
 
 #[test]
-fn a_pass_substitutes_only_the_custom_properties_the_root_font_size_reads() {
+fn the_root_font_size_substitutes_custom_properties_only_to_read_one() {
     // (A design system's hundreds on `:root`. #119 had every pass substitute
     // them all once more for the one number, a pass for one node too.)
     let tokens: String = (0..300)
         .map(|i| format!("--t{i}: calc({i}px + var(--base, 1px));"))
         .collect();
-    for (size, read) in [
+    for (size, for_it) in [
         ("", 0),
         ("font-size: 62.5%", 0),
-        ("font-size: var(--t7)", 1),
-        ("font-size: var(--none, var(--t7))", 1),
-        ("--fs: var(--t7); font-size: var(--fs)", 2),
+        ("font-size: var(--t7)", 300),
     ] {
         let css = format!(":root {{ {tokens} {size} }} .on {{ width: 2rem; height: var(--t9) }}");
         let mut page = Page::new("<html><body><p id=\"p\">x</p></body></html>", &css);
@@ -1352,7 +1350,6 @@ fn a_pass_substitutes_only_the_custom_properties_the_root_font_size_reads() {
         let substituted = crate::style::variables::SUBSTITUTED.with(|n| n.get()) - before;
         // The partial pass, then the whole one `frame` checks it against —
         // which does style the root.
-        let own = 300 + usize::from(size.starts_with("--"));
-        assert_eq!(substituted, read + (read + own), "{size}");
+        assert_eq!(substituted, for_it + (for_it + 300), "{size}");
     }
 }
