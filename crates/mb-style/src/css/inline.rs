@@ -2,38 +2,74 @@
 //! declaration of the text ends, and which properties a shorthand is short
 //! for.
 
-use super::Value;
 use super::properties::{self, ValueKind};
+use super::{Value, declaration, logical};
 
 /// The declarations of a `style` attribute's text, each as it is written. A
 /// `;` in brackets, in quotes or in a `url(…)` ends none (`data:` addresses
 /// have one). A comment is left out, or is an empty one where it is all that
 /// keeps two words apart.
 pub fn declaration_texts(text: &str) -> Vec<String> {
-    let mut all = Vec::new();
+    let mut all = split(text).texts;
+    all.retain(|one| !one.trim().is_empty());
+    all
+}
+
+/// `text` as the value of one declaration, with what it left open closed (as
+/// a parser reads it); none if more declarations come after it.
+pub fn one_value(text: &str) -> Option<String> {
+    let Split { mut texts, closers } = split(text);
+    let one = texts.pop()?;
+    texts
+        .is_empty()
+        .then(|| format!("{}{closers}", one.trim()).trim().to_string())
+}
+
+/// The texts between the `;`, and what closes the last one.
+struct Split {
+    texts: Vec<String>,
+    closers: String,
+}
+
+fn split(text: &str) -> Split {
+    let mut texts = Vec::new();
     let mut one = String::new();
-    let mut depth = 0usize;
+    // What closes each bracket that is open.
+    let mut open: Vec<u8> = Vec::new();
     let mut quote = None;
     let mut in_address = false;
     let mut rest = text;
-    while let Some(ch) = rest.chars().next() {
-        let mut taken = ch.len_utf8();
+    loop {
+        // (An address can be long: what means nothing goes in one piece.)
+        let stop = rest.bytes().position(|ch| match ch {
+            b'\\' => true,
+            b'\n' | b'\r' | b'\x0c' => quote.is_some(),
+            _ if quote.is_some() => Some(ch) == quote,
+            b')' => true,
+            _ if in_address => false,
+            _ => matches!(
+                ch,
+                b'/' | b'"' | b'\'' | b'(' | b'[' | b'{' | b']' | b'}' | b';'
+            ),
+        });
+        let (plain, after) = rest.split_at(stop.unwrap_or(rest.len()));
+        one.push_str(plain);
+        rest = after;
+        let Some(ch) = rest.bytes().next() else {
+            break;
+        };
+        let mut taken = 1;
         match ch {
             // (A line that goes on in the next may end in two characters.)
-            '\\' if rest[taken..].starts_with("\r\n") => taken += 2,
-            '\\' => taken += rest[taken..].chars().next().map_or(0, char::len_utf8),
-            _ if quote.is_some() => {
-                // (A line's end closes one that was left open.)
-                if Some(ch) == quote || matches!(ch, '\n' | '\r' | '\x0c') {
-                    quote = None;
-                }
-            }
-            ')' if in_address => {
-                in_address = false;
-                depth = depth.saturating_sub(1);
-            }
-            _ if in_address => {}
-            '/' if rest.starts_with("/*") => {
+            b'\\' if rest[1..].starts_with("\r\n") => taken = 3,
+            b'\\' => match rest[1..].chars().next() {
+                Some(next) => taken += next.len_utf8(),
+                // (Nothing is left that it could be for.)
+                None => break,
+            },
+            // (A line's end closes one that was left open.)
+            _ if quote.is_some() => quote = None,
+            b'/' if rest.starts_with("/*") => {
                 while let Some(inside) = rest.strip_prefix("/*") {
                     rest = inside.split_once("*/").map_or("", |(_, after)| after);
                 }
@@ -45,19 +81,24 @@ pub fn declaration_texts(text: &str) -> Vec<String> {
                 }
                 continue;
             }
-            '"' | '\'' => quote = Some(ch),
-            '(' | '[' | '{' => {
-                depth += 1;
-                let value = rest[1..].trim_start();
+            b'"' | b'\'' => quote = Some(ch),
+            b'(' => {
                 let named = one.len() >= 3 && one.is_char_boundary(one.len() - 3);
-                in_address = ch == '('
-                    && named
+                in_address = named
                     && one[one.len() - 3..].eq_ignore_ascii_case("url")
-                    && !value.starts_with(['"', '\'']);
+                    && !rest[1..].trim_start().starts_with(['"', '\'']);
+                open.push(b')');
             }
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            ';' if depth == 0 => {
-                all.push(std::mem::take(&mut one));
+            b'[' => open.push(b']'),
+            b'{' => open.push(b'}'),
+            b')' | b']' | b'}' => {
+                in_address = false;
+                if open.last() == Some(&ch) {
+                    open.pop();
+                }
+            }
+            b';' if open.is_empty() => {
+                texts.push(std::mem::take(&mut one));
                 rest = &rest[1..];
                 continue;
             }
@@ -66,36 +107,94 @@ pub fn declaration_texts(text: &str) -> Vec<String> {
         one.push_str(&rest[..taken]);
         rest = &rest[taken..];
     }
-    all.push(one);
-    all.retain(|one| !one.trim().is_empty());
-    all
-}
-
-/// The properties `name` sets: itself, or what it is short for.
-pub fn longhands_of<'a>(name: &'a &'a str) -> &'a [&'a str] {
-    let of = SHORTHANDS.iter().find(|(shorthand, _)| shorthand == name);
-    of.map_or(std::slice::from_ref(name), |(_, longhands)| longhands)
-}
-
-/// Whether `value` is one that the shorthand `name` takes, as far as the
-/// engine knows: a wrong one sets none of what it is short for.
-pub fn is_shorthand_value(name: &str, value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    // (What these are is only known later.)
-    if lower.contains("var(") || lower.contains("env(") {
-        return true;
+    texts.push(one);
+    let closers = quote.into_iter().chain(open.into_iter().rev());
+    Split {
+        texts,
+        closers: closers.map(char::from).collect(),
     }
-    super::parse_property_value(name, value).is_some_and(|all| {
-        all.iter().all(|one| {
+}
+
+/// The properties `name` sets: itself, or what it is short for, by their
+/// physical names.
+fn longhands_of(name: &str) -> Vec<&str> {
+    let name = properties::chrome_alias(name).unwrap_or(name);
+    if let Some(mapping) = logical::logical(name) {
+        let targets = logical::targets(mapping).into_iter();
+        return targets.flat_map(longhands_of).collect();
+    }
+    let of = SHORTHANDS.iter().find(|(shorthand, _)| *shorthand == name);
+    of.map_or(vec![name], |(_, longhands)| longhands.to_vec())
+}
+
+/// Whether `all` is not for it: custom properties and the two of direction.
+fn is_outside_all(name: &str) -> bool {
+    name.starts_with("--") || matches!(name, "direction" | "unicode-bidi" | "all")
+}
+
+/// Whether `name` sets all that `other` does.
+pub fn sets_all_of(name: &str, other: &str) -> bool {
+    if name == "all" {
+        return other == "all" || !is_outside_all(other);
+    }
+    let all = longhands_of(name);
+    longhands_of(other).iter().all(|one| all.contains(one))
+}
+
+/// Whether both set some property, so that the later one wins.
+pub fn sets_some_of(name: &str, other: &str) -> bool {
+    if name == "all" || other == "all" {
+        return name == other || !is_outside_all(name) || !is_outside_all(other);
+    }
+    let all = longhands_of(name);
+    longhands_of(other).iter().any(|one| all.contains(one))
+}
+
+/// Whether `value` is surely none that the shorthand `name` takes: then it
+/// sets nothing, and what was set stays. Only for those whose values the
+/// engine reads all of; about any other it can't tell.
+pub fn is_wrong_for_shorthand(name: &str, value: &str) -> bool {
+    let name = properties::chrome_alias(name).unwrap_or(name);
+    let all_read = ["margin", "padding", "inset"]
+        .iter()
+        .any(|box_side| name.starts_with(box_side))
+        || matches!(
+            name,
+            "gap"
+                | "border"
+                | "border-top"
+                | "border-right"
+                | "border-bottom"
+                | "border-left"
+                | "border-width"
+                | "border-style"
+                | "border-color"
+        );
+    if !all_read || longhands_of(name).len() < 2 {
+        return false;
+    }
+    match declaration::has_references(value) {
+        // (What they are is only known later.)
+        Some(true) => return false,
+        Some(false) => {}
+        None => return true,
+    }
+    let lower = value.to_ascii_lowercase();
+    match super::parse_property_value(name, &lower) {
+        Some(all) => all.iter().any(|one| {
             match (properties::lookup(&one.name), &one.value) {
-                (Some(ValueKind::Other) | None, _) => true,
+                (Some(ValueKind::Other) | None, _) => false,
                 // (A word that the property doesn't have, kept as it was.)
-                (Some(kind), Value::Keyword(word)) => kind.accepts_keyword(word),
-                (Some(kind), Value::Color(_)) => !matches!(kind, ValueKind::Length(_)),
-                _ => true,
+                (Some(kind), Value::Keyword(word)) => !kind.accepts_keyword(word),
+                (Some(ValueKind::Length(_)), Value::Color(_)) => true,
+                // (Only a zero is a length without its unit.)
+                (Some(ValueKind::Length(_)), Value::Number(number)) => *number != 0.0,
+                _ => false,
             }
-        })
-    })
+        }),
+        // (It may be a function that the engine doesn't have.)
+        None => !lower.contains('('),
+    }
 }
 
 const SHORTHANDS: &[(&str, &[&str])] = &[
@@ -273,8 +372,6 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
         ],
     ),
     ("inset", &["top", "right", "bottom", "left"]),
-    ("inset-block", &["inset-block-start", "inset-block-end"]),
-    ("inset-inline", &["inset-inline-start", "inset-inline-end"]),
     (
         "list-style",
         &["list-style-image", "list-style-position", "list-style-type"],
@@ -283,15 +380,25 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
         "margin",
         &["margin-top", "margin-right", "margin-bottom", "margin-left"],
     ),
-    ("margin-block", &["margin-block-start", "margin-block-end"]),
-    (
-        "margin-inline",
-        &["margin-inline-start", "margin-inline-end"],
-    ),
     (
         "outline",
         &["outline-color", "outline-style", "outline-width"],
     ),
+    (
+        "mask",
+        &[
+            "mask-clip",
+            "mask-composite",
+            "mask-image",
+            "mask-mode",
+            "mask-origin",
+            "mask-position-x",
+            "mask-position-y",
+            "mask-repeat",
+            "mask-size",
+        ],
+    ),
+    ("mask-position", &["mask-position-x", "mask-position-y"]),
     ("overflow", &["overflow-x", "overflow-y"]),
     (
         "padding",
@@ -301,14 +408,6 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
             "padding-bottom",
             "padding-left",
         ],
-    ),
-    (
-        "padding-block",
-        &["padding-block-start", "padding-block-end"],
-    ),
-    (
-        "padding-inline",
-        &["padding-inline-start", "padding-inline-end"],
     ),
     ("place-content", &["align-content", "justify-content"]),
     ("place-items", &["align-items", "justify-items"]),
@@ -361,7 +460,7 @@ mod tests {
             ("a: 'x\r; b: 1", "a: 'x\r| b: 1"),
             ("a: 'x\\\r\n;y'; b: 1", "a: 'x\\\r\n;y'| b: 1"),
             ("a: 'x\\\n;y'; b: 1", "a: 'x\\\n;y'| b: 1"),
-            ("가: url(나;) 다\\", "가: url(나;) 다\\"),
+            ("가: url(나;) 다\\", "가: url(나;) 다"),
             ("a: ); b: 1", "a: )| b: 1"),
         ] {
             assert_eq!(declaration_texts(text).join("|"), parts, "{text}");
@@ -369,27 +468,80 @@ mod tests {
     }
 
     #[test]
-    fn a_shorthand_takes_only_its_values() {
-        for (name, value, takes) in [
-            ("margin", "1px auto", true),
-            ("margin", "inherit", true),
-            ("margin", "calc(1px + 2%)", true),
-            ("margin", "var(--space)", true),
-            ("margin", "nonsense", false),
-            ("margin", "1px !important", false),
-            ("margin-block", "1px auto", true),
-            ("margin-block", "nonsense", false),
-            ("margin-block", "red", false),
-            ("border", "1px solid red", true),
-            ("border", "0", true),
-            ("border", "1px nonsense", false),
-            ("background", "url(a.png) no-repeat", true),
-            ("font", "bold 12px/1.5 serif", true),
-            ("flex", "1 1 0%", true),
-            // (Not read by the engine, so it can't tell.)
-            ("transition", "all 1s", true),
+    fn a_shorthand_refuses_what_is_surely_none_of_its_values() {
+        for (name, value, wrong) in [
+            ("margin", "1px auto", false),
+            ("margin", "AUTO", false),
+            ("margin", "0", false),
+            ("margin", "inherit", false),
+            ("margin", "calc(1px + 2%)", false),
+            ("margin", "var(--space)", false),
+            ("margin", "var(space)", true),
+            ("margin", "nonsense", true),
+            ("margin", "5", true),
+            ("margin", "1px 5", true),
+            ("margin", "1px !important", true),
+            ("margin-block", "1px auto", false),
+            ("margin-block", "nonsense", true),
+            ("margin-block", "red", true),
+            ("border", "1px solid red", false),
+            ("border", "0", false),
+            ("border", "1px solid color-mix(in srgb, red, blue)", false),
+            ("border", "1px nonsense", true),
+            // (Not all read by the engine, so it can't tell.)
+            ("text-decoration", "underline dotted red", false),
+            ("place-content", "center space-between", false),
+            ("border-radius", "10px / 20px", false),
+            ("transition", "all 1s", false),
+            ("color", "nonsense", false),
         ] {
-            assert_eq!(is_shorthand_value(name, value), takes, "{name}: {value}");
+            assert_eq!(
+                is_wrong_for_shorthand(name, value),
+                wrong,
+                "{name}: {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_is_closed_and_is_only_one() {
+        for (text, value) in [
+            (" red ", Some("red")),
+            ("translate(10px", Some("translate(10px)")),
+            ("calc((1px + 2px", Some("calc((1px + 2px))")),
+            ("url(a;b.png", Some("url(a;b.png)")),
+            ("url(\"a.png", Some("url(\"a.png\")")),
+            ("[a (b] c", Some("[a (b] c)]")),
+            ("a\\", Some("a")),
+            ("red /* ; ", Some("red")),
+            ("", Some("")),
+            ("red;", None),
+            (";width: 1px", None),
+            ("red; width: 1px", None),
+        ] {
+            assert_eq!(one_value(text).as_deref(), value, "{text}");
+        }
+    }
+
+    #[test]
+    fn names_of_one_property_are_one() {
+        for (name, other, all, some) in [
+            ("margin", "margin-top", true, true),
+            ("margin-top", "margin", false, true),
+            ("margin", "margin-inline", true, true),
+            ("margin-inline", "margin-left", true, true),
+            ("margin-inline", "margin-top", false, false),
+            ("border", "border-inline-color", true, true),
+            ("grid-gap", "gap", true, true),
+            ("-webkit-transform", "transform", true, true),
+            ("mask", "mask-position", true, true),
+            ("all", "color", true, true),
+            ("color", "all", false, true),
+            ("all", "--x", false, false),
+            ("--x", "--X", false, false),
+        ] {
+            assert_eq!(sets_all_of(name, other), all, "{name} {other}");
+            assert_eq!(sets_some_of(name, other), some, "{name} {other}");
         }
     }
 

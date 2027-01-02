@@ -623,6 +623,13 @@ fn check_var_arguments<'i>(input: &mut CssParser<'i>, depth: usize) -> Result<()
     scan_var_references_at(input, depth).map(|_| ())
 }
 
+/// Whether `text` has a `var()` or an `env()`; none if one is malformed.
+pub(super) fn has_references(text: &str) -> Option<bool> {
+    let mut parser = CssParser::new(text);
+    let has_var = scan_var_references(&mut parser).ok()?;
+    Some(has_var || text.to_ascii_lowercase().contains("env("))
+}
+
 /// The rest of the value as trimmed source text.
 fn take_raw<'i>(input: &mut CssParser<'i>) -> String {
     let start = input.position();

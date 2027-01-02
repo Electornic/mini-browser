@@ -40,8 +40,7 @@ use rquickjs::{
 use super::wake::WakeSlot;
 use crate::net;
 
-/// What `__mb_net_settle` gets: `(ok, status, statusText, finalUrl, body,
-/// headers_flat)` — the shape the synchronous hooks return.
+/// What `__mb_net_settle` gets, and the synchronous hooks return:
 ///
 /// (ok, status, its phrase, the address it came from, the body as text, the
 /// headers flat, and the body one char per byte when it isn't that text).
@@ -146,7 +145,13 @@ pub(super) fn response_tuple(result: net::FetchResult) -> ResponseTuple {
             None => (text, None),
         },
         Err(other) => (
-            String::from_utf8_lossy(other.as_bytes()).into_owned(),
+            String::from_utf8_lossy(
+                other
+                    .as_bytes()
+                    .strip_prefix(b"\xef\xbb\xbf")
+                    .unwrap_or(other.as_bytes()),
+            )
+            .into_owned(),
             Some(other.as_bytes().iter().copied().map(char::from).collect()),
         ),
     };

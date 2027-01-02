@@ -924,7 +924,9 @@ pub(super) fn register_element_hooks(
                     .element_data_mut(NodeId::from_raw(id))
                     .ok_or_else(|| stale_node(&ctx))?;
                 let current = elem.attributes.get("style").cloned().unwrap_or_default();
-                let updated = style_set(&current, &prop, &value);
+                let Some(updated) = style_set(&current, &prop, &value) else {
+                    return Ok(());
+                };
                 let old = elem.attributes.insert("style".into(), updated.clone());
                 touch_if_changed(
                     &mut document,
@@ -1536,42 +1538,32 @@ fn style_get(style_attr: &str, prop: &str) -> String {
 // Upsert `prop` = `value`, or delete it when `value` is empty, then
 // reserialize. Insertion order is preserved for stable round-trips, as long
 // as no later declaration is for the same property: a shorthand and what it
-// is short for are. Those that `prop` is all of go with it.
-fn style_set(style_attr: &str, prop: &str, value: &str) -> String {
+// is short for are. Those that `prop` is all of go with it. None if nothing
+// changes: `value` is more than one declaration's, or is none that the
+// shorthand takes.
+fn style_set(style_attr: &str, prop: &str, value: &str) -> Option<String> {
     let prop = property_name(prop);
-    let value = value.trim();
+    let removes = value.trim().is_empty();
+    let value = css::one_value(value)?;
+    if !removes && css::is_wrong_for_shorthand(&prop, &value) {
+        return None;
+    }
     let mut decls = parse_style_decls(style_attr);
-    // (One value and no more declarations after it.)
-    if css::declaration_texts(value).len() > 1 {
-        return serialize_style_decls(&decls);
-    }
-    let name = prop.as_str();
-    let all = css::longhands_of(&name);
-    // (A wrong value changes nothing; for a shorthand that is more than one.)
-    if all.len() > 1 && !value.is_empty() && !css::is_shorthand_value(name, value) {
-        return serialize_style_decls(&decls);
-    }
-    let covered = |name: &str| {
-        css::longhands_of(&name)
-            .iter()
-            .all(|name| all.contains(name))
-    };
-    let shares = |name: &str| {
-        css::longhands_of(&name)
-            .iter()
-            .any(|name| all.contains(name))
-    };
     let at = decls.iter().position(|(k, _)| *k == prop);
-    match at.filter(|at| !decls.iter().skip(at + 1).any(|(k, _)| shares(k))) {
-        Some(at) if !value.is_empty() => decls[at].1 = value.to_string(),
+    let is_last = |at: &usize| {
+        let mut later = decls.iter().skip(at + 1);
+        !later.any(|(k, _)| css::sets_some_of(&prop, k))
+    };
+    match at.filter(is_last) {
+        Some(at) if !removes => decls[at].1 = value,
         _ => {
-            decls.retain(|(k, _)| !covered(k));
-            if !value.is_empty() {
-                decls.push((prop, value.to_string()));
+            decls.retain(|(k, _)| !css::sets_all_of(&prop, k));
+            if !removes {
+                decls.push((prop, value));
             }
         }
     }
-    serialize_style_decls(&decls)
+    Some(serialize_style_decls(&decls))
 }
 
 /// `id`'s children as HTML — a `<template>`'s are its content's (HTML

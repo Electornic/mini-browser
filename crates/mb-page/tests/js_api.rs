@@ -4147,6 +4147,13 @@ fn an_inline_style_is_changed_one_declaration_at_a_time() {
         s.cssText = '--No:/**/; --Yes: 3px; width: var(--No, 10px); height: var(--Yes)';
         var is = getComputedStyle(document.getElementById('p')), all = () => [is.width === '10px', is.height].join(), was = all();
         s.color = 'red'; out.push(s.cssText, was === all(), was);
+        // What is surely no value of a shorthand changes nothing; what the
+        // engine doesn't know may be one.
+        s.cssText = 'margin-top: 3px;'; s.margin = 5; s.margin = 'var(x)'; out.push(s.cssText);
+        s.cssText = 'text-decoration: none'; s.textDecoration = 'underline dotted red'; out.push(s.cssText);
+        // A value is closed as it is set, and is one.
+        s.cssText = ''; s.transform = 'translate(10px'; s.color = 'red'; s.color = ';width: 1px'; s.color = 'blue;'; out.push(s.cssText);
+        s.cssText = 'margin: 0; margin-inline: 5px'; s.margin = '9px'; out.push(s.cssText);
         out.join('|')";
     assert_eq!(
         run(&mut b, source),
@@ -4155,7 +4162,8 @@ fn an_inline_style_is_changed_one_declaration_at_a_time() {
          background: url(data:image/png;base64,AA==); color: red; margin: 1px|\
          margin: 2px; color: red; margin-top: 9px|margin: 2px; color: blue; margin-top: 9px|\
          color: blue|color: blue|margin-top: 5px; font-family: A/**/B|border-collapse: collapse; border: 0|\
-         --No: ; --Yes: 3px; width: var(--No, 10px); height: var(--Yes); color: red|true|false,3px\""
+         --No: ; --Yes: 3px; width: var(--No, 10px); height: var(--Yes); color: red|true|false,3px|\
+         margin-top: 3px|text-decoration: underline dotted red|transform: translate(10px); color: red|margin: 9px\""
     );
 }
 
@@ -4163,7 +4171,7 @@ fn an_inline_style_is_changed_one_declaration_at_a_time() {
 fn a_log_line_never_throws_and_is_only_so_long() {
     let mut b = page("<html><body>");
     let source = "var bad = { toString() { throw 1; } }, n = Object.create(null);
-        console.log(n, bad, Symbol('s')); console.count(n); console.error('x'.repeat(50000));
+        console.log(n, bad, Symbol('s')); console.count(n); console.error('x'.repeat(50000)); console.time(n); console.timeEnd(n);
         setTimeout(() => { throw n; }, 0); 'on'";
     assert_eq!(run(&mut b, source), "\"on\"");
     b.display_list(800, 600, &input::WindowInput::default());
@@ -4176,6 +4184,37 @@ fn a_log_line_never_throws_and_is_only_so_long() {
     assert_eq!(lines[1], "[object Object]: 1");
     assert!(lines[2].len() < 10_100 && lines[2].ends_with("(40000 more bytes)"));
     assert!(lines[3].contains("[object Object]"), "{}", lines[3]);
+}
+
+#[test]
+fn a_file_reader_reads_a_blob() {
+    let mut b = page(
+        "<html><body><script>
+           var out = [], blob = new Blob(['\u{feff}가나'], { type: 'text/x' });
+           function read(how, ...more) { return new Promise(done => {
+             var r = new FileReader(), seen = [r.readyState];
+             r.onload = e => seen.push(e.target === r, r.readyState);
+             r.addEventListener('loadend', e => { done(seen.concat(e.loaded).join(' ')); out.push(r.result); });
+             r[how](blob, ...more); seen.push(r.readyState, r.result); }); }
+           Promise.all([read('readAsText'), read('readAsText', 'utf-8'), read('readAsDataURL'), read('readAsArrayBuffer'), read('readAsBinaryString')])
+             .then(all => { out.push(new Set(all).size, all[0]); });
+           // (Stopped before it began, and not a Blob.)
+           var none = new FileReader(), told = [];
+           none.onabort = none.onload = none.onloadend = e => told.push(e.type);
+           none.readAsText(blob); none.abort(); none.abort();
+           try { none.readAsText('x'); } catch (e) { told.push(e.name); }
+         </script>",
+    );
+    for _ in 0..3 {
+        b.js.drain_pending_jobs();
+    }
+    assert_eq!(
+        run(
+            &mut b,
+            "out[3] = [...new Uint8Array(out[3])].join(' '); out[4] = out[4].length; out.concat(told, none.error.name).join('|')"
+        ),
+        "\"가나|가나|data:text/x;base64,77u/6rCA64KY|239 187 191 234 176 128 235 130 152|9|1|0 1  true 2 9|abort|loadend|TypeError|AbortError\""
+    );
 }
 
 #[test]
@@ -4219,14 +4258,19 @@ fn a_page_s_own_stream_is_the_body_of_a_response() {
            try { var text = late.text(); } finally { Object.defineProperty(Promise.prototype, 'constructor', was); }
            text.then(t => { late = t + text.hasOwnProperty('constructor'); });
            var taken = source(); taken.getReader();
-           for (var f of [() => new Response(taken), () => new Request('/', { method: 'POST', body: source() })])
-             try { f(); out.push('no'); } catch (e) { out.push(e.name); }
+           try { new Response(taken); out.push('no'); } catch (e) { out.push(e.name); }
+           // How pages find out that no stream can be sent.
+           var duplex = false, asked = new Request('', { body: new ReadableStream(), method: 'POST', get duplex() { duplex = true; return 'half'; } });
+           out.push(duplex && !asked.headers.has('Content-Type'));
+           var unsent = [];
+           for (var f of [() => fetch(asked.clone()), () => fetch(asked), () => fetch('/', { method: 'POST', body: source() })])
+             f().catch(e => unsent.push(e.name));
          </script>",
     );
     b.js.drain_pending_jobs();
     assert_eq!(
-        run(&mut b, "out.push(late, fake), out.join()"),
-        "\"true,true,TypeError,TypeError,true,true,가,TypeError,okfalse,TypeError\""
+        run(&mut b, "out.push(late, fake, ...unsent), out.join()"),
+        "\"true,true,TypeError,false,true,true,가,TypeError,okfalse,TypeError,TypeError,TypeError,TypeError\""
     );
 }
 

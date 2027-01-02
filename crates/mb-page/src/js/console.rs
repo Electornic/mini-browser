@@ -35,9 +35,10 @@ const MAX_BUFFERED: usize = 200;
 /// the memory with it, or what the agent reads.
 const MAX_TEXT: usize = 10_000;
 
-/// `text`, cut to [`MAX_TEXT`] with a note of what is gone.
+/// `text`, cut to [`MAX_TEXT`] with a note of what is gone (for which there
+/// is room, so that one cut already stays as it is).
 fn cut(mut text: String) -> String {
-    if text.len() > MAX_TEXT {
+    if text.len() > MAX_TEXT + 100 {
         let end = text.floor_char_boundary(MAX_TEXT);
         let gone = text.len() - end;
         text.truncate(end);
@@ -56,7 +57,10 @@ pub(super) fn push(buffer: &ConsoleBuffer, level: &'static str, text: String) {
     if buf.len() >= MAX_BUFFERED {
         buf.remove(0);
     }
-    buf.push(ConsoleMessage { level, text });
+    buf.push(ConsoleMessage {
+        level,
+        text: cut(text),
+    });
 }
 
 fn sink(buffer: &ConsoleBuffer, level: &'static str) -> impl Fn(Text) + 'static {

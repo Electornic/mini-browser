@@ -12,6 +12,8 @@
         try { return StringCtor(value); } catch (e) {}
         try { return Reflect.apply(tagOf, value, []); } catch (e) { return '[object]'; }
     }
+    // (`console_timers_boot.js` takes it.)
+    globalThis.__mb_shown = shown;
     var sinks = {
         log: globalThis.__mb_console_log,
         warn: globalThis.__mb_console_warn,

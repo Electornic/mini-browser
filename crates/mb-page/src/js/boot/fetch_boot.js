@@ -288,13 +288,10 @@
     // body → null.
     function extractBody(body) {
         if (body == null) return null;
-        noStream(body);
         var e = bodySlot.extract(body);
         return [e[1] ? bytesToText(e[0]) : e[0], e[2], e];
     }
-    function noStream(body) {
-        if (slot.isStream(body)) throw new TypeErrorCtor('A request cannot send a ReadableStream here');
-    }
+    function streamError() { return new TypeErrorCtor('A request cannot send a ReadableStream here'); }
     function freshHeaders(init) {
         return init === undefined ? new Headers() : new Headers(init);
     }
@@ -410,6 +407,7 @@
             headers: null,
             body: from ? from.body : null,
             sent: from ? from.sent : null,
+            stream: from ? from.stream : false,
             signal: init.signal !== undefined ? init.signal : from ? from.signal : null,
             credentials: StringCtor(init.credentials || (from ? from.credentials : 'same-origin')),
             mode: StringCtor(init.mode || (from ? from.mode : 'cors')),
@@ -432,6 +430,9 @@
             var b = extractBody(init.body);
             st.body = b === null ? null : b[0];
             st.sent = b === null ? null : b[2];
+            // (Made as in a browser that sends no streams, whose text it is:
+            // pages look at its type to find out. Only sending it fails.)
+            st.stream = slot.isStream(init.body);
             if (b !== null) setDefaultType(st.headers, b[1]);
         }
         if (st.body !== null && (st.method === 'GET' || st.method === 'HEAD')) {
@@ -484,6 +485,7 @@
                      body: rs.body === null ? undefined : rs.body };
             url = rs.url;
             sent = rs.sent;
+            if (rs.stream) return Promise.reject(streamError());
         }
         var method = 'GET';
         var headers_flat = [];
@@ -503,7 +505,7 @@
                     for (var i = 0; i < l.length; i++) apply(arrPush, headers_flat, [l[i][0], l[i][1]]);
                 }
                 if (init.body != null) {
-                    noStream(init.body);
+                    if (slot.isStream(init.body)) throw streamError();
                     var e = sent || bodySlot.extract(init.body);
                     body = e[0]; binary = e[1]; contentType = e[2];
                 }

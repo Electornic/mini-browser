@@ -20,7 +20,7 @@ mod grid;
 pub mod hover_reach;
 mod inline;
 pub mod layer;
-pub use inline::{declaration_texts, is_shorthand_value, longhands_of};
+pub use inline::{declaration_texts, is_wrong_for_shorthand, one_value, sets_all_of, sets_some_of};
 mod layout_values;
 mod logical;
 pub mod media;

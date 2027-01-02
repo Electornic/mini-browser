@@ -29,10 +29,16 @@
         globalThis.__mb_set_pending(queue.length + rafQueue.length, rafQueue.length);
     }
 
+    // (A browser counts in whole milliseconds.)
+    function wait(ms) {
+        ms = +ms;
+        return ms > 0 ? ms - (ms % 1 || 0) : 0;
+    }
+
     globalThis.setTimeout = function (cb, ms) {
         var id = ++nextId;
         if (typeof cb !== 'function') { cancelled[id] = true; return id; }
-        var delay = Math.max(0, +ms || 0);
+        var delay = wait(ms);
         queue.push({
             id: id, cb: cb, args: apply(slice, arguments, [2]), delay: delay, repeat: false,
             deadline: globalThis.__mb_clock_now() + delay, src: survey.src(),
@@ -44,7 +50,7 @@
     globalThis.setInterval = function (cb, ms) {
         var id = ++nextId;
         if (typeof cb !== 'function') { cancelled[id] = true; return id; }
-        var delay = Math.max(0, +ms || 0);
+        var delay = wait(ms);
         queue.push({
             id: id, cb: cb, args: apply(slice, arguments, [2]), delay: delay, repeat: true,
             deadline: globalThis.__mb_clock_now() + delay, src: survey.src(),
