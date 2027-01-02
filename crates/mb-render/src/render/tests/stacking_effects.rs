@@ -498,5 +498,10 @@ fn a_row_that_is_moved_or_see_through_takes_its_cells_along() {
         text("position: relative; left: 5px; top: 3px"),
         (x + 5.0, y + 3.0, a)
     );
+    // (A percentage is of the table.)
+    assert_eq!(
+        text("position: relative; top: 50% } table { height: 100px"),
+        (x, y + 50.0, a)
+    );
     assert!(text("opacity: 0.5").2 < a);
 }

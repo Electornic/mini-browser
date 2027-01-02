@@ -215,7 +215,9 @@ pub(super) fn layout_block_box(
             outer.x + outer.width + spacing - content_x
         };
         let needed = children.iter().map(right).fold(0.0, f32::max);
-        move_relative_rows(&mut children, content_width);
+        with_containing_block_height(cb_height, || {
+            move_relative_rows(&mut children, content_width);
+        });
         if needed > content_width + 0.01 {
             needed
         } else {
