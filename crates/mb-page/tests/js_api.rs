@@ -4124,3 +4124,32 @@ fn a_row_of_a_table_is_around_its_cells_and_shows_a_new_background() {
     );
     assert_eq!(red(&mut browser), 0);
 }
+
+// ---- 위키백과: 빈 글로 비운 요소 ------------------------------------------
+
+#[test]
+fn an_element_emptied_by_its_text_has_no_child() {
+    let mut b = page(
+        "<html><body><div id=a>x<b>y</b></div><div id=e></div><p id=p>t<!--c--></p></body></html>",
+    );
+    let source = "var out = [], seen = [], a = document.getElementById('a'), e = document.getElementById('e');
+        new MutationObserver(all => all.forEach(one => seen.push(one.addedNodes.length + '/' + one.removedNodes.length)))
+          .observe(document.body, { childList: true, subtree: true });
+        a.textContent = ''; out.push(a.childNodes.length, a.firstChild);
+        e.textContent = ''; out.push(e.childNodes.length);
+        e.textContent = 'z'; e.textContent = null; out.push(e.childNodes.length);
+        e.textContent = undefined; out.push(e.childNodes.length);
+        e.textContent = 0; out.push(e.textContent);
+        // What jQuery makes of `$('<button></button>')`.
+        var f = document.createDocumentFragment(), d = f.appendChild(document.createElement('div'));
+        d.innerHTML = '<button></button>'; var made = [...d.childNodes];
+        d.textContent = ''; f.textContent = '';
+        made.forEach(one => f.appendChild(one)); out.push(f.childNodes.length, f.firstChild.nodeName);
+        var p = document.getElementById('p'), t = p.firstChild, c = p.lastChild;
+        t.nodeValue = null; c.textContent = null; out.push(t.data + '|' + c.data);
+        t.data = undefined; out.push(t.data);
+        out.join()";
+    assert_eq!(run(&mut b, source), "\"0,,0,0,0,0,1,BUTTON,|,undefined\"");
+    b.js.drain_pending_jobs();
+    assert_eq!(run(&mut b, "seen.join()"), "\"0/2,1/0,0/1,1/0\"");
+}
