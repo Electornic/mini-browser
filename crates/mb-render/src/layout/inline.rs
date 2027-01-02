@@ -2,10 +2,12 @@
 // optional shrink-to-fit width; inline-block boxes get full block layout
 // inside but participate in the surrounding inline run.
 
+use std::sync::Arc;
+
 use crate::{
     css::{Unit, Value},
     dom::NodeType,
-    style::StyledNode,
+    style::{NodeStyle, StyledNode},
 };
 
 use super::block::{layout_block_flow_children, layout_float, text_indent};
@@ -15,10 +17,10 @@ use super::flex::{
 use super::floats;
 use super::grid::{is_grid_container, is_one_column_grid, layout_grid_children};
 use super::{
-    Dimensions, LayoutBox, Rect, apply_relative_offset, clamp_height, clamp_width, collapsed_text,
-    container_box_type, containing_block_height, content_width_value, definite_height, edge_sizes,
-    has_float, in_intrinsic_probe, intrinsic_height, intrinsic_width, is_display_none,
-    is_out_of_flow, length_like, length_value, outer_rect, ratio_content_height,
+    BoxType, Dimensions, LayoutBox, Rect, apply_relative_offset, clamp_height, clamp_width,
+    collapsed_text, container_box_type, containing_block_height, content_width_value,
+    definite_height, edge_sizes, has_float, in_intrinsic_probe, intrinsic_height, intrinsic_width,
+    is_display_none, is_out_of_flow, length_like, length_value, outer_rect, ratio_content_height,
     ratio_content_width, ratio_used_height, with_containing_block_height, with_intrinsic_probe,
 };
 
@@ -217,7 +219,7 @@ pub(super) fn splits_across_lines(child: &StyledNode, child_width: f32, line_wid
 /// An inline box CSS can break across lines or split around a block: an
 /// element laid out as plain `inline` (not an inline-block / inline-flex
 /// atom, not a replaced element or form control — those are atomic).
-pub(crate) fn is_splittable_inline(node: &StyledNode) -> bool {
+pub(crate) fn is_splittable_inline(node: &NodeStyle) -> bool {
     let NodeType::Element(element) = &node.node_type else {
         return false;
     };
@@ -263,7 +265,7 @@ pub(super) fn layout_out_of_flow(
 
 /// A `<br>` in a line of inline content: what follows it starts a new line.
 /// (One with `display: block`, floated or absolute is not on a line.)
-pub(super) fn is_forced_break(node: &StyledNode) -> bool {
+pub(super) fn is_forced_break(node: &NodeStyle) -> bool {
     matches!(&node.node_type, NodeType::Element(element) if element.tag_name == "br")
         && is_inline_node(node)
         && !is_display_none(node)
@@ -275,7 +277,7 @@ pub(super) fn is_forced_break(node: &StyledNode) -> bool {
 /// nothing else is still a line).
 pub(super) fn layout_forced_break(node: &StyledNode, x: f32, y: f32) -> LayoutBox {
     LayoutBox {
-        box_type: super::line_piece(node),
+        box_type: BoxType::BlockNode(Arc::clone(&node.own)),
         dimensions: Dimensions {
             content: Rect {
                 x,
@@ -372,7 +374,7 @@ fn layout_inline_node(node: &StyledNode, x: f32, y: f32, parent_width: f32) -> L
     };
 
     let mut layout_box = LayoutBox {
-        box_type: super::line_piece(node),
+        box_type: BoxType::BlockNode(Arc::clone(&node.own)),
         dimensions: Dimensions {
             content: Rect {
                 x: content_x,
@@ -411,7 +413,7 @@ fn layout_inline_sequence_no_wrap(
     // far as layout is concerned.
     // A `<br>` ends a line here too: `rest` starts after it.
     let line_offset = |rest: &[StyledNode]| {
-        let end = rest.iter().position(is_forced_break);
+        let end = rest.iter().position(|child| is_forced_break(child));
         let line = &rest[..end.unwrap_or(rest.len())];
         let total_width: f32 = line
             .iter()
@@ -476,7 +478,7 @@ pub(super) fn uses_inline_flow(node: &StyledNode) -> bool {
             .children
             .iter()
             .filter(|child| !is_display_none(child) && !has_float(child))
-            .all(super::is_layout_whitespace_text)
+            .all(|child| super::is_layout_whitespace_text(child))
     {
         return false;
     }
@@ -602,7 +604,7 @@ pub(super) fn layout_inline_run(
     layout_inline_children(run, x, y, width, line_style, indent)
 }
 
-pub(super) fn is_inline_node(node: &StyledNode) -> bool {
+pub(super) fn is_inline_node(node: &NodeStyle) -> bool {
     match node.value("display") {
         Some(Value::Keyword(keyword)) if keyword == "block" => return false,
         Some(Value::Keyword(keyword)) if keyword == "flex" || keyword == "grid" => {
@@ -625,7 +627,7 @@ pub(super) fn is_inline_node(node: &StyledNode) -> bool {
 }
 
 /// What [`is_inline_node`] says of a node without a `display`.
-fn is_inline_by_its_tag(node: &StyledNode) -> bool {
+fn is_inline_by_its_tag(node: &NodeStyle) -> bool {
     match &node.node_type {
         // Comments never reach the styled tree (style_tree_inner skips them).
         NodeType::Comment(_) | NodeType::DocumentFragment => false,
@@ -694,7 +696,7 @@ pub(super) fn is_link_like_flex_box(node: &StyledNode) -> bool {
 /// Whether the tag of `node` is a box on a line whatever is in it: a picture, a
 /// field, a `<button>`. (As a flex box it still is one here. Unlike an `<a>`, it
 /// is no wider than what is in it then.)
-fn is_atomic_tag(node: &StyledNode) -> bool {
+fn is_atomic_tag(node: &NodeStyle) -> bool {
     matches!(&node.node_type, NodeType::Element(element)
         if matches!(element.tag_name.as_str(),
             "img" | "canvas" | "iframe" | "svg" | "input" | "select" | "textarea" | "button"))
@@ -702,7 +704,7 @@ fn is_atomic_tag(node: &StyledNode) -> bool {
 
 /// The replaced elements the layout sizes on its own (`img`, `canvas`,
 /// inline `svg`, `iframe`).
-pub(super) fn is_replaced(node: &StyledNode) -> bool {
+pub(super) fn is_replaced(node: &NodeStyle) -> bool {
     matches!(&node.node_type, NodeType::Element(element)
         if element.tag_name.eq_ignore_ascii_case("img")
             || element.tag_name.eq_ignore_ascii_case("canvas")
@@ -724,7 +726,7 @@ fn is_image(node: &StyledNode) -> bool {
 /// `inline-block`, and `inline-flex` / `inline-grid` (compat round 7 3c —
 /// those two were left to the tag list, so a `div` one was a block and an
 /// `a` one a plain inline box).
-pub(super) fn is_inline_block(node: &StyledNode) -> bool {
+pub(super) fn is_inline_block(node: &NodeStyle) -> bool {
     matches!(node.value("display"), Some(Value::Keyword(keyword)) if is_atomic_inline_keyword(keyword))
 }
 
@@ -785,10 +787,9 @@ thread_local! {
 /// `inline_total_size` is a pure function of the styled node and the
 /// available width, so one pass can reuse each answer.
 ///
-/// Keyed by the DOM `NodeId`, not the `StyledNode`'s address: layout boxes
-/// and taffy boundary leaves hold *clones* of styled subtrees (same id,
-/// same values — layout never edits styles), and the boundary clones are
-/// freed mid-pass, so an address could be reused by a different node. A
+/// Keyed by the DOM `NodeId`, not the `StyledNode`'s address: taffy boundary
+/// leaves hold *clones* of styled subtrees (same id, same values — layout
+/// never edits styles), which are freed mid-pass, so an address could be reused by a different node. A
 /// nested pass (another tree, same ids) gets its own memo; the outer one is
 /// restored afterwards, also on a panic. Lookup only — the map's order
 /// never leaks (determinism).
@@ -2350,7 +2351,7 @@ fn takes_inline_space(child: &StyledNode) -> bool {
 }
 
 /// Whether the words of a text that wraps stick out of a narrower box.
-pub(super) fn words_stay_whole(node: &StyledNode) -> bool {
+pub(super) fn words_stay_whole(node: &NodeStyle) -> bool {
     super::line_flow::stay_whole(node)
         && super::line_flow::collapsible_text(node)
         && !text_never_wraps(node)
@@ -2400,11 +2401,16 @@ pub(super) fn intrinsic_height_at(node: &StyledNode, width: f32) -> f32 {
     }
 }
 
-pub(super) fn inline_text_line_count(node: &StyledNode, text: &str, wrap_width: f32) -> u32 {
+fn inline_text_line_count(node: &StyledNode, text: &str, wrap_width: f32) -> u32 {
     if words_stay_whole(node) {
         let room = width_of_its_words(node, wrap_width.max(0.0));
         return super::line_flow::wrap_starts(node, text, room, true).len() as u32;
     }
+    broken_text_line_count(node, text, wrap_width)
+}
+
+/// [`inline_text_line_count`] of a text whose words may break.
+pub(super) fn broken_text_line_count(node: &NodeStyle, text: &str, wrap_width: f32) -> u32 {
     let wrap = (!text_never_wraps(node)).then_some(wrap_width);
     text_line_count(node, text, wrap)
 }
@@ -2412,7 +2418,7 @@ pub(super) fn inline_text_line_count(node: &StyledNode, text: &str, wrap_width: 
 /// Rows of `text` (already collapsed) at `node`'s font, broken at
 /// `wrap_width` when it is `Some` — and at preserved newlines either way.
 /// Layout reserves this many line boxes; paint lays the rows out the same.
-pub(crate) fn text_line_count(node: &StyledNode, text: &str, wrap_width: Option<f32>) -> u32 {
+pub(crate) fn text_line_count(node: &NodeStyle, text: &str, wrap_width: Option<f32>) -> u32 {
     if crate::font_system::shared_font_system().is_none() {
         return 1;
     }
@@ -2431,14 +2437,14 @@ pub(crate) fn text_line_count(node: &StyledNode, text: &str, wrap_width: Option<
 /// newlines, never to fit the width (compat round 7 3a — line counting
 /// wrapped it anyway, and cosmic-text's default wrap broke inside words:
 /// github's "Branche/s", daum's one-line titles on two rows).
-pub(crate) fn text_never_wraps(node: &StyledNode) -> bool {
+pub(crate) fn text_never_wraps(node: &NodeStyle) -> bool {
     matches!(
         node.value("white-space"),
         Some(Value::Keyword(kw)) if kw == "nowrap" || kw == "pre"
     )
 }
 
-pub(super) fn inline_font_size(node: &StyledNode) -> f32 {
+pub(super) fn inline_font_size(node: &NodeStyle) -> f32 {
     // font-size is always Px after the style pass, so the percent base is irrelevant here.
     length_value(node, "font-size", 0.0).unwrap_or(16.0)
 }
@@ -2453,7 +2459,7 @@ pub(crate) const NORMAL_LINE_HEIGHT_RATIO: f32 = 1.2;
 
 /// One line's height for `node`'s text (`line-height` against its own
 /// `font-size`). A text box is this times its line count tall.
-pub fn inline_line_height_px(node: &StyledNode) -> f32 {
+pub fn inline_line_height_px(node: &NodeStyle) -> f32 {
     // CSS `line-height` resolves against the element's *own* font-size:
     // - <number>: bare multiplier (inherits as the number, applied per element)
     // - <length>: absolute (em/rem already converted to Px during style)
@@ -2469,7 +2475,7 @@ pub fn inline_line_height_px(node: &StyledNode) -> f32 {
     }
 }
 
-fn inline_char_width(node: &StyledNode) -> f32 {
+fn inline_char_width(node: &NodeStyle) -> f32 {
     inline_font_size(node) * 0.75
 }
 
@@ -2480,7 +2486,7 @@ fn inline_char_width(node: &StyledNode) -> f32 {
 // `state::install_fonts`) falls back to the legacy character-count ×
 // `font_size * 0.75` estimate so layout assertions stay deterministic
 // without touching the host's font set.
-pub(super) fn measure_inline_text(node: &StyledNode, text: &str) -> f32 {
+pub(super) fn measure_inline_text(node: &NodeStyle, text: &str) -> f32 {
     if crate::font_system::shared_font_system().is_none() {
         return text.chars().count() as f32 * inline_char_width(node);
     }
@@ -2495,7 +2501,7 @@ pub(super) fn measure_inline_text(node: &StyledNode, text: &str) -> f32 {
     .0
 }
 
-fn inline_font_family(node: &StyledNode) -> Option<String> {
+fn inline_font_family(node: &NodeStyle) -> Option<String> {
     super::properties::font_families(node)
 }
 
@@ -2518,7 +2524,7 @@ pub(super) fn vertical_align_shift_dy(node: &StyledNode) -> Option<f32> {
     }
 }
 
-pub(super) fn inline_font_weight(node: &StyledNode) -> u16 {
+pub(super) fn inline_font_weight(node: &NodeStyle) -> u16 {
     // Mirrors `display_list::font_weight_value`: keyword bold/normal map to
     // 700/400, numeric values pass through clamped, anything else falls
     // back to the cosmic-text default of 400. Inline measurement consults

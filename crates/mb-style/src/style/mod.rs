@@ -22,6 +22,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::Rc,
+    sync::Arc,
 };
 
 use crate::{
@@ -57,10 +58,19 @@ pub const MAX_CSS_LENGTH: f32 = 33_554_431.0;
 // post-mutation tree without a fresh styling pass.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StyledNode {
+    /// The node's own, shared by every copy of the tree and by the boxes laid
+    /// out from it. Reads go through (`node.value(…)`); [`Self::own_mut`]
+    /// writes.
+    pub own: Arc<NodeStyle>,
+    pub children: Vec<StyledNode>,
+}
+
+/// What is a styled node's own, without the nodes in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeStyle {
     pub node_id: NodeId,
     pub node_type: NodeType,
     pub specified_values: PropertyMap,
-    pub children: Vec<StyledNode>,
     /// `display: contents` elements this node was lifted through, innermost
     /// first — filled only by layout's flattening pass (compat round 4 3a,
     /// `layout::contents`), empty in the style pass's tree. Lets consumers
@@ -80,7 +90,25 @@ pub struct StyledNode {
     /// An inline `<svg>`'s document (compat round 7 3e): its descendants
     /// are styled and serialized here instead of being `children` — the
     /// `<svg>` is one replaced box for layout, painted from this markup.
-    pub svg: Option<std::sync::Arc<InlineSvg>>,
+    pub svg: Option<Arc<InlineSvg>>,
+}
+
+impl std::ops::Deref for StyledNode {
+    type Target = NodeStyle;
+
+    fn deref(&self) -> &NodeStyle {
+        &self.own
+    }
+}
+
+impl From<NodeStyle> for StyledNode {
+    /// A node with nothing in it.
+    fn from(own: NodeStyle) -> Self {
+        StyledNode {
+            own: Arc::new(own),
+            children: Vec::new(),
+        }
+    }
 }
 
 /// `::before` or `::after`, or the box around text that is right in a flex or
@@ -144,15 +172,22 @@ pub struct GeneratedText {
 }
 
 impl StyledNode {
-    /// A copy of the node alone. One with what it holds costs the whole
-    /// subtree: a box that is one of several of its node (a piece of it on a
-    /// line) takes this.
-    pub fn without_children(&self) -> StyledNode {
-        StyledNode {
+    /// The node's own, to change here alone: what other trees and boxes share
+    /// is copied first.
+    pub fn own_mut(&mut self) -> &mut NodeStyle {
+        Arc::make_mut(&mut self.own)
+    }
+}
+
+impl NodeStyle {
+    /// A text node's own with another text: a part of it that has a box of
+    /// its own (a line). (Not by [`Arc::make_mut`], which copies the whole text
+    /// for each of its lines first.)
+    pub fn with_text(&self, text: String) -> NodeStyle {
+        NodeStyle {
             node_id: self.node_id,
-            node_type: self.node_type.clone(),
+            node_type: NodeType::Text(text),
             specified_values: self.specified_values.clone(),
-            children: Vec::new(),
             contents_ancestors: self.contents_ancestors.clone(),
             generated: self.generated.clone(),
             pseudo: self.pseudo,
@@ -1001,24 +1036,24 @@ fn close_node(
         || generated.has_boxes()
         || generated.marker.is_some())
     .then(|| Box::new(generated));
-    let mut node = StyledNode {
+    let mut node = StyledNode::from(NodeStyle {
         node_id,
         node_type,
         specified_values,
-        children,
         contents_ancestors: Vec::new(),
         generated,
         pseudo: None,
         svg: None,
-    };
+    });
+    node.children = children;
     if is_svg {
-        node.svg = svg::serialize(
+        let svg = svg::serialize(
             &node,
             parent_values,
             document,
             &mut cascade.svg_ids.borrow_mut(),
-        )
-        .map(std::sync::Arc::new);
+        );
+        node.own_mut().svg = svg.map(Arc::new);
     }
     if is_svg || is_canvas {
         node.children = Vec::new();

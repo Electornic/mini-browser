@@ -253,7 +253,7 @@ pub(super) struct Walk<'a> {
 }
 
 /// The styled node of a box, if it has one.
-fn styled_of(layout: &LayoutBox) -> Option<&style::StyledNode> {
+fn styled_of(layout: &LayoutBox) -> Option<&style::NodeStyle> {
     match &layout.box_type {
         BoxType::BlockNode(n)
         | BoxType::FlexNode(n)
@@ -264,7 +264,7 @@ fn styled_of(layout: &LayoutBox) -> Option<&style::StyledNode> {
 }
 
 /// A declared length-ish value, compactly (`auto` when absent).
-pub(super) fn declared(node: &style::StyledNode, name: &str) -> String {
+pub(super) fn declared(node: &style::NodeStyle, name: &str) -> String {
     match node.value(name) {
         None => "auto".into(),
         Some(Value::Length(v, unit)) => format!("{v}{}", format!("{unit:?}").to_lowercase()),
@@ -275,7 +275,7 @@ pub(super) fn declared(node: &style::StyledNode, name: &str) -> String {
     }
 }
 
-pub(super) fn keyword(node: &style::StyledNode, name: &str) -> String {
+pub(super) fn keyword(node: &style::NodeStyle, name: &str) -> String {
     match node.value(name) {
         Some(Value::Keyword(k)) => k.clone(),
         Some(_) => "?".into(),
@@ -339,7 +339,7 @@ struct ClipStyle {
     label: String,
 }
 
-fn clip_style(layout: &LayoutBox, node: &style::StyledNode) -> Option<ClipStyle> {
+fn clip_style(layout: &LayoutBox, node: &style::NodeStyle) -> Option<ClipStyle> {
     let NodeType::Element(element) = &node.node_type else {
         return None;
     };

@@ -4,9 +4,9 @@
 // the old layout tree everywhere else:
 //
 // 1. The style pass runs whole (stage 3 makes it partial). Its tree, fixed
-//    up for layout (`box_tree::prepare`), is compared with the old view's —
-//    the root box holds the whole prepared tree it was laid out from. Each
-//    difference is a site: a node whose own values changed (paint-only
+//    up for layout (`box_tree::prepare`), is compared with the one the old
+//    view was laid out from (`DocumentView::styled`). Each difference is a
+//    site: a node whose own values changed (paint-only
 //    ones, `style::property_effect`, or not), or whose children did.
 // 2. A site that reaches layout needs a boundary: the nearest box above it
 //    in the old tree that is one (`boundary::is_boundary`) — at the site
@@ -20,16 +20,14 @@
 //    when it came out the size the old box was; then it is moved to where
 //    the old box sat and put in its place. A paint-only site outside every
 //    boundary keeps its boxes and gets the new values.
-// 4. The root box gets the new prepared tree (the next rebuild compares
+// 4. The view gets the new prepared tree (the next rebuild compares
 //    against it); the clip, scroll and transform tables, the display list
-//    and the link targets are built whole from the tree.
+//    and the link targets are built whole from the boxes.
 //
-// What stays old outside the boundaries is the styled subtree each box
-// carries a copy of: paint reads a box's own node only, and the boxes' own
-// values there are the new ones. `MB_INCREMENTAL_CHECK=1` compares every
-// such view with a whole build (D5).
+// `MB_INCREMENTAL_CHECK=1` compares every such view with a whole build (D5).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::*;
 use crate::layout::{BoxKey, LayoutBox};
@@ -106,7 +104,13 @@ pub fn update_document_view(
     let prepared = layout::prepare_owned(styled);
     let mut old = old;
     // `plan` asks how a box is laid out of the new tree only.
-    let plan = match layout::asking_about_one_tree(|| plan(&old.layout_root, &prepared)) {
+    let nodes = old
+        .styled
+        .as_ref()
+        .map(|styled| layout::Nodes::of(styled, |_| true));
+    let planned =
+        layout::asking_about_one_tree(|| plan(&old.layout_root, nodes.as_ref(), &prepared));
+    let plan = match planned {
         Ok(plan) => plan,
         Err(reason) => {
             let view = lay_out_whole(
@@ -121,7 +125,13 @@ pub fn update_document_view(
         }
     };
     let (relaid, relaid_records) = layout::reuse::recording(|| {
-        relay_out(&inputs, &old.layout_root, &old.stretched_heights, &plan)
+        relay_out(
+            &inputs,
+            &old.layout_root,
+            nodes.as_ref(),
+            &old.stretched_heights,
+            &plan,
+        )
     });
     let relaid = match relaid {
         Ok(relaid) => relaid,
@@ -155,6 +165,7 @@ pub fn update_document_view(
         commands,
         links,
         mut layout_root,
+        styled: old_styled,
         clips,
         scrolls,
         transforms,
@@ -184,23 +195,21 @@ pub fn update_document_view(
     }
     for (new, paths) in patches {
         for path in paths {
-            if let Some(node) = box_at_mut(&mut layout_root, &path).and_then(styled_node_mut) {
-                node.specified_values = new.specified_values.clone();
-                // A text box holds its line's text: only an element's
-                // attributes are taken.
-                if matches!(new.node_type, dom::NodeType::Element(_)) {
-                    node.node_type = new.node_type.clone();
-                }
+            if let Some(node) =
+                box_at_mut(&mut layout_root, &path).and_then(LayoutBox::styled_node_mut)
+            {
+                // A text box holds its line's text.
+                *node = match &node.node_type {
+                    dom::NodeType::Text(line) => Arc::new(new.with_text(line.clone())),
+                    _ => Arc::clone(&new.own),
+                };
             }
         }
     }
-    let husk_root = match styled_node_mut(&mut layout_root) {
-        Some(root) => std::mem::replace(root, prepared),
-        None => prepared,
-    };
     let lap = split(lap, &mut times.layout_ms);
     let mut view = inputs.finish(
         layout_root,
+        prepared,
         reads_viewport_height || root_reads_viewport_height || relaid.read_viewport_height,
         style_reads_viewport_height,
         &mut times,
@@ -215,10 +224,11 @@ pub fn update_document_view(
         commands,
         links,
         layout_root: LayoutBox {
-            box_type: layout::BoxType::BlockNode(husk_root),
+            box_type: layout::BoxType::AnonymousBlock,
             dimensions: layout::Dimensions::default(),
             children: let_go,
         },
+        styled: old_styled,
         clips,
         scrolls,
         transforms,
@@ -250,7 +260,7 @@ fn lay_out_whole(
         && !old.layout_records.is_empty()
         && old.images_key == inputs.images_key();
     let changed = (reuse || profile::enabled())
-        .then(|| changed_since(&old.layout_root, &prepared))
+        .then(|| changed_since(old.styled.as_ref()?, &prepared))
         .flatten();
     let lay_out =
         || inputs.lay_out_prepared_and_finish(prepared, style_reads_viewport_height, times, lap);
@@ -278,13 +288,13 @@ fn lay_out_whole(
     }
 }
 
-/// Which nodes changed from the tree `old_root` was laid out from to
-/// `new_root` (`None` when the trees can't be compared).
+/// Which nodes changed from `old` to `new` (`None` when the trees can't be
+/// compared).
 fn changed_since(
-    old_root: &LayoutBox,
-    new_root: &style::StyledNode,
+    old: &style::StyledNode,
+    new: &style::StyledNode,
 ) -> Option<layout::reuse::Changed> {
-    let sites = sites(old_root.styled_node()?, new_root).ok()?;
+    let sites = sites(old, new).ok()?;
     let mut changed = layout::reuse::Changed::default();
     for site in &sites {
         changed
@@ -340,16 +350,6 @@ enum SiteKind {
     Children,
     /// Only paint-only values of its own.
     Paint,
-}
-
-fn styled_node_mut(layout_box: &mut LayoutBox) -> Option<&mut style::StyledNode> {
-    match &mut layout_box.box_type {
-        layout::BoxType::BlockNode(node)
-        | layout::BoxType::FlexNode(node)
-        | layout::BoxType::GridNode(node)
-        | layout::BoxType::TableNode(node) => Some(node),
-        layout::BoxType::AnonymousBlock => None,
-    }
 }
 
 fn box_at<'a>(root: &'a LayoutBox, path: &[usize]) -> Option<&'a LayoutBox> {
@@ -443,7 +443,9 @@ fn sites<'o, 'n>(
         if hidden_both_times(old, new, &chain) {
             continue;
         }
-        if own_differs(old, new) {
+        // (A node the style pass kept is the same one, shared.)
+        let kept = Arc::ptr_eq(&old.own, &new.own);
+        if !kept && own_differs(old, new) {
             out.push(Site {
                 chain: chain.clone(),
                 old_chain: old_chain.clone(),
@@ -451,7 +453,8 @@ fn sites<'o, 'n>(
             });
             continue;
         }
-        if old.specified_values != new.specified_values || old.node_type != new.node_type {
+        if !kept && (old.specified_values != new.specified_values || old.node_type != new.node_type)
+        {
             if values_reach_layout(&old.specified_values, &new.specified_values) {
                 out.push(Site {
                     chain: chain.clone(),
@@ -491,7 +494,7 @@ fn sites<'o, 'n>(
 /// or anything under it, so what changed there changes no layout and no
 /// paint (enwiki's titlebar contents button, hidden at 1280, flips a class
 /// on its label as the page scrolls). The new values still reach the
-/// view's tree, which the root box takes whole. Not under a `<select>`,
+/// view's tree. Not under a `<select>`,
 /// whose box shows its options' text.
 fn hidden_both_times(
     old: &style::StyledNode,
@@ -564,7 +567,7 @@ fn new_subtree_holds(node: &style::StyledNode) -> bool {
     true
 }
 
-fn height_is_auto(node: &style::StyledNode) -> bool {
+fn height_is_auto(node: &style::NodeStyle) -> bool {
     match node.value("height") {
         None => true,
         Some(css::Value::Keyword(k)) => k.eq_ignore_ascii_case("auto"),
@@ -574,17 +577,18 @@ fn height_is_auto(node: &style::StyledNode) -> bool {
 
 fn plan<'o, 'n>(
     old_root: &'o LayoutBox,
+    old_nodes: Option<&'o layout::Nodes<'o>>,
     new_root: &'n style::StyledNode,
 ) -> Result<Plan<'o, 'n>, &'static str> {
-    let old_styled = old_root.styled_node().ok_or("no styled root")?;
+    let old_nodes = old_nodes.ok_or("no styled root")?;
     // No site: the layout stands as it was (a rule matched and changed
     // nothing).
-    let sites = sites(old_styled, new_root)?;
+    let sites = sites(old_nodes.root(), new_root)?;
     let paths = box_paths(old_root);
     let mut boundary_memo: HashMap<Vec<usize>, bool> = HashMap::new();
     let mut boundaries: Vec<Boundary<'o, 'n>> = Vec::new();
     let mut seen: HashSet<Vec<usize>> = HashSet::new();
-    let mut grids = boundary::GridMemo::new();
+    let mut grids = boundary::Grids::of(old_nodes);
     // Each new-tree ancestor's (laid out natively, clamps lines) — once,
     // however many sites share it (`is_native_block` reads its children).
     let mut ancestor_memo: HashMap<*const style::StyledNode, (bool, bool)> = HashMap::new();
@@ -752,7 +756,7 @@ fn stretched_in_its_row(
     let Some(layout::BoxType::GridNode(grid)) = parent.map(|p| &p.box_type) else {
         return false;
     };
-    let keyword = |n: &style::StyledNode, name: &str| match n.value(name) {
+    let keyword = |n: &style::NodeStyle, name: &str| match n.value(name) {
         Some(css::Value::Keyword(k)) => Some(k.to_ascii_lowercase()),
         _ => None,
     };
@@ -868,8 +872,9 @@ fn lay_out_alone(
         ]);
     }
     let mut alone = node.clone();
+    let values = &mut alone.own_mut().specified_values;
     for (name, value) in overrides {
-        alone.specified_values.insert(name.to_string(), value);
+        values.insert(name.to_string(), value);
     }
     // A subtree of a prepared tree: not prepared again.
     inputs.with_layout_context(|| {
@@ -884,6 +889,7 @@ fn lay_out_alone(
 fn relay_out(
     inputs: &ViewInputs<'_>,
     old_root: &LayoutBox,
+    old_nodes: Option<&layout::Nodes<'_>>,
     old_heights: &HashMap<BoxKey, f32>,
     plan: &Plan<'_, '_>,
 ) -> Result<Relaid, &'static str> {
@@ -957,6 +963,9 @@ fn relay_out(
                         let height = node.value("height");
                         return matches!(height, Some(css::Value::Length(_, css::Unit::Px)));
                     }
+                    let Some(node) = old_nodes.and_then(|nodes| nodes.get(node)) else {
+                        return false;
+                    };
                     let (alone, read) = lay_out_alone(inputs, node, other.width, None, false);
                     read_viewport_height |= read;
                     same(border_box(&alone).height, other.height)
@@ -1009,8 +1018,8 @@ fn relay_out(
         }
         // Its own node as styled (the overrides were for this layout only)
         // and its margins as its parent placed it.
-        if let Some(own) = styled_node_mut(&mut laid) {
-            own.specified_values = boundary.new.specified_values.clone();
+        if let Some(own) = laid.styled_node_mut() {
+            *own = Arc::clone(&boundary.new.own);
         }
         laid.dimensions.margin = old_box.dimensions.margin;
         let (dx, dy) = (old_border.x - new_border.x, old_border.y - new_border.y);

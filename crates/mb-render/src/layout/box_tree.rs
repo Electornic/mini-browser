@@ -92,7 +92,7 @@ use crate::{
         calc::{Calc, CalcSum},
     },
     dom::{ElementData, NodeType},
-    style::{Pseudo, PseudoPart, StyledNode},
+    style::{NodeStyle, Pseudo, PseudoPart, StyledNode},
 };
 
 use super::flex::is_flex_container;
@@ -193,7 +193,8 @@ fn prepare_root(root: &mut StyledNode) {
     map_webkit_box(root);
     trim_item_texts(root);
     if contents {
-        root.specified_values
+        root.own_mut()
+            .specified_values
             .insert("display".into(), Value::Keyword("block".into()));
     }
     blockify_if_holding_a_block(root);
@@ -238,7 +239,8 @@ fn is_block_level(child: &StyledNode) -> bool {
 /// that became a block counts as block-level here).
 fn blockify_if_holding_a_block(node: &mut StyledNode) {
     if is_splittable_inline(node) && node.children.iter().any(is_block_level) {
-        node.specified_values
+        node.own_mut()
+            .specified_values
             .insert("display".into(), Value::Keyword("block".into()));
     }
 }
@@ -246,7 +248,10 @@ fn blockify_if_holding_a_block(node: &mut StyledNode) {
 /// The generated boxes of `node`, taken out (they become its children; the
 /// name text stays in `generated`).
 fn take_generated_boxes(node: &mut StyledNode) -> (Option<StyledNode>, Option<StyledNode>) {
-    match node.generated.as_deref_mut() {
+    if !node.generated.as_ref().is_some_and(|g| g.has_boxes()) {
+        return (None, None);
+    }
+    match node.own_mut().generated.as_deref_mut() {
         Some(g) => (g.before_box.take(), g.after_box.take()),
         None => (None, None),
     }
@@ -301,6 +306,7 @@ pub(super) fn flatten_children(node: &mut StyledNode) {
                     child.children = Vec::new();
                     take_generated_boxes(&mut child);
                     child
+                        .own_mut()
                         .specified_values
                         .insert("display".into(), Value::Keyword("none".into()));
                     out.push(child);
@@ -309,7 +315,7 @@ pub(super) fn flatten_children(node: &mut StyledNode) {
                 flatten_children(&mut child);
                 let lifted_through = child.node_id;
                 for mut lifted in child.children {
-                    lifted.contents_ancestors.push(lifted_through);
+                    lifted.own_mut().contents_ancestors.push(lifted_through);
                     out.push(lifted);
                 }
                 continue;
@@ -472,7 +478,9 @@ fn fit_and_align(node: &mut StyledNode, align: Option<BlockAlign>) {
     }
     if has_margins && let Some(margin) = margin_beside(node, align) {
         let margin = Value::Calc(Box::new(margin));
-        node.specified_values.insert("margin-left".into(), margin);
+        node.own_mut()
+            .specified_values
+            .insert("margin-left".into(), margin);
         return;
     }
     for side in sides {
@@ -561,7 +569,8 @@ fn leave_room_for_margins(node: &mut StyledNode) -> bool {
         }
     }
     let least = Calc::Min(vec![Calc::Sum(max), Calc::Sum(room)]);
-    node.specified_values
+    node.own_mut()
+        .specified_values
         .insert("max-width".into(), Value::Calc(Box::new(least)));
     true
 }
@@ -581,8 +590,17 @@ fn is_in_a_text_item(child: &StyledNode) -> (bool, bool) {
     }
 }
 
+/// Takes `name` off `node`. (Most have nothing to take off: they stay shared
+/// with the styled tree.)
+fn unset(node: &mut StyledNode, name: &str) {
+    if node.specified_values.contains_key(name) {
+        node.own_mut().specified_values.remove(name);
+    }
+}
+
 fn set(node: &mut StyledNode, name: &str, value: &str) {
-    node.specified_values
+    node.own_mut()
+        .specified_values
         .insert(name.into(), Value::Keyword(value.into()));
 }
 
@@ -594,7 +612,7 @@ fn fit_pictures(node: &mut StyledNode) {
         let Some(ratio) = svg_fill_ratio(child) else {
             continue;
         };
-        let values = &mut child.specified_values;
+        let values = &mut child.own_mut().specified_values;
         if !matches!(values.get("aspect-ratio"), Some(Value::Number(_))) {
             values.insert("aspect-ratio".into(), Value::Number(ratio));
         }
@@ -641,7 +659,7 @@ fn text_item(children: Vec<StyledNode>) -> StyledNode {
         let of_two = u16::from(part.pseudo == Pseudo::After);
         part.item.saturating_mul(2).saturating_add(1 + of_two)
     });
-    StyledNode {
+    let mut item = StyledNode::from(NodeStyle {
         node_id: first.node_id,
         node_type: NodeType::Element(ElementData::new(Pseudo::Text.tag(), Default::default())),
         specified_values: values,
@@ -652,8 +670,9 @@ fn text_item(children: Vec<StyledNode>) -> StyledNode {
             item,
         }),
         svg: None,
-        children,
-    }
+    });
+    item.children = children;
+    item
 }
 
 /// The inline children that say a width of a `<button>` with `display: flex` or
@@ -698,7 +717,7 @@ fn items_with_a_width(node: &StyledNode) -> Vec<usize> {
 /// 6 on a node whose children and `display` are already fixed up.
 fn trim_item_texts(node: &mut StyledNode) {
     for (index, text) in trimmed_item_texts(node) {
-        node.children[index].node_type = NodeType::Text(text);
+        node.children[index].own_mut().node_type = NodeType::Text(text);
     }
 }
 
@@ -788,7 +807,7 @@ fn clamps_lines(node: &StyledNode) -> bool {
 /// `display` it lays out as.
 fn map_webkit_box(node: &mut StyledNode) {
     if !is_webkit_box(node) {
-        node.specified_values.remove(LINE_CLAMP);
+        unset(node, LINE_CLAMP);
         return;
     }
     let inline =
@@ -816,7 +835,7 @@ fn map_webkit_box(node: &mut StyledNode) {
             "center" => "center",
             _ => "stretch",
         });
-    node.specified_values.remove(LINE_CLAMP);
+    unset(node, LINE_CLAMP);
     set(node, "display", if inline { "inline-flex" } else { "flex" });
     set(
         node,
@@ -827,17 +846,17 @@ fn map_webkit_box(node: &mut StyledNode) {
     match justify {
         Some(justify) => set(node, "justify-content", justify),
         None => {
-            node.specified_values.remove("justify-content");
+            unset(node, "justify-content");
         }
     }
     match items {
         Some(items) => set(node, "align-items", items),
         None => {
-            node.specified_values.remove("align-items");
+            unset(node, "align-items");
         }
     }
     for name in ["column-gap", "row-gap", "gap"] {
-        node.specified_values.remove(name);
+        unset(node, name);
     }
 }
 
@@ -848,11 +867,13 @@ fn webkit_box_item(item: &mut StyledNode) {
         Some(Value::Number(n)) if *n >= 0.0 && n.is_finite() => *n,
         _ => 0.0,
     };
-    item.specified_values
+    item.own_mut()
+        .specified_values
         .insert("flex-grow".into(), Value::Number(flex));
-    item.specified_values
+    item.own_mut()
+        .specified_values
         .insert("flex-shrink".into(), Value::Number(flex));
-    item.specified_values.remove("flex-basis");
+    unset(item, "flex-basis");
 }
 
 /// The round 5 copy-based preparation, kept verbatim as the reference the
@@ -866,9 +887,13 @@ pub(super) mod reference {
         LINE_CLAMP, clamps_lines, closed_details_summary, contents_acts_as_none, declares_contents,
         is_block_level, is_vertical_webkit_box, is_webkit_box, keyword, webkit_box_item,
     };
-    use crate::{css::Value, dom::NodeType, style::StyledNode};
+    use crate::{
+        css::Value,
+        dom::NodeType,
+        style::{NodeStyle, StyledNode},
+    };
 
-    use super::{is_splittable_inline, set};
+    use super::{is_splittable_inline, set, unset};
 
     /// The styled tree layout runs on: `root` itself when neither fix-up
     /// applies anywhere (no copy), else a copy with every `contents` element
@@ -880,7 +905,8 @@ pub(super) mod reference {
         }
         let mut copy = shallow_copy(root);
         if declares_contents(root) {
-            copy.specified_values
+            copy.own_mut()
+                .specified_values
                 .insert("display".into(), Value::Keyword("block".into()));
         }
         copy.children = flattened_children(root);
@@ -918,7 +944,8 @@ pub(super) mod reference {
     /// inline that became a block counts as block-level here).
     fn blockify_if_holding_a_block(node: &mut StyledNode) {
         if is_splittable_inline(node) && node.children.iter().any(is_block_level) {
-            node.specified_values
+            node.own_mut()
+                .specified_values
                 .insert("display".into(), Value::Keyword("block".into()));
         }
     }
@@ -926,11 +953,10 @@ pub(super) mod reference {
     /// `node` without its children (and without its generated boxes, which
     /// [`flattened_children`] makes children; the name text stays).
     fn shallow_copy(node: &StyledNode) -> StyledNode {
-        StyledNode {
+        StyledNode::from(NodeStyle {
             node_id: node.node_id,
             node_type: node.node_type.clone(),
             specified_values: node.specified_values.clone(),
-            children: Vec::new(),
             contents_ancestors: node.contents_ancestors.clone(),
             generated: node.generated.as_ref().map(|g| {
                 Box::new(crate::style::GeneratedContent {
@@ -943,7 +969,7 @@ pub(super) mod reference {
             }),
             pseudo: node.pseudo,
             svg: node.svg.clone(),
-        }
+        })
     }
 
     fn flattened_children(node: &StyledNode) -> Vec<StyledNode> {
@@ -963,13 +989,14 @@ pub(super) mod reference {
                 if contents_acts_as_none(child) {
                     let mut hidden = shallow_copy(child);
                     hidden
+                        .own_mut()
                         .specified_values
                         .insert("display".into(), Value::Keyword("none".into()));
                     out.push(hidden);
                     continue;
                 }
                 for mut lifted in flattened_children(child) {
-                    lifted.contents_ancestors.push(child.node_id);
+                    lifted.own_mut().contents_ancestors.push(child.node_id);
                     out.push(lifted);
                 }
                 continue;
@@ -992,7 +1019,7 @@ pub(super) mod reference {
     /// 5 on a copy of `original`: the `display` it lays out as.
     fn map_webkit_box(copy: &mut StyledNode, original: &StyledNode) {
         if !is_webkit_box(original) {
-            copy.specified_values.remove(LINE_CLAMP);
+            unset(copy, LINE_CLAMP);
             return;
         }
         let inline = keyword(original, "display")
@@ -1005,7 +1032,7 @@ pub(super) mod reference {
             );
             return;
         }
-        copy.specified_values.remove(LINE_CLAMP);
+        unset(copy, LINE_CLAMP);
         set(copy, "display", if inline { "inline-flex" } else { "flex" });
         let vertical = is_vertical_webkit_box(original);
         set(
@@ -1023,7 +1050,7 @@ pub(super) mod reference {
             };
             set(copy, "justify-content", justify);
         } else {
-            copy.specified_values.remove("justify-content");
+            unset(copy, "justify-content");
         }
         if let Some(align) = keyword(original, "-webkit-box-align") {
             let items = match align.to_ascii_lowercase().as_str() {
@@ -1034,10 +1061,10 @@ pub(super) mod reference {
             };
             set(copy, "align-items", items);
         } else {
-            copy.specified_values.remove("align-items");
+            unset(copy, "align-items");
         }
         for name in ["column-gap", "row-gap", "gap"] {
-            copy.specified_values.remove(name);
+            unset(copy, name);
         }
     }
 }

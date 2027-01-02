@@ -16,13 +16,13 @@ use crate::style::StyledNode;
 pub type Place = (NodeId, Rect);
 
 /// The place `node` names. `None` when it isn't rendered.
-pub fn fragment_place(layout_root: &layout::LayoutBox, node: NodeId) -> Option<Place> {
-    let path = styled_path(layout_root.styled_node()?, node)?;
+pub fn fragment_place(view: &DocumentView, node: NodeId) -> Option<Place> {
+    let path = styled_path(view.styled.as_ref()?, node)?;
     if path.iter().any(|n| layout::is_display_none(n)) {
         return None;
     }
     let (&target, around) = path.split_last()?;
-    let boxes = Boxes::of(layout_root);
+    let boxes = Boxes::of(&view.layout_root);
     let own = boxes.whole.get(&target.node_id).copied();
     if let Some(own) = own
         && (own.height > 0.0 || !is_empty_inline(target))

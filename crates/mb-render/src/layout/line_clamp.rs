@@ -14,11 +14,13 @@
 // `overflow: hidden` (which every clamping page sets), through the clip
 // table like any overflow.
 
+use std::sync::Arc;
+
 use crate::{css::Value, dom::NodeType, style::StyledNode};
 
 use super::box_tree::LINE_CLAMP;
 use super::inline::{
-    inline_line_height_px, inline_text_line_count, is_replaced, measure_inline_text,
+    broken_text_line_count, inline_line_height_px, is_replaced, measure_inline_text,
     words_stay_whole,
 };
 use super::{BoxType, LayoutBox, box_styled_node, collapsed_text, has_float, is_out_of_flow};
@@ -245,7 +247,7 @@ fn add_ellipsis(
         if kept <= 1 {
             measure_inline_text(node, candidate) <= room + 0.01
         } else if !words_stay_whole(node) {
-            inline_text_line_count(node, candidate, wrap) as usize <= kept
+            broken_text_line_count(node, candidate, wrap) as usize <= kept
         } else {
             let starts = super::line_flow::wrap_starts(node, candidate, wrap, true);
             let last = starts
@@ -271,9 +273,7 @@ fn add_ellipsis(
     } else {
         content.width
     };
-    let mut node = node.clone();
-    node.node_type = NodeType::Text(clipped);
-    text_box.box_type = BoxType::BlockNode(node);
+    text_box.box_type = BoxType::BlockNode(Arc::new(node.with_text(clipped)));
     text_box.dimensions.content.width = width;
     if continues {
         text_box.dimensions.content.height = line_height * kept as f32;
