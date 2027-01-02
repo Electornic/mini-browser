@@ -963,6 +963,7 @@ pub const RENDERED: &[&str] = &[
     "gap",
     "grid-area",
     "grid-auto-flow",
+    "grid-auto-rows",
     "grid-column",
     "grid-row",
     "grid-template-areas",

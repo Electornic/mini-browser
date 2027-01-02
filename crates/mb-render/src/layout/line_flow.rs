@@ -425,8 +425,9 @@ impl<'a> Packer<'a> {
             let w = match &last {
                 Item::Open(_, edges) => left_edges(edges),
                 Item::Text { text: Some(t), .. } if self.after_break && t.is_empty() => 0.0,
-                // (After a space it is with the next word.)
-                Item::Out { .. } if self.trailing_space => 0.0,
+                // (After a space it is with the next word; a block stays
+                // below the line that it came after.)
+                Item::Out { below: false, .. } if self.trailing_space => 0.0,
                 _ => {
                     self.current.items.push(last);
                     break;
@@ -1420,7 +1421,11 @@ impl<'a> PlacedLines<'a> {
                         self.content_x
                     };
                     let laid = super::reuse::with_under(under || super::reuse::under(), || {
-                        layout_out_of_flow(node, x, line_y, self.base)
+                        if is_inline_node(node) {
+                            layout_out_of_flow(node, x, line_y, self.base)
+                        } else {
+                            super::block::layout_out_of_flow_in_block(node, x, line_y, self.base)
+                        }
                     });
                     placer.add(laid, None);
                 }

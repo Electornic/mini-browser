@@ -87,6 +87,47 @@ fn what_is_in_a_box_as_tall_as_its_container_follows_its_height() {
             assert_eq!(border(layout, "i"), (0.0, 15.0, 10.0, 10.0), "{path}");
         },
     );
+    // A limit makes the box that tall and no more: its height is still `auto`
+    // for the percentages in it.
+    for (limit, height) in [("min-height: 100%", 200.0), ("max-height: 10%", 20.0)] {
+        let css = format!(
+            ".o {{ position: relative; height: 200px }}
+             .a {{ position: absolute; width: 100px; {limit} }} .c {{ height: 50% }}
+             .s {{ height: 40px }}"
+        );
+        let html = "<div class=o><div><div class=a><div class=c>\
+                    <div class=s></div></div></div></div></div>";
+        both(html, &css, 800.0, |layout, path| {
+            let heights = (height_of(layout, "a"), height_of(layout, "c"));
+            assert_eq!(heights, (height, 40.0), "{path} {limit}");
+        });
+    }
+}
+
+#[test]
+fn a_block_out_of_the_flow_in_a_line_is_a_block() {
+    // As wide as its two sides leave, with nothing in it.
+    let css = ".p { position: relative; width: 400px; line-height: 20px }
+        .a { position: absolute; left: 0; right: 0; height: 10px }";
+    both(
+        "<div class=p>text<div class=a></div><div></div></div>",
+        css,
+        800.0,
+        |layout, path| assert_eq!(border(layout, "a").2, 400.0, "{path}"),
+    );
+    // Below the line that it came after, though the next word is there too.
+    let css = ".p { position: relative; width: 100px; font-size: 16px; line-height: 20px }
+        .c { display: inline-block; width: 80px; height: 20px; vertical-align: top }
+        .a { position: absolute; width: 10px; height: 10px }";
+    both(
+        "<div class=p><span class=c></span> <div class=a></div><span class='c z'></span></div>",
+        css,
+        800.0,
+        |layout, path| {
+            assert_eq!(border(layout, "z").1, 20.0, "{path}");
+            assert_eq!(border(layout, "a"), (0.0, 20.0, 10.0, 10.0), "{path}");
+        },
+    );
 }
 
 #[test]

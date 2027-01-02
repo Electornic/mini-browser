@@ -259,14 +259,16 @@ fn resolve_percent_height(layout_box: &mut LayoutBox, cb: ContainingBlock, tree:
         return;
     }
     let current = layout_box.dimensions.content.height;
-    let height = with_containing_block_height(Some(cb.height), || {
-        definite_height(node).unwrap_or_else(|| clamp_height(node, current))
+    let (height, auto) = with_containing_block_height(Some(cb.height), || {
+        let own = definite_height(node);
+        let height = own.unwrap_or_else(|| clamp_height(node, current));
+        (height, own.is_none())
     });
     if (height - current).abs() < 0.5 || is_replaced(node) {
         layout_box.dimensions.content.height = height;
         return;
     }
-    lay_out_as_tall_as(layout_box, height, cb, tree);
+    lay_out_as_tall_as(layout_box, height, auto, cb, tree);
 }
 
 /// An absolutely positioned non-replaced box with `top` and `bottom` and
@@ -312,14 +314,16 @@ fn resolve_inset_height(layout_box: &mut LayoutBox, cb: ContainingBlock, tree: &
     if (used - d.content.height).abs() < 0.5 {
         return;
     }
-    lay_out_as_tall_as(layout_box, used, cb, tree);
+    lay_out_as_tall_as(layout_box, used, false, cb, tree);
 }
 
 /// Lays the box out again with its pass-1 width and edges fixed and a content
-/// height of `used`, then gives it back its own styles.
+/// height of `used`, then gives it back its own styles. Where it is `auto` and
+/// only limited to that, a percentage in it is still of no height.
 fn lay_out_as_tall_as(
     layout_box: &mut LayoutBox,
     used: f32,
+    auto: bool,
     cb: ContainingBlock,
     tree: &Nodes<'_>,
 ) {
@@ -329,9 +333,9 @@ fn lay_out_as_tall_as(
     let d = layout_box.dimensions;
     let px = |v: f32| Value::Length(v, Unit::Px);
     let forced_values = [
-        ("height", Some(px(used))),
-        ("min-height", None),
-        ("max-height", None),
+        ("height", (!auto).then(|| px(used))),
+        ("min-height", auto.then(|| px(used))),
+        ("max-height", auto.then(|| px(used))),
         ("width", Some(px(d.content.width))),
         ("min-width", None),
         ("max-width", None),
