@@ -7,6 +7,8 @@
 // `ContainingBlock` lives here because the only callers that build one
 // are the entry shim in mod.rs and this module itself.
 
+use std::sync::Arc;
+
 use super::{
     BoxType, LayoutBox, Rect,
     block::{float_width, layout_node, layout_out_of_flow_in_block},
@@ -306,14 +308,14 @@ fn resolve_inset_height(layout_box: &mut LayoutBox, cb: ContainingBlock) {
         ("padding-left", Some(px(d.padding.left))),
         ("aspect-ratio", None),
     ];
+    let own = Arc::clone(&node.own);
     let mut forced = node.clone();
-    let mut saved = Vec::with_capacity(forced_values.len());
+    let values = &mut forced.own_mut().specified_values;
     for (name, value) in forced_values {
-        let old = match value {
-            Some(value) => forced.specified_values.insert(name.into(), value),
-            None => forced.specified_values.remove(name),
+        match value {
+            Some(value) => values.insert(name.into(), value),
+            None => values.remove(name),
         };
-        saved.push((name, old));
     }
     let outer = outer_rect(layout_box);
     let mut cursor = outer.y;
@@ -327,12 +329,7 @@ fn resolve_inset_height(layout_box: &mut LayoutBox, cb: ContainingBlock) {
     | BoxType::GridNode(n)
     | BoxType::TableNode(n) = &mut relaid.box_type
     {
-        for (name, old) in saved {
-            match old {
-                Some(value) => n.specified_values.insert(name.into(), value),
-                None => n.specified_values.remove(name),
-            };
-        }
+        n.own = own;
     }
     *layout_box = relaid;
 }

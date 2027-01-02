@@ -168,3 +168,22 @@ fn in_place_preparation_equals_the_round5_copy_on_random_pages() {
         assert_same_preparation(&styled, &format!("case {case}: {body} / {sheet}"));
     }
 }
+
+#[test]
+fn a_node_with_nothing_to_fix_stays_shared_with_the_styled_tree() {
+    // (Each change copies the node's values: one for a name it hasn't got
+    // would copy every node of every frame.)
+    let styled = styled_root(
+        "<div><p>plain <b>text</b></p><section><i>lifted</i></section></div>",
+        "section { display: contents }",
+    );
+    let prepared = super::super::box_tree::prepare(&styled);
+    let [p, lifted] = &prepared.children[..] else {
+        panic!("{prepared:#?}");
+    };
+    let shared =
+        |a: &style::StyledNode, b: &style::StyledNode| std::sync::Arc::ptr_eq(&a.own, &b.own);
+    assert!(shared(p, &styled.children[0]));
+    assert!(shared(&p.children[1], &styled.children[0].children[1]));
+    assert!(!shared(lifted, &styled.children[1].children[0]));
+}

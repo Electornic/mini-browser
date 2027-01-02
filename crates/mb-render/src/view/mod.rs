@@ -548,7 +548,7 @@ fn set_styled_value(root: &mut style::StyledNode, node: dom::NodeId, value: Opti
     while let Some(styled) = stack.pop() {
         if styled.node_id == node
             && styled.pseudo.is_none()
-            && let dom::NodeType::Element(element) = &mut styled.node_type
+            && let dom::NodeType::Element(element) = &mut styled.own_mut().node_type
         {
             match value {
                 Some(value) => {
@@ -571,7 +571,7 @@ fn set_field_value(layout: &mut layout::LayoutBox, node: dom::NodeId, value: Opt
     | layout::BoxType::GridNode(styled)
     | layout::BoxType::TableNode(styled) = &mut layout.box_type
         && styled.node_id == node
-        && let dom::NodeType::Element(element) = &mut styled.node_type
+        && let dom::NodeType::Element(element) = &mut styled.own_mut().node_type
     {
         match value {
             Some(value) => {
