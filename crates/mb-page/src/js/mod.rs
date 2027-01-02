@@ -183,6 +183,7 @@ pub struct InlineHandler {
 }
 
 pub(crate) use activation::MAX_QUEUED;
+pub(crate) use activation::form_controls;
 pub(crate) use activation::target_of;
 pub use activation::{ActivationAction, Opening, QueuedAction};
 pub use scroll::{Due, ScrollBoxModel, ScrollWrite};
@@ -497,6 +498,7 @@ impl JsRuntime {
             // DOM constructor ladder must land BEFORE element/document
             // registration so the wrappers (and future per-instance
             // prototype links) can reference the prototypes.
+            util::register_text(&ctx).expect("text should register");
             dom_globals::register_dom_globals(&ctx).expect("dom globals should register");
             scroll::register_history_scroll(&ctx, scroll_model.clone())
                 .expect("history scroll should register");
@@ -528,7 +530,7 @@ impl JsRuntime {
                 console_buffer.clone(),
             )
             .expect("document.write should register");
-            traversal::register_traversal(&ctx).expect("traversal should register");
+            traversal::register_traversal(&ctx, &dom).expect("traversal should register");
             // After the DOM bootstrap and `document` (it captures the node
             // factory and the document), and the console's error reporter.
             mutation::register_mutation_observer(&ctx, mutations.clone())

@@ -21,6 +21,9 @@ pub(super) fn page(path: &str, other_origin: &str) -> (&'static str, String, Str
             field.to_string() + &button(&format!("var p={pw};p.type='text';{copy}"))
         }
         "focus" => "<input aria-label=Password onfocus=\"this.type='password'\">".into(),
+        "jump" => format!(
+            "<input aria-label=Code oninput=\"{pw}.focus()\">{field}<input aria-label=Fixed readonly value=7>"
+        ),
         "form" => form("/secret/next"),
         "gone" => form("/gone"),
         "away" => form(&format!("{other_origin}/secret/next")),
@@ -153,4 +156,24 @@ fn a_refused_address_is_told_without_the_password() {
         assert!(error.to_string().contains("pw=•••"), "{error}");
         assert_hidden(&format!("{error} {error:?}"));
     }
+}
+
+/// Keys go where the page's handlers put the focus, but what an agent types
+/// into another field does not go on into a password.
+#[test]
+fn an_agents_keys_stop_before_a_password() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    let seen = b.navigate(&server.url("/secret/jump")).unwrap();
+    let code = find(&seen, Role::Textbox, "Code");
+    let after = b.type_text(code, "123", false, true).unwrap().to_text();
+    assert!(after.contains("name=\"Code\" value=\"1\""), "{after}");
+    assert!(
+        after.contains("name=\"Password\" value=(hidden, 0 chars)"),
+        "{after}"
+    );
+    // A read-only one takes none at all.
+    let fixed = find(&seen, Role::Textbox, "Fixed");
+    let err = b.type_text(fixed, "1", false, false).unwrap_err();
+    assert_eq!(err.code(), "not_a_text_field");
 }

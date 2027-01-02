@@ -9,6 +9,7 @@
 // way `JsRuntime::set_location_url` flows through to the next JS read
 // without redefining any descriptors.
 
+use super::util::Text;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -221,7 +222,7 @@ fn register_history(ctx: &Ctx<'_>, location_url: Rc<RefCell<String>>) -> Result<
     let buf = location_url;
     ctx.globals().set(
         "__mb_loc_set",
-        Func::from(move |next: String| -> String {
+        Func::from(move |Text(next): Text| -> String {
             let current = buf.borrow().clone();
             // Fail closed without an http(s) base: before `set_location_url`
             // the buffer is "" (and about:blank / data: have no origin to

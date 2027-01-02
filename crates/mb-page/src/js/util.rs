@@ -1,5 +1,33 @@
 // Small helpers shared across host-API modules.
 
+use rquickjs::{Ctx, Error, FromJs, Function, Result, Value};
+
+/// Text from a script. A string of JS can hold half a character (an emoji cut
+/// by `slice`), which no Rust string can: it comes in as U+FFFD, as it goes
+/// out to the network in any browser. A hook that takes a plain `String`
+/// throws for it.
+pub(super) struct Text(pub String);
+
+impl<'js> FromJs<'js> for Text {
+    fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> Result<Self> {
+        match String::from_js(ctx, value.clone()) {
+            Err(Error::Utf8(_)) => {
+                let whole: Function = ctx.globals().get("__mb_well_formed")?;
+                whole.call((value,)).map(Text)
+            }
+            text => text.map(Text),
+        }
+    }
+}
+
+/// What [`Text`] asks, kept from the page's own `String.prototype`.
+pub(super) fn register_text(ctx: &Ctx<'_>) -> Result<()> {
+    ctx.eval::<(), _>(
+        "Object.defineProperty(globalThis, '__mb_well_formed', \
+         { value: Function.prototype.call.bind(String.prototype.toWellFormed) });",
+    )
+}
+
 /// A request URL as the page wrote it, resolved against the document's
 /// URL (`fetch('/api')`, `xhr.open('GET', 'data.json')`). Left as written
 /// when either side doesn't parse, so the caller's own error stands.

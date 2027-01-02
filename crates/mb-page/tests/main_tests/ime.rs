@@ -220,3 +220,26 @@ fn idle_frames_with_a_resting_pointer_reuse_the_view() {
     assert_eq!(act_js(&mut b, "moves"), moves, "no move events at rest");
     assert!(!b.wants_continuous_redraw(), "nothing asks for frames");
 }
+
+#[test]
+fn a_composition_is_no_longer_than_its_field() {
+    let mut b = ime_page();
+    act_js(
+        &mut b,
+        "document.getElementById('q').setAttribute('maxlength', 2)",
+    );
+    ime_frame(&mut b, vec![pre("안")], false);
+    ime_frame(&mut b, vec![commit("안"), pre("ㄴ")], false);
+    ime_frame(&mut b, vec![pre("녕")], false);
+    assert_eq!(q_value(&mut b), "안녕");
+    ime_frame(&mut b, vec![commit("녕"), pre("하")], false);
+    assert_eq!(q_value(&mut b), "안녕");
+    ime_frame(&mut b, vec![commit("하")], false);
+    assert_eq!(q_value(&mut b), "안녕");
+    act_js(
+        &mut b,
+        "document.getElementById('q').setAttribute('readonly', '')",
+    );
+    ime_frame(&mut b, vec![pre("세"), commit("세")], false);
+    assert_eq!(q_value(&mut b), "안녕");
+}

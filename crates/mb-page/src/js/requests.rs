@@ -24,6 +24,7 @@
 // synchronous one): the place a request policy (docs/page-request-policy.md)
 // would decide, before anything leaves.
 
+use super::util::Text;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -141,11 +142,11 @@ pub(super) fn register_requests(
         "__mb_net_start",
         Func::from(
             move |ctx: Ctx<'_>,
-                  kind: String,
-                  url: String,
-                  method: String,
+                  Text(kind): Text,
+                  Text(url): Text,
+                  Text(method): Text,
                   headers_flat: Vec<String>,
-                  body: String,
+                  Text(body): Text,
                   binary: Opt<bool>|
                   -> Result<u32> {
                 let (request_kind, what) = if kind == "xhr" {

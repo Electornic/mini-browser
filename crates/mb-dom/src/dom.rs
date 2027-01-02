@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 mod change_log;
 pub use change_log::Opaque;
 mod controls;
+mod iterators;
+pub use iterators::Place;
 mod shadow;
 mod siblings;
 pub use shadow::SlotMemo;
@@ -318,6 +320,8 @@ pub struct Document {
     /// Attribute values at the last [`Self::mark_changes`] (compat round 8
     /// 1b — `dom/change_log.rs`). Bookkeeping: equal / cloned as any.
     change_log: change_log::ChangeLog,
+    /// Where scripts' `NodeIterator`s are (`dom/iterators.rs`).
+    iterators: iterators::Iterators,
 }
 
 /// HTML "valid custom element name", simplified as the JS registry's
@@ -1047,6 +1051,7 @@ impl Document {
 
     #[track_caller]
     fn detach_inner(&mut self, id: NodeId) {
+        self.leaves(id);
         let parent = self.get(id).and_then(|n| n.parent);
         match parent {
             Some(p) => {
@@ -1079,6 +1084,7 @@ impl Document {
         if !belongs {
             return false;
         }
+        self.leaves(child);
         let apart = self.opacity_apart(&[parent]);
         if let Some(parent_node) = self.get_mut(parent) {
             parent_node.children.retain(|c| *c != child);
@@ -1142,6 +1148,10 @@ impl Document {
         };
         if self.depth(id) >= MAX_DOM_DEPTH {
             return Err(TreeError::TooDeep);
+        }
+        // (One by one, as each would leave.)
+        for child in kids.iter().copied() {
+            self.leaves(child);
         }
         if let Some(node) = self.get_mut(id) {
             node.children.clear();
@@ -1344,6 +1354,7 @@ impl Document {
         }
         self.check_insert(parent, new_child)?;
         self.detach(new_child);
+        self.leaves(old_child);
         // `new_child` detach may have shifted indices when it was already
         // a sibling of `old_child`; recompute against the post-detach list.
         let pos = self

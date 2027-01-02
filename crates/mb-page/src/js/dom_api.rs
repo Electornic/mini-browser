@@ -14,6 +14,7 @@
 // `innerHTML` setter. The bootstrap binds the built-ins and hooks it uses
 // once (compat round 3 K3/K4).
 
+use super::util::Text;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -78,7 +79,7 @@ pub(super) fn register_dom_api(
     globals.set(
         "__mb_collect",
         Func::from(
-            move |kind: u32, root: Option<u32>, arg: String| -> Vec<u32> {
+            move |kind: u32, root: Option<u32>, Text(arg): Text| -> Vec<u32> {
                 let document = dom_g.borrow();
                 collect(&document, kind, root.map(NodeId::from_raw), &arg)
                     .into_iter()
@@ -118,7 +119,7 @@ pub(super) fn register_dom_api(
     globals.set(
         "__mb_parse_html_for",
         Func::from(
-            move |ctx: Ctx<'_>, context: u32, source: String| -> Result<Vec<u32>> {
+            move |ctx: Ctx<'_>, context: u32, Text(source): Text| -> Result<Vec<u32>> {
                 let mut document = dom_g.borrow_mut();
                 let cid = NodeId::from_raw(context);
                 if document.get(cid).is_none() {

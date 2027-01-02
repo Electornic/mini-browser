@@ -17,6 +17,7 @@ use crate::{
     view::{LinkTarget, point_in_clip, point_in_rect},
 };
 
+use super::editing::has_type;
 use super::{
     BrowserState, keyboard_kind, page_step, pop_char_from_input_value, push_char_to_input_value,
 };
@@ -170,6 +171,20 @@ impl BrowserState {
             .or_else(|| self.parsed_document.borrow().body())
     }
 
+    /// Whose the next key of the frame is, the last one having been `last`'s:
+    /// what a handler focused meanwhile gets the ones after (a code typed into
+    /// as many fields as it has digits). `None`: an agent typed them for
+    /// another field, and they would go into a password.
+    fn focus_for_next_key(&mut self, last: crate::dom::NodeId) -> Option<crate::dom::NodeId> {
+        self.follow_script_focus();
+        let now = self.key_target()?;
+        let document = self.parsed_document.borrow();
+        let secret = document
+            .element_data(now)
+            .is_some_and(|element| has_type(element, "password"));
+        (now == last || !(self.input_from_agent && secret)).then_some(now)
+    }
+
     // Per-key dispatch path (compat round 5 1a — Chrome's keyboard
     // contract, docs/compat-round5.md D3). Every key fires `keydown`; a
     // key that makes a character (and Enter) then `keypress` unless the
@@ -196,9 +211,12 @@ impl BrowserState {
         // The input method first (compat round 5 1e): an Enter that ends a
         // composition is the IME's, not a key for the page.
         let enter_was_ime = self.dispatch_ime(focused_id, input);
-        let keyboard = keyboard_kind(&self.parsed_document.borrow(), focused_id);
 
         for ch in input.typed.chars() {
+            let Some(focused_id) = self.focus_for_next_key(focused_id) else {
+                return;
+            };
+            let keyboard = keyboard_kind(&self.parsed_document.borrow(), focused_id);
             // `event.key` for printable characters is the character itself
             // ("a", " ", "2"); we surface even control chars (rare in the
             // typed buffer) but the default action drops them.
@@ -229,6 +247,9 @@ impl BrowserState {
             }
         }
 
+        let Some(focused_id) = self.focus_for_next_key(focused_id) else {
+            return;
+        };
         if input.backspace_pressed {
             let prevented = self
                 .js
@@ -245,7 +266,11 @@ impl BrowserState {
                 .dispatch_keyboard_event(focused_id, "keyup", "Backspace");
         }
 
+        let Some(focused_id) = self.focus_for_next_key(focused_id) else {
+            return;
+        };
         if input.enter_pressed && !enter_was_ime {
+            let keyboard = keyboard_kind(&self.parsed_document.borrow(), focused_id);
             let mut prevented = self
                 .js
                 .dispatch_keyboard_event(focused_id, "keydown", "Enter");

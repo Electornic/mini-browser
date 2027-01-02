@@ -12,6 +12,7 @@
 // JS bootstrap. Same observable behaviour as the boa version, less
 // fighting with the borrow checker.
 
+use super::util::Text;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -43,9 +44,9 @@ pub(super) fn push(buffer: &ConsoleBuffer, level: &'static str, text: String) {
     buf.push(ConsoleMessage { level, text });
 }
 
-fn sink(buffer: &ConsoleBuffer, level: &'static str) -> impl Fn(String) + 'static {
+fn sink(buffer: &ConsoleBuffer, level: &'static str) -> impl Fn(Text) + 'static {
     let buffer = buffer.clone();
-    move |s: String| {
+    move |Text(s): Text| {
         page_log!("[console.{level}] {s}");
         push(&buffer, level, s);
     }
@@ -56,10 +57,10 @@ fn sink(buffer: &ConsoleBuffer, level: &'static str) -> impl Fn(String) + 'stati
 fn error_reporter(
     buffer: &ConsoleBuffer,
     sources: &ScriptSources,
-) -> impl Fn(String, String, String) + 'static {
+) -> impl Fn(Text, Text, Text) + 'static {
     let buffer = buffer.clone();
     let sources = sources.clone();
-    move |place: String, message: String, stack: String| {
+    move |Text(place): Text, Text(message): Text, Text(stack): Text| {
         let line = {
             let sources = sources.borrow();
             let stack = Some(stack.as_str()).filter(|s| !s.is_empty());
@@ -88,7 +89,7 @@ fn register_survey(ctx: &Ctx<'_>) -> Result<()> {
     globals.set("__mb_survey_src", Func::from(super::survey::current_script))?;
     globals.set(
         "__mb_survey_enter",
-        Func::from(|label: String| super::survey::enter_script(&label)),
+        Func::from(|Text(label): Text| super::survey::enter_script(&label)),
     )?;
     globals.set("__mb_survey_leave", Func::from(super::survey::leave_script))?;
     Ok(())

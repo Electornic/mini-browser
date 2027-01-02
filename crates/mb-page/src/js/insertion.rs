@@ -57,6 +57,7 @@
 // added to both lists (AGENTS.md). With no fresh script around the wrapper
 // costs one Map size check per call.
 
+use super::util::Text;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -651,7 +652,7 @@ pub(super) fn register_insertion(ctx: &Ctx<'_>, env: Env) -> Result<()> {
     let env_c = env.clone();
     globals.set(
         "__mb_cssom_insert",
-        Func::from(move |id: u32, rule: String, index: u32| -> i32 {
+        Func::from(move |id: u32, Text(rule): Text, index: u32| -> i32 {
             let Some((node, text)) = style_target(&env_c, id) else {
                 return super::cssom::EditError::Syntax.code();
             };
@@ -673,7 +674,7 @@ pub(super) fn register_insertion(ctx: &Ctx<'_>, env: Env) -> Result<()> {
     // else null (the `<style>` check, `CssomSheets::insert`).
     globals.set(
         "__mb_cssom_one_rule",
-        Func::from(|rule: String| -> Option<String> {
+        Func::from(|Text(rule): Text| -> Option<String> {
             let mut parsed = super::cssom::split_rules(&rule);
             (parsed.len() == 1).then(|| parsed.remove(0))
         }),

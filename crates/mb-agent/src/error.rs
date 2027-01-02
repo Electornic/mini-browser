@@ -104,7 +104,7 @@ pub enum AgentError {
         /// in a scroll container): the target's link.
         link: Option<Box<PageLink>>,
     },
-    /// `type` on something that isn't a text field.
+    /// `type` on something that isn't a text field, or is a read-only one.
     NotATextField {
         id: NodeId,
     },
@@ -235,7 +235,7 @@ impl AgentError {
                 )
             }
             AgentError::NotATextField { id } => {
-                format!("Element {} is not a text field.", id_text(*id))
+                format!("Element {} is not a text field that can be typed into.", id_text(*id))
             }
             AgentError::HandoffRequired { id, reason } => {
                 format!("Element {} needs a human: {reason}.", id_text(*id))
@@ -337,7 +337,7 @@ impl AgentError {
             // `hint()` builds this one from the reason.
             AgentError::NotInteractable { .. } => "",
             AgentError::NotATextField { .. } => {
-                "Use `type` only on elements listed as textbox; use `click` for others."
+                "Use `type` only on elements listed as textbox; use `click` for others, and for a read-only one (it may open a picker)."
             }
             AgentError::HandoffRequired { .. } => {
                 "Tell the user what to enter in the browser window and wait; do not ask them to paste it to you."

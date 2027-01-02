@@ -4,6 +4,7 @@
 // means rendered), so a script and a sheet guarding the same feature take
 // the same branch. `escape` is CSSOM's serialize-an-identifier.
 
+use super::util::Text;
 use rquickjs::{Ctx, Result, prelude::Func};
 
 use crate::css::supports::{self, SupportsCondition};
@@ -33,7 +34,7 @@ pub(super) fn register_css_api(ctx: &Ctx<'_>) -> Result<()> {
     let globals = ctx.globals();
     globals.set(
         "__mb_css_supports",
-        Func::from(|first: String, value: Option<String>| -> bool {
+        Func::from(|Text(first): Text, value: Option<String>| -> bool {
             match value {
                 Some(value) => declaration_supported(&first, &value),
                 None => condition_supported(&first),
