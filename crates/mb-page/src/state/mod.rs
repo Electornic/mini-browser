@@ -696,7 +696,7 @@ impl BrowserState {
         if font_files.document.is_none() {
             font_files.document = current_url.clone();
         }
-        let font_loads = fonts::FontLoads::after(&mut font_files);
+        let font_loads = fonts::FontLoads::after(&mut font_files, session.wake());
         let mut state = Self {
             document_generation: session.number_document(),
             session,
@@ -869,7 +869,9 @@ impl BrowserState {
         self.parsed_stylesheets = Vec::new();
         self.sheet_list.clear();
         self.inline_style_revision = None;
-        self.font_loads = self.font_loads.next(&mut self.font_files);
+        self.font_loads = self
+            .font_loads
+            .next(&mut self.font_files, self.session.wake());
         if self.font_files.document.is_none() {
             self.font_files.document = self.current_url.clone();
         }

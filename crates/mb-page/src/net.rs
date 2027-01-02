@@ -146,6 +146,13 @@ pub fn load_html_document(url: &Url) -> Result<(String, Url), NetworkError> {
     Ok((document, fetch_result.final_url))
 }
 
+/// A sheet's or a script's text. Bytes that are no UTF-8 (one letter of an
+/// old encoding in a comment) are U+FFFD, as in Chrome: the rest of it runs.
+fn text_of(body: Vec<u8>) -> String {
+    String::from_utf8(body)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
+}
+
 pub fn load_css(url: &Url) -> Result<String, NetworkError> {
     let response = fetch_as(RequestKind::Css, url, "GET", &[], &[])?.response;
 
@@ -164,7 +171,7 @@ pub fn load_css(url: &Url) -> Result<String, NetworkError> {
         ));
     }
 
-    let css = String::from_utf8(response.body).map_err(|_| NetworkError::InvalidBodyEncoding)?;
+    let css = text_of(response.body);
     // A byte order mark isn't part of the text. Left in, it would be the
     // start of the first rule.
     Ok(match css.strip_prefix('\u{feff}') {
@@ -188,7 +195,7 @@ pub fn load_script(url: &Url) -> Result<String, NetworkError> {
         ));
     }
 
-    String::from_utf8(response.body).map_err(|_| NetworkError::InvalidBodyEncoding)
+    Ok(text_of(response.body))
 }
 
 /// A module script (compat round 5 3d): like [`load_script`] — same request
@@ -215,7 +222,7 @@ pub fn load_module_script(url: &Url) -> Result<String, NetworkError> {
         ));
     }
 
-    String::from_utf8(response.body).map_err(|_| NetworkError::InvalidBodyEncoding)
+    Ok(text_of(response.body))
 }
 
 /// HTML's JavaScript MIME type essences (parameters such as `charset`
@@ -565,7 +572,7 @@ fn fetch_with_agent(
         .map(|(name, value)| {
             (
                 name.as_str().to_ascii_lowercase(),
-                value.to_str().unwrap_or("").to_string(),
+                header_text(name.as_str(), value.as_bytes()),
             )
         })
         .collect();
@@ -590,6 +597,22 @@ fn fetch_with_agent(
             body,
         },
     })
+}
+
+/// A header's value as Chrome reads it: one character a byte, but a
+/// `Location` is an address, whose bytes past ASCII (a server that writes
+/// Korean into it as it is) are percent-encoded.
+fn header_text(name: &str, value: &[u8]) -> String {
+    let address = name.eq_ignore_ascii_case("location");
+    let mut text = String::with_capacity(value.len());
+    for &byte in value {
+        if byte.is_ascii() || !address {
+            text.push(char::from(byte));
+        } else {
+            text.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    text
 }
 
 pub fn http_get(url: &Url) -> Result<HttpResponse, NetworkError> {
@@ -940,6 +963,51 @@ mod tests {
 
         server.join().unwrap();
         assert_eq!(html, "<html><body>Hello</body></html>");
+    }
+
+    /// Answer one request with `head` (after the status line) and `body`.
+    fn answer_once(status: &str, head: &[u8], body: &[u8]) -> Url {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let length = format!(
+            "\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let status = format!("HTTP/1.1 {status}\r\n");
+        let answer = [status.as_bytes(), head, length.as_bytes(), body].concat();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            stream.write_all(&answer).unwrap();
+        });
+        Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap()
+    }
+
+    #[test]
+    fn an_address_in_a_header_may_have_any_bytes() {
+        let head = ["Location: /검색?q=a".as_bytes(), b"\r\nX-Name: \xe9t\xe9"].concat();
+        let url = answer_once("302 Found", &head, b"");
+        let response = fetch_without_redirects(&url, "GET", &[], &[])
+            .unwrap()
+            .response;
+        assert_eq!(response.header("location"), Some("/%EA%B2%80%EC%83%89?q=a"));
+        assert_eq!(response.header("x-name"), Some("été"));
+    }
+
+    #[test]
+    fn a_sheet_or_a_script_with_bytes_of_another_encoding_is_read() {
+        let css = b"/* \xb0\xa1 */ a { color: red }";
+        let url = answer_once("200 OK", b"Content-Type: text/css", css);
+        assert!(load_css(&url).unwrap().ends_with("*/ a { color: red }"));
+        let js = b"// \xb0\xa1\nrun()";
+        let url = answer_once("200 OK", b"Content-Type: text/javascript", js);
+        assert!(load_script(&url).unwrap().ends_with("\nrun()"));
+        let url = answer_once("200 OK", b"Content-Type: text/javascript", js);
+        assert!(
+            super::load_module_script(&url)
+                .unwrap()
+                .ends_with("\nrun()")
+        );
     }
 
     #[test]

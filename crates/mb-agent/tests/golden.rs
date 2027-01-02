@@ -9,7 +9,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use mb_agent::{
-    AgentBrowser, AgentConfig, Observation, ObserveInput, ObserveOptions, Role, Scope, observe,
+    AgentBrowser, AgentConfig, Changes, Observation, ObserveInput, ObserveOptions, Role, Scope,
+    observe,
 };
 use mb_page::net::Url;
 use mb_page::{css, dom, html, style, view::build_document_view};
@@ -319,4 +320,150 @@ fn style_and_script_text_stay_out_of_accessible_names() {
         .map(|e| e.name.as_str())
         .collect();
     assert_eq!(names, ["Search"]);
+}
+
+// --- What the page shows and the agent didn't see (whole-repo check, 5번 묶음)
+
+/// The lines of an observation of `body`, on a page with `css`.
+fn lines_of(css: &str, body: &str) -> (Observation, Vec<String>) {
+    let source = format!("<html><head><style>{css}</style></head><body>{body}</body></html>");
+    let seen = observe_source("page", &source, 0.0, ObserveOptions::default());
+    let lines = seen.to_text().lines().map(str::to_string).collect();
+    (seen, lines)
+}
+
+/// The line of the element with this name.
+fn line_with<'a>(lines: &'a [String], name: &str) -> &'a str {
+    let name = format!(" name=\"{name}\"");
+    let line = lines.iter().find(|line| line.contains(&name));
+    line.unwrap_or_else(|| panic!("no{name} in {lines:#?}"))
+}
+
+#[test]
+fn an_element_is_where_its_transform_puts_it() {
+    // A list that puts its rows in place by `transform` only, and a sheet that
+    // is closed by one.
+    let (seen, _) = lines_of(
+        "li { list-style: none; position: absolute; top: 3000px } .row { transform: translateY(-2900px) }
+         .sheet { position: absolute; top: 0; transform: translateY(2000px) }",
+        r#"<ul><li class="row"><button>row</button></li></ul>
+           <div class="sheet"><button>closed</button>in the sheet</div>"#,
+    );
+    let names: Vec<_> = seen.elements.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["row"]);
+    let y = seen.elements[0].rect.y;
+    assert!((90.0..130.0).contains(&y), "{y}");
+    assert!(seen.text.is_empty(), "{:?}", seen.text);
+}
+
+#[test]
+fn text_in_a_shadow_tree_is_read_where_it_shows() {
+    let (seen, _) = lines_of(
+        "",
+        r#"<p>before</p><x-card><template shadowrootmode="open"><p>Order sent.</p>
+           <slot></slot></template><b>To Kim.</b></x-card><p>after</p>"#,
+    );
+    assert_eq!(seen.text, ["before", "Order sent.", "To Kim.", "after"]);
+}
+
+#[test]
+fn a_switch_the_page_made_says_whether_it_is_on() {
+    let (_, lines) = lines_of(
+        "",
+        r#"<div role="switch" aria-checked="true" tabindex="0">Alarm</div>
+           <div role="switch" aria-checked="false" tabindex="0">Sound</div>
+           <div role="checkbox" aria-checked="mixed" tabindex="0">All</div>
+           <div role="radio" tabindex="0">One</div>
+           <input type="checkbox" role="switch" aria-label="Wifi" checked>"#,
+    );
+    assert!(line_with(&lines, "Alarm").ends_with(" checked=true"));
+    assert!(line_with(&lines, "Sound").ends_with(" checked=false"));
+    assert!(line_with(&lines, "All").ends_with(" checked=mixed"));
+    assert!(line_with(&lines, "One").ends_with(" checked=false"));
+    assert!(line_with(&lines, "Wifi").ends_with(" checked=true"));
+}
+
+#[test]
+fn a_change_to_partly_checked_is_told_apart_from_off() {
+    let with = |state| {
+        let box_ = format!(r#"<div role="checkbox" aria-checked="{state}" tabindex="0">All</div>"#);
+        lines_of("", &box_).0
+    };
+    for (from, to) in [("true", "mixed"), ("mixed", "false")] {
+        let (before, mut after) = (with(from), with(to));
+        after.changed = Some(Changes::between(&before, &after, false));
+        let text = after.to_text();
+        assert!(
+            text.contains(&format!(" checked {from} → {to}\n")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_button_says_where_it_sends_its_form() {
+    let (_, lines) = lines_of(
+        "",
+        r#"<form action="/search"><input name="q"><button>Search</button>
+           <button formaction="https://other.test/pay" formmethod="post">Pay</button>
+           <button formaction="">Here</button></form>"#,
+    );
+    assert!(line_with(&lines, "Search").ends_with("  submits GET /search"));
+    assert!(line_with(&lines, "Pay").ends_with("  ⚠ submits POST https://other.test/pay"));
+    assert!(line_with(&lines, "Here").ends_with("  submits GET /page"));
+}
+
+#[test]
+fn a_link_says_where_it_goes_whatever_its_role() {
+    let (_, lines) = lines_of(
+        "",
+        r#"<a role="button" href="https://other.test/x">Install</a>
+           <a role="tab" href="/two">Two</a>"#,
+    );
+    let install = line_with(&lines, "Install");
+    assert!(install.ends_with(" → https://other.test/x  ⚠ other origin"));
+    assert!(line_with(&lines, "Two").ends_with(" → /two"));
+}
+
+#[test]
+fn a_search_box_with_choices_keeps_its_value_and_name() {
+    let (_, lines) = lines_of(
+        "",
+        r#"<input role="combobox" placeholder="Find a product" value="tea">
+           <textarea role="combobox" placeholder="Ask">why</textarea>"#,
+    );
+    let find = line_with(&lines, "Find a product");
+    assert!(find.contains("combobox") && find.ends_with(" value=\"tea\""));
+    assert!(line_with(&lines, "Ask").ends_with(" value=\"why\""));
+}
+
+#[test]
+fn a_line_has_an_end() {
+    let long = "x".repeat(100_000);
+    let (_, lines) = lines_of(
+        "",
+        &format!(
+            r#"<input aria-label="One" value="{long}"><a href="/{long}">Two</a>
+               <form action="/{long}"><button>Three</button></form>"#
+        ),
+    );
+    for name in ["One", "Two", "Three"] {
+        let length = line_with(&lines, name).chars().count();
+        assert!((500..600).contains(&length), "{name}: {length}");
+    }
+}
+
+#[test]
+fn many_texts_beside_each_other_are_read_in_time() {
+    // (`<br>` between them: 50,000 children of one parent.)
+    let body = format!("<html><body>{}</body></html>", "a<br>".repeat(50_000));
+    let options = ObserveOptions {
+        scope: Scope::Full,
+        ..ObserveOptions::default()
+    };
+    let started = std::time::Instant::now();
+    assert!(observe_source("page", &body, 0.0, options).text_truncated);
+    let took = started.elapsed();
+    // (2 s unoptimized; 20 s when each looked for its place among them all.)
+    assert!(took.as_secs() < 15, "{took:?}");
 }
